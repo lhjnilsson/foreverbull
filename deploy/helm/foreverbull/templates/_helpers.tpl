@@ -46,7 +46,7 @@ the public defaults with credentials.allowDefaults=true. */}}
 host or issuer would render a route that cannot get a certificate. */}}
 {{- if .Values.ingress.tls }}
 {{- $host := .Values.ingress.host | default "" | toString }}
-{{- if or (gt (len $host) 253) (not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$" $host)) (regexMatch "^[0-9.]+$" $host) }}
+{{- if not (eq (include "foreverbull.isDNSName" $host) "true") }}
 {{- fail (printf "ingress.host must be a DNS name when ingress.tls is true, got %q" $host) }}
 {{- end }}
 {{- $issuer := .Values.ingress.clusterIssuer | default "" | toString }}
@@ -58,6 +58,333 @@ host or issuer would render a route that cannot get a certificate. */}}
 {{- fail (printf "ingress.entryPoint must be a Traefik entrypoint name when ingress.tls is true, got %q" $entry) }}
 {{- end }}
 {{- end }}
+{{- include "foreverbull.validateAuth" . }}
+{{- end }}
+
+{{- /* A DNS name with at least two labels, not a numeric address. The same
+rule ingress.tls uses for ingress.host. */ -}}
+{{- define "foreverbull.isDNSName" -}}
+{{- $host := . | toString -}}
+{{- if and (le (len $host) 253) (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$" $host) (not (regexMatch "^[0-9.]+$" $host)) }}true{{- end -}}
+{{- end }}
+
+{{- /* http(s) origin. The host stops at ":" so a non-numeric port is refused. */ -}}
+{{- define "foreverbull.isHTTPOrigin" -}}
+{{- $raw := . | toString | trim -}}
+{{- if regexMatch "^https?://[^[:space:]/@:]+(:[0-9]{1,5})?(/[^[:space:]?#]*)?$" $raw }}true{{- end -}}
+{{- end }}
+
+{{- /* Arguments: label, raw URL. Prints the trimmed origin or fails. */ -}}
+{{- define "foreverbull.requireHTTPOrigin" -}}
+{{- $label := index . 0 -}}
+{{- $raw := index . 1 | toString | trim -}}
+{{- if ne (include "foreverbull.isHTTPOrigin" $raw) "true" -}}
+{{- fail (printf "%s must be an http or https origin, got %q" $label $raw) -}}
+{{- end -}}
+{{- $raw -}}
+{{- end }}
+
+{{- /* AUTH_PUBLIC_URL. An explicit broker.auth.publicURL wins. Otherwise a
+clean ingress.host becomes https:// when ingress.tls is true and http://
+otherwise. Empty means the caller must require an explicit value. */ -}}
+{{- define "foreverbull.authPublicURL" -}}
+{{- $explicit := "" -}}
+{{- if .Values.broker.auth -}}
+{{- $explicit = .Values.broker.auth.publicURL | default "" | toString | trim -}}
+{{- end -}}
+{{- if $explicit -}}
+{{- include "foreverbull.requireHTTPOrigin" (list "broker.auth.publicURL" $explicit) -}}
+{{- else -}}
+{{- $host := .Values.ingress.host | default "" | toString | trim -}}
+{{- if eq (include "foreverbull.isDNSName" $host) "true" -}}
+{{- if .Values.ingress.tls }}https{{- else }}http{{- end }}://{{ $host }}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "foreverbull.secretNameError" -}}
+{{- $label := index . 0 -}}
+{{- $name := index . 1 | toString | trim -}}
+{{- if or (eq $name "") (gt (len $name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name)) -}}
+{{- printf "%s must be a Kubernetes Secret name (lowercase letters, digits, '-' and '.'), got %q" $label $name -}}
+{{- end -}}
+{{- end }}
+
+{{- define "foreverbull.secretName" -}}
+{{- $label := index . 0 -}}
+{{- $name := index . 1 | toString | trim -}}
+{{- $err := include "foreverbull.secretNameError" (list $label $name) -}}
+{{- if $err -}}
+{{- fail $err -}}
+{{- end -}}
+{{- $name -}}
+{{- end }}
+
+{{- define "foreverbull.secretKeyError" -}}
+{{- $label := index . 0 -}}
+{{- $key := index . 1 | toString | trim -}}
+{{- if or (eq $key "") (gt (len $key) 253) (not (regexMatch "^[-._a-zA-Z0-9]+$" $key)) -}}
+{{- printf "%s must be a Secret key (letters, digits, '-', '_' and '.'), got %q" $label $key -}}
+{{- end -}}
+{{- end }}
+
+{{- define "foreverbull.secretKey" -}}
+{{- $label := index . 0 -}}
+{{- $key := index . 1 | toString | trim -}}
+{{- $err := include "foreverbull.secretKeyError" (list $label $key) -}}
+{{- if $err -}}
+{{- fail $err -}}
+{{- end -}}
+{{- $key -}}
+{{- end }}
+
+{{- /* Four decimal octets, 0-255, no leading zero. Same rule as netip.parseIPv4. */ -}}
+{{- define "foreverbull.isIPv4" -}}
+{{- $parts := splitList "." (. | toString) -}}
+{{- if eq (len $parts) 4 -}}
+{{- $ok := true -}}
+{{- range $parts -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,2})$" .) -}}
+{{- $ok = false -}}
+{{- else if gt (atoi .) 255 -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- end -}}
+{{- if $ok }}true{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- define "foreverbull.isHexGroup" -}}
+{{- if regexMatch "^[0-9a-fA-F]{1,4}$" (. | toString) }}true{{- end -}}
+{{- end }}
+
+{{- /* One side of an IPv6 address, with "::" already removed. Prints the
+number of 16-bit groups, or bad. An embedded IPv4 is the last field and
+counts as two groups. */ -}}
+{{- define "foreverbull.ipv6SideCount" -}}
+{{- $s := . | toString -}}
+{{- if eq $s "" -}}
+0
+{{- else -}}
+{{- $parts := splitList ":" $s -}}
+{{- $n := len $parts -}}
+{{- $bad := false -}}
+{{- $count := 0 -}}
+{{- range $i, $p := $parts -}}
+{{- if or $bad (eq $p "") -}}
+{{- $bad = true -}}
+{{- else if contains "." $p -}}
+{{- if or (ne (add $i 1) $n) (ne (include "foreverbull.isIPv4" $p) "true") -}}
+{{- $bad = true -}}
+{{- else -}}
+{{- $count = add $count 2 -}}
+{{- end -}}
+{{- else if ne (include "foreverbull.isHexGroup" $p) "true" -}}
+{{- $bad = true -}}
+{{- else -}}
+{{- $count = add $count 1 -}}
+{{- end -}}
+{{- end -}}
+{{- if $bad -}}bad{{- else -}}{{ $count }}{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- /* netip.parseIPv6, plus the ParseCIDR rejection of a zone. */ -}}
+{{- define "foreverbull.isIPv6" -}}
+{{- $s := . | toString -}}
+{{- if and (contains ":" $s) (not (contains "%" $s)) -}}
+{{- $ells := div (sub (len $s) (len (replace "::" "" $s))) 2 -}}
+{{- if eq $ells 0 -}}
+{{- if eq (trim (include "foreverbull.ipv6SideCount" $s)) "8" }}true{{- end -}}
+{{- else if eq $ells 1 -}}
+{{- $sp := splitn "::" 2 $s -}}
+{{- $left := trim (include "foreverbull.ipv6SideCount" $sp._0) -}}
+{{- $right := trim (include "foreverbull.ipv6SideCount" $sp._1) -}}
+{{- if and (ne $left "bad") (ne $right "bad") (lt (add (int $left) (int $right)) 8) }}true{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- /* ok, world (prefix length 0), or bad. A bare address is /32 or /128,
+matching ParseTrustedProxies before net.ParseCIDR. The mask is dtoi: digits
+only, value within the address size. */ -}}
+{{- define "foreverbull.proxyEntryClass" -}}
+{{- $entry := . | toString -}}
+{{- $addr := $entry -}}
+{{- $mask := "" -}}
+{{- $hasMask := contains "/" $entry -}}
+{{- if $hasMask -}}
+{{- $sp := splitn "/" 2 $entry -}}
+{{- $addr = $sp._0 -}}
+{{- $mask = $sp._1 -}}
+{{- end -}}
+{{- $v6 := false -}}
+{{- $okAddr := false -}}
+{{- if regexMatch "^[^.]*:" $addr -}}
+{{- $v6 = true -}}
+{{- if eq (include "foreverbull.isIPv6" $addr) "true" -}}
+{{- $okAddr = true -}}
+{{- end -}}
+{{- else if regexMatch "^[^:]*\\." $addr -}}
+{{- if eq (include "foreverbull.isIPv4" $addr) "true" -}}
+{{- $okAddr = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $okAddr -}}
+bad
+{{- else -}}
+{{- $bits := 32 -}}
+{{- if $v6 -}}
+{{- $bits = 128 -}}
+{{- end -}}
+{{- $prefix := $bits -}}
+{{- $maskOK := true -}}
+{{- if $hasMask -}}
+{{- if or (eq $mask "") (not (regexMatch "^[0-9]+$" $mask)) (gt (len $mask) 4) -}}
+{{- $maskOK = false -}}
+{{- else -}}
+{{- $prefix = atoi $mask -}}
+{{- if gt $prefix $bits -}}
+{{- $maskOK = false -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $maskOK -}}
+bad
+{{- else if eq (int $prefix) 0 -}}
+world
+{{- else -}}
+ok
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{- /* Non-empty trimmed entries, joined without spaces. */ -}}
+{{- define "foreverbull.cleanTrustedProxies" -}}
+{{- $out := "" -}}
+{{- $n := 0 -}}
+{{- range splitList "," (. | toString) -}}
+{{- $entry := trim . -}}
+{{- if $entry -}}
+{{- if gt $n 0 -}}
+{{- $out = printf "%s,%s" $out $entry -}}
+{{- else -}}
+{{- $out = $entry -}}
+{{- end -}}
+{{- $n = add $n 1 -}}
+{{- end -}}
+{{- end -}}
+{{- $out -}}
+{{- end }}
+
+{{- /* One sentence when a single setting is wrong. Two or more are listed
+under one heading, in this order: trustProxy type, trusted-proxy entries,
+github.enabled type, GitHub without auth, GitHub Secret and redirect,
+public URL, Grafana token. */ -}}
+{{- define "foreverbull.validateAuth" -}}
+{{- $auth := .Values.broker.auth -}}
+{{- if not $auth -}}
+{{- fail "broker.auth is required" -}}
+{{- end -}}
+{{- $errs := list -}}
+{{- $trust := false -}}
+{{- if kindIs "bool" $auth.trustProxy -}}
+{{- $trust = $auth.trustProxy -}}
+{{- else if $auth.trustProxy -}}
+{{- $errs = append $errs (printf "broker.auth.trustProxy must be true or false, got %q" (toString $auth.trustProxy)) -}}
+{{- end -}}
+{{- $clean := include "foreverbull.cleanTrustedProxies" ($auth.trustedProxies | default "" | toString) -}}
+{{- if and $trust (eq $clean "") -}}
+{{- $errs = append $errs "broker.auth.trustProxy is true, but broker.auth.trustedProxies is empty, so X-Forwarded-For would be taken from any client. Set broker.auth.trustedProxies to Traefik's in-cluster CIDR, for example 10.42.0.0/16." -}}
+{{- else if $clean -}}
+{{- range splitList "," $clean -}}
+{{- $class := trim (include "foreverbull.proxyEntryClass" .) -}}
+{{- if eq $class "world" -}}
+{{- $errs = append $errs (printf "broker.auth.trustedProxies can't include %q, because it matches every address. Set it to Traefik's in-cluster CIDR, for example 10.42.0.0/16." .) -}}
+{{- else if ne $class "ok" -}}
+{{- $errs = append $errs (printf "broker.auth.trustedProxies must be a comma-separated list of IP addresses or CIDRs, but %q isn't one." .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $githubOn := false -}}
+{{- if $auth.github -}}
+{{- if kindIs "bool" $auth.github.enabled -}}
+{{- $githubOn = $auth.github.enabled -}}
+{{- else if $auth.github.enabled -}}
+{{- $errs = append $errs (printf "broker.auth.github.enabled must be true or false, got %q" (toString $auth.github.enabled)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $githubOn (not $auth.enabled) -}}
+{{- $errs = append $errs "broker.auth.github.enabled is true, but broker.auth.enabled is false. GitHub login needs authentication, so set broker.auth.enabled=true too." -}}
+{{- end -}}
+{{- if $githubOn -}}
+{{- $githubSecret := $auth.github.existingSecret | default "" | toString | trim -}}
+{{- if eq $githubSecret "" -}}
+{{- $errs = append $errs "broker.auth.github.enabled requires broker.auth.github.existingSecret, the Secret that holds the GitHub client id and secret. Create it as shown under Authentication in deploy/README.md, then set broker.auth.github.existingSecret to its name." -}}
+{{- else -}}
+{{- $nameErr := include "foreverbull.secretNameError" (list "broker.auth.github.existingSecret" $githubSecret) -}}
+{{- if $nameErr -}}
+{{- $errs = append $errs $nameErr -}}
+{{- end -}}
+{{- end -}}
+{{- $idKey := $auth.github.clientIDKey | default "client-id" | toString | trim -}}
+{{- if eq $idKey "" -}}
+{{- $idKey = "client-id" -}}
+{{- end -}}
+{{- $idErr := include "foreverbull.secretKeyError" (list "broker.auth.github.clientIDKey" $idKey) -}}
+{{- if $idErr -}}
+{{- $errs = append $errs $idErr -}}
+{{- end -}}
+{{- $secKey := $auth.github.clientSecretKey | default "client-secret" | toString | trim -}}
+{{- if eq $secKey "" -}}
+{{- $secKey = "client-secret" -}}
+{{- end -}}
+{{- $secErr := include "foreverbull.secretKeyError" (list "broker.auth.github.clientSecretKey" $secKey) -}}
+{{- if $secErr -}}
+{{- $errs = append $errs $secErr -}}
+{{- end -}}
+{{- $redirect := $auth.github.redirectURL | default "" | toString | trim -}}
+{{- if eq $redirect "" -}}
+{{- $errs = append $errs "broker.auth.github.enabled requires broker.auth.github.redirectURL, the GitHub callback URL, for example https://fb.example.com/api/auth/github/callback." -}}
+{{- else if ne (include "foreverbull.isHTTPOrigin" $redirect) "true" -}}
+{{- $errs = append $errs (printf "broker.auth.github.redirectURL must be an http or https URL, got %q" $redirect) -}}
+{{- end -}}
+{{- end -}}
+{{- $explicit := $auth.publicURL | default "" | toString | trim -}}
+{{- if and $explicit (ne (include "foreverbull.isHTTPOrigin" $explicit) "true") -}}
+{{- $errs = append $errs (printf "broker.auth.publicURL must be an http or https origin, got %q" $explicit) -}}
+{{- else if and $auth.enabled (eq $explicit "") -}}
+{{- $host := $.Values.ingress.host | default "" | toString | trim -}}
+{{- if ne (include "foreverbull.isDNSName" $host) "true" -}}
+{{- $errs = append $errs "broker.auth.enabled is true, but the chart has no browser address for the broker. Set broker.auth.publicURL, for example https://fb.example.com, or set ingress.host to a DNS name." -}}
+{{- end -}}
+{{- end -}}
+{{- if and $.Values.grafana $.Values.grafana.brokerToken -}}
+{{- $tokenSecret := $.Values.grafana.brokerToken.existingSecret | default "" | toString | trim -}}
+{{- if $tokenSecret -}}
+{{- $tokenNameErr := include "foreverbull.secretNameError" (list "grafana.brokerToken.existingSecret" $tokenSecret) -}}
+{{- if $tokenNameErr -}}
+{{- $errs = append $errs $tokenNameErr -}}
+{{- end -}}
+{{- $tokenKey := $.Values.grafana.brokerToken.key | default "token" | toString | trim -}}
+{{- if eq $tokenKey "" -}}
+{{- $tokenKey = "token" -}}
+{{- end -}}
+{{- $tokenKeyErr := include "foreverbull.secretKeyError" (list "grafana.brokerToken.key" $tokenKey) -}}
+{{- if $tokenKeyErr -}}
+{{- $errs = append $errs $tokenKeyErr -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (len $errs) 1 -}}
+{{- fail (index $errs 0) -}}
+{{- else if gt (len $errs) 1 -}}
+{{- $lines := list "broker.auth settings can't be used:" -}}
+{{- range $errs -}}
+{{- $lines = append $lines (printf "  %s" .) -}}
+{{- end -}}
+{{- fail (join "\n" $lines) -}}
+{{- end -}}
 {{- end }}
 
 {{- /* Arguments: existingPostgres hasSecret migrated. Split out so

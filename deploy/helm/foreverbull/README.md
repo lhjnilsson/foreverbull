@@ -29,6 +29,12 @@ cert-manager ClusterIssuer. `ingress.host` is a dedicated DNS name, such as
 `grpc.example.com`, not the web UI host. The route matches every path. See
 [deploy/README.md](../../README.md).
 
+By default `broker.auth.enabled` is false, so the broker accepts requests
+without signing in. To turn on authentication for a remote cluster behind
+Traefik, see [Authentication](../../README.md#authentication). The chart
+does not create the admin, GitHub OAuth, or Grafana token Secrets, and it
+does not mint the token.
+
 Generated Postgres/MinIO credentials live in Secret
 `foreverbull-credentials` in the release namespace and are reused on
 upgrade via a live-cluster lookup. Read them back with:

@@ -246,3 +246,264 @@ def test_helm_template_hostport_still_has_no_docker_sock(chart: Path):
     assert mounts == _broker_mounts()
     assert "/var/run/docker.sock" not in result.stdout
     _assert_runtime_hardening(docs)
+
+
+def _env_items(rendered: str, deployment: str) -> list[dict]:
+    docs = _load_docs(rendered)
+    deployments = {doc["metadata"]["name"]: doc for doc in _docs_of_kind(docs, "Deployment")}
+    return deployments[deployment]["spec"]["template"]["spec"]["containers"][0].get("env") or []
+
+
+def test_helm_remote_auth_is_opt_in(chart: Path):
+    default = _run_helm("template", "foreverbull", str(chart), "--namespace", "foreverbull")
+    assert default.returncode == 0, default.stdout + default.stderr
+    for name in (
+        "AUTH_PUBLIC_URL",
+        "AUTH_TRUST_PROXY",
+        "AUTH_TRUSTED_PROXIES",
+        "AUTH_GITHUB_CLIENT_ID",
+        "AUTH_GITHUB_CLIENT_SECRET",
+        "GRAFANA_BROKER_TOKEN",
+    ):
+        assert name not in default.stdout
+
+    enabled = _run_helm(
+        "template",
+        "foreverbull",
+        str(chart),
+        "--namespace",
+        "foreverbull",
+        "--set",
+        "broker.auth.enabled=true",
+        "--set-string",
+        "broker.auth.publicURL=https://fb.example.com",
+        "--set",
+        "broker.auth.trustProxy=true",
+        "--set-string",
+        "broker.auth.trustedProxies=10.42.0.0/16",
+        "--set",
+        "broker.auth.github.enabled=true",
+        "--set-string",
+        "broker.auth.github.existingSecret=foreverbull-github-oauth",
+        "--set-string",
+        "broker.auth.github.redirectURL=https://fb.example.com/api/auth/github/callback",
+        "--set-string",
+        "broker.auth.github.allowedOrgs=foreverbull",
+        "--set-string",
+        "grafana.brokerToken.existingSecret=foreverbull-grafana-broker",
+    )
+    assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+    broker = {item["name"]: item for item in _env_items(enabled.stdout, "foreverbull")}
+    assert broker["AUTH_PUBLIC_URL"]["value"] == "https://fb.example.com"
+    assert broker["AUTH_TRUST_PROXY"]["value"] == "true"
+    assert broker["AUTH_TRUSTED_PROXIES"]["value"] == "10.42.0.0/16"
+    github = broker["AUTH_GITHUB_CLIENT_SECRET"]["valueFrom"]["secretKeyRef"]
+    assert github == {"name": "foreverbull-github-oauth", "key": "client-secret"}
+    assert "value" not in broker["AUTH_GITHUB_CLIENT_ID"]
+    assert broker["AUTH_GITHUB_REDIRECT_URL"]["value"] == "https://fb.example.com/api/auth/github/callback"
+    assert broker["AUTH_GITHUB_ALLOWED_ORGS"]["value"] == "foreverbull"
+    grafana = {item["name"]: item for item in _env_items(enabled.stdout, "grafana")}
+    token = grafana["GRAFANA_BROKER_TOKEN"]["valueFrom"]["secretKeyRef"]
+    assert token == {"name": "foreverbull-grafana-broker", "key": "token"}
+    assert "value" not in grafana["GRAFANA_BROKER_TOKEN"]
+
+    missing = _run_helm(
+        "template",
+        "foreverbull",
+        str(chart),
+        "--namespace",
+        "foreverbull",
+        "--set",
+        "broker.auth.enabled=true",
+    )
+    assert missing.returncode != 0
+    assert _auth_failure(missing.stderr) == _MISSING_PUBLIC
+
+
+_MISSING_PUBLIC = (
+    "broker.auth.enabled is true, but the chart has no browser address for the broker. "
+    "Set broker.auth.publicURL, for example https://fb.example.com, or set ingress.host to a DNS name."
+)
+_EMPTY_PROXIES = (
+    "broker.auth.trustProxy is true, but broker.auth.trustedProxies is empty, so X-Forwarded-For would be "
+    "taken from any client. Set broker.auth.trustedProxies to Traefik's in-cluster CIDR, for example 10.42.0.0/16."
+)
+_GITHUB_NEEDS_AUTH = (
+    "broker.auth.github.enabled is true, but broker.auth.enabled is false. "
+    "GitHub login needs authentication, so set broker.auth.enabled=true too."
+)
+_EMPTY_SECRET = (
+    "broker.auth.github.enabled requires broker.auth.github.existingSecret, the Secret that holds the "
+    "GitHub client id and secret. Create it as shown under Authentication in deploy/README.md, then set "
+    "broker.auth.github.existingSecret to its name."
+)
+_EMPTY_REDIRECT = (
+    "broker.auth.github.enabled requires broker.auth.github.redirectURL, the GitHub callback URL, "
+    "for example https://fb.example.com/api/auth/github/callback."
+)
+
+
+def _world(entry: str) -> str:
+    return (
+        f'broker.auth.trustedProxies can\'t include "{entry}", because it matches every address. '
+        "Set it to Traefik's in-cluster CIDR, for example 10.42.0.0/16."
+    )
+
+
+def _bad_proxy(entry: str) -> str:
+    return (
+        f'broker.auth.trustedProxies must be a comma-separated list of IP addresses or CIDRs, but "{entry}" isn\'t one.'
+    )
+
+
+def _grouped(*sentences: str) -> str:
+    return "broker.auth settings can't be used:\n" + "\n".join(f"  {sentence}" for sentence in sentences)
+
+
+def _auth_failure(stderr: str) -> str:
+    lines = stderr.splitlines()
+    for index, line in enumerate(lines):
+        prefix = "Error: execution error at ("
+        if line.startswith(prefix) and "): " in line:
+            message = [line.split("): ", 1)[1]]
+            for extra in lines[index + 1 :]:
+                if extra.startswith("Use --debug") or extra == "":
+                    break
+                message.append(extra)
+            return "\n".join(message)
+    return stderr
+
+
+def test_helm_auth_proxy_list_and_exact_refusals(chart: Path, tmp_path: Path):
+    def values_render(text: str) -> subprocess.CompletedProcess[str]:
+        path = tmp_path / "values.yaml"
+        path.write_text(text)
+        return _run_helm("template", "foreverbull", str(chart), "--namespace", "foreverbull", "-f", str(path))
+
+    cleaned = values_render(
+        "broker:\n  auth:\n    enabled: true\n    publicURL: https://fb.example.com\n"
+        '    trustProxy: true\n    trustedProxies: " 10.42.0.0/16 , 10.0.0.5 ,2001:db8::/32 "\n'
+    )
+    assert cleaned.returncode == 0, cleaned.stderr
+    broker = {item["name"]: item for item in _env_items(cleaned.stdout, "foreverbull")}
+    assert broker["AUTH_TRUSTED_PROXIES"]["value"] == "10.42.0.0/16,10.0.0.5,2001:db8::/32"
+    assert "AUTH_GITHUB_CLIENT_ID" not in broker
+    grafana = {item["name"]: item for item in _env_items(cleaned.stdout, "grafana")}
+    assert "GRAFANA_BROKER_TOKEN" not in grafana
+
+    quiet = values_render(
+        "broker:\n  auth:\n    enabled: true\n    publicURL: https://fb.example.com\n"
+        '    trustProxy: false\n    trustedProxies: "10.42.0.0/16,10.0.0.8"\n'
+    )
+    assert quiet.returncode == 0, quiet.stderr
+    names = {item["name"] for item in _env_items(quiet.stdout, "foreverbull")}
+    assert "AUTH_PUBLIC_URL" in names
+    for absent in ("AUTH_TRUST_PROXY", "AUTH_TRUSTED_PROXIES", "AUTH_GITHUB_CLIENT_ID", "AUTH_GITHUB_REDIRECT_URL"):
+        assert absent not in names
+    assert "GRAFANA_BROKER_TOKEN" not in {item["name"] for item in _env_items(quiet.stdout, "grafana")}
+
+    kept = _run_helm(
+        "template",
+        "foreverbull",
+        str(chart),
+        "--namespace",
+        "foreverbull",
+        "--set",
+        "broker.auth.enabled=true",
+        "--set-string",
+        "broker.auth.publicURL=https://fb.example.com",
+        "--set",
+        "broker.auth.trustProxy=true",
+        "--set-string",
+        "broker.auth.trustedProxies=0.0.0.0/1",
+    )
+    assert kept.returncode == 0, kept.stderr
+    kept_env = {item["name"]: item for item in _env_items(kept.stdout, "foreverbull")}
+    assert kept_env["AUTH_TRUSTED_PROXIES"]["value"] == "0.0.0.0/1"
+
+    singles = [
+        (["--set", "broker.auth.enabled=true"], _MISSING_PUBLIC),
+        (
+            ["--set", "broker.auth.enabled=true", "--set-string", "broker.auth.publicURL=https://fb.example.com:abc"],
+            'broker.auth.publicURL must be an http or https origin, got "https://fb.example.com:abc"',
+        ),
+        (["--set", "broker.auth.trustProxy=true"], _EMPTY_PROXIES),
+        (
+            ["--set", "broker.auth.trustProxy=true", "--set-string", "broker.auth.trustedProxies=1.2.3.4/0"],
+            _world("1.2.3.4/0"),
+        ),
+        (
+            ["--set", "broker.auth.trustProxy=true", "--set-string", "broker.auth.trustedProxies=0::0/0"],
+            _world("0::0/0"),
+        ),
+        (
+            ["--set", "broker.auth.trustProxy=true", "--set-string", "broker.auth.trustedProxies=::0/0"],
+            _world("::0/0"),
+        ),
+        (
+            [
+                "--set",
+                "broker.auth.trustProxy=true",
+                "--set-string",
+                "broker.auth.trustedProxies=0:0:0:0:0:0:0:0/0",
+            ],
+            _world("0:0:0:0:0:0:0:0/0"),
+        ),
+        (
+            ["--set", "broker.auth.trustProxy=true", "--set-string", "broker.auth.trustedProxies=10.0.0.1/0"],
+            _world("10.0.0.1/0"),
+        ),
+        (["--set-string", "broker.auth.trustedProxies=999.1.1.1"], _bad_proxy("999.1.1.1")),
+        (["--set-string", "broker.auth.trustedProxies=010.1.1.1/8"], _bad_proxy("010.1.1.1/8")),
+        (["--set-string", "broker.auth.trustedProxies=abc:"], _bad_proxy("abc:")),
+        (["--set-string", "broker.auth.trustedProxies=::::"], _bad_proxy("::::")),
+        (
+            [
+                "--set",
+                "broker.auth.github.enabled=true",
+                "--set-string",
+                "broker.auth.github.existingSecret=foreverbull-github-oauth",
+                "--set-string",
+                "broker.auth.github.redirectURL=https://fb.example.com/api/auth/github/callback",
+            ],
+            _GITHUB_NEEDS_AUTH,
+        ),
+        (
+            [
+                "--set",
+                "broker.auth.enabled=true",
+                "--set-string",
+                "broker.auth.publicURL=https://fb.example.com",
+                "--set",
+                "broker.auth.github.enabled=true",
+                "--set-string",
+                "broker.auth.github.redirectURL=https://fb.example.com/api/auth/github/callback",
+            ],
+            _EMPTY_SECRET,
+        ),
+        (
+            [
+                "--set",
+                "broker.auth.enabled=true",
+                "--set-string",
+                "broker.auth.publicURL=https://fb.example.com",
+                "--set",
+                "broker.auth.github.enabled=true",
+                "--set-string",
+                "broker.auth.github.existingSecret=foreverbull-github-oauth",
+            ],
+            _EMPTY_REDIRECT,
+        ),
+    ]
+    for args, expected in singles:
+        result = _run_helm("template", "foreverbull", str(chart), "--namespace", "foreverbull", *args)
+        assert result.returncode != 0
+        assert _auth_failure(result.stderr) == expected
+
+    comma_only = values_render('broker:\n  auth:\n    trustProxy: true\n    trustedProxies: ",,,"\n')
+    assert comma_only.returncode != 0
+    assert _auth_failure(comma_only.stderr) == _EMPTY_PROXIES
+
+    grouped = values_render("broker:\n  auth:\n    enabled: true\n    trustProxy: true\n")
+    assert grouped.returncode != 0
+    assert _auth_failure(grouped.stderr) == _grouped(_EMPTY_PROXIES, _MISSING_PUBLIC)

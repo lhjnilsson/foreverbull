@@ -147,6 +147,15 @@ if grep -q 'name: AUTH_ENABLED' "${broker_manifest}"; then
   exit 1
 fi
 
+for env_name in AUTH_PUBLIC_URL AUTH_TRUST_PROXY AUTH_TRUSTED_PROXIES \
+  AUTH_GITHUB_CLIENT_ID AUTH_GITHUB_CLIENT_SECRET AUTH_GITHUB_REDIRECT_URL \
+  AUTH_GITHUB_ALLOWED_ORGS GRAFANA_BROKER_TOKEN; do
+  if grep -q "name: ${env_name}" "${rendered}"; then
+    echo "default chart must not set ${env_name}" >&2
+    exit 1
+  fi
+done
+
 if grep -q 'name: STOOQ_EXCHANGE' "${broker_manifest}"; then
   echo "default broker manifest must not set STOOQ_EXCHANGE" >&2
   exit 1
@@ -474,6 +483,323 @@ do
   fi
 done
 rm -f "${tls_render}"
+
+# Auth stays off unless broker.auth.enabled. Public URL, Traefik trust,
+# GitHub OAuth, and the Grafana read token are explicit.
+auth_render="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.auth.enabled=true \
+  --set-string broker.auth.publicURL=https://fb.example.com \
+  --set-string broker.auth.adminUsername=ada \
+  --set broker.auth.trustProxy=true \
+  --set-string 'broker.auth.trustedProxies=10.42.0.0/16\,10.0.0.8' \
+  --set broker.auth.github.enabled=true \
+  --set-string broker.auth.github.existingSecret=foreverbull-github-oauth \
+  --set-string broker.auth.github.clientIDKey=id \
+  --set-string broker.auth.github.clientSecretKey=oauth-secret \
+  --set-string broker.auth.github.redirectURL=https://fb.example.com/api/auth/github/callback \
+  --set-string broker.auth.github.allowedOrgs=foreverbull \
+  --set-string grafana.brokerToken.existingSecret=foreverbull-grafana-broker \
+  --set-string grafana.brokerToken.key=broker-token \
+  --set ingress.tls=true \
+  --set-string ingress.host=grpc.foreverbull.test \
+  --set-string ingress.clusterIssuer=foreverbull-ca > "${auth_render}"
+for required in \
+  'name: AUTH_ENABLED' \
+  'value: "true"' \
+  'name: AUTH_PUBLIC_URL' \
+  'value: "https://fb.example.com"' \
+  'name: AUTH_TRUST_PROXY' \
+  'name: AUTH_TRUSTED_PROXIES' \
+  'value: "10.42.0.0/16,10.0.0.8"' \
+  'name: AUTH_GITHUB_CLIENT_ID' \
+  'name: AUTH_GITHUB_CLIENT_SECRET' \
+  'name: "foreverbull-github-oauth"' \
+  'key: "id"' \
+  'key: "oauth-secret"' \
+  'name: AUTH_GITHUB_REDIRECT_URL' \
+  'value: "https://fb.example.com/api/auth/github/callback"' \
+  'name: AUTH_GITHUB_ALLOWED_ORGS' \
+  'value: "foreverbull"' \
+  'name: GRAFANA_BROKER_TOKEN' \
+  'name: "foreverbull-grafana-broker"' \
+  'key: "broker-token"'
+do
+  if ! grep -Fq -- "${required}" "${auth_render}"; then
+    echo "auth render missing ${required}" >&2
+    exit 1
+  fi
+done
+for secret_env in AUTH_GITHUB_CLIENT_ID AUTH_GITHUB_CLIENT_SECRET GRAFANA_BROKER_TOKEN; do
+  if grep -A1 -E "^ +- name: ${secret_env}$" "${auth_render}" | grep -qE '^ +value:'; then
+    echo "${secret_env} must come from a secretKeyRef, not a plain value" >&2
+    exit 1
+  fi
+done
+if ! grep -A1 -E '^ +- name: AUTH_TRUST_PROXY$' "${auth_render}" | grep -q 'value: "true"'; then
+  echo "broker.auth.trustProxy must render AUTH_TRUST_PROXY=true" >&2
+  exit 1
+fi
+rm -f "${auth_render}"
+
+derived="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.auth.enabled=true \
+  --set ingress.tls=true \
+  --set-string ingress.host=grpc.foreverbull.test \
+  --set-string ingress.clusterIssuer=foreverbull-ca > "${derived}"
+if ! grep -A1 -E '^ +- name: AUTH_PUBLIC_URL$' "${derived}" | grep -q 'value: "https://grpc.foreverbull.test"'; then
+  echo "auth must derive AUTH_PUBLIC_URL from ingress.host when ingress.tls is true" >&2
+  exit 1
+fi
+rm -f "${derived}"
+
+http_derived="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.auth.enabled=true \
+  --set-string ingress.host=fb.example.com > "${http_derived}"
+if ! grep -A1 -E '^ +- name: AUTH_PUBLIC_URL$' "${http_derived}" | grep -q 'value: "http://fb.example.com"'; then
+  echo "auth must derive http://ingress.host when ingress.tls is false" >&2
+  exit 1
+fi
+rm -f "${http_derived}"
+
+explicit="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.auth.enabled=true \
+  --set-string broker.auth.publicURL=https://fb.example.com \
+  --set ingress.tls=true \
+  --set-string ingress.host=grpc.foreverbull.test \
+  --set-string ingress.clusterIssuer=foreverbull-ca > "${explicit}"
+if ! grep -A1 -E '^ +- name: AUTH_PUBLIC_URL$' "${explicit}" | grep -q 'value: "https://fb.example.com"'; then
+  echo "broker.auth.publicURL must win over the derived ingress host" >&2
+  exit 1
+fi
+if grep -q 'name: AUTH_TRUST_PROXY' "${explicit}"; then
+  echo "trust stays unset unless broker.auth.trustProxy is true" >&2
+  exit 1
+fi
+if grep -q 'name: GRAFANA_BROKER_TOKEN' "${explicit}"; then
+  echo "grafana token stays unset unless grafana.brokerToken.existingSecret is set" >&2
+  exit 1
+fi
+rm -f "${explicit}"
+
+ipv6="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.auth.enabled=true \
+  --set-string broker.auth.publicURL=https://fb.example.com \
+  --set broker.auth.trustProxy=true \
+  --set-string 'broker.auth.trustedProxies=2001:db8::/32' > "${ipv6}"
+if ! grep -A1 -E '^ +- name: AUTH_TRUSTED_PROXIES$' "${ipv6}" | grep -q 'value: "2001:db8::/32"'; then
+  echo "trustedProxies must accept an IPv6 CIDR" >&2
+  exit 1
+fi
+rm -f "${ipv6}"
+
+# A release upgraded with --reuse-values may omit the new nested keys.
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.auth.github=null \
+  --set grafana.brokerToken=null \
+  --set broker.auth.trustProxy=null \
+  --set broker.auth.publicURL=null \
+  --set broker.auth.trustedProxies=null >/dev/null
+
+# trustProxy false keeps the proxy env unset even when a CIDR list is present.
+# GitHub and the Grafana token stay unset until their own switches are set.
+off_values="$(mktemp)"
+cat > "${off_values}" << 'EOF'
+broker:
+  auth:
+    enabled: true
+    publicURL: https://fb.example.com
+    trustProxy: false
+    trustedProxies: "10.42.0.0/16,10.0.0.8"
+EOF
+off_render="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" -f "${off_values}" > "${off_render}"
+if ! grep -A1 -E '^ +- name: AUTH_PUBLIC_URL$' "${off_render}" | grep -q 'value: "https://fb.example.com"'; then
+  echo "auth with a public URL must set AUTH_PUBLIC_URL" >&2
+  exit 1
+fi
+for absent in AUTH_TRUST_PROXY AUTH_TRUSTED_PROXIES AUTH_GITHUB_CLIENT_ID AUTH_GITHUB_CLIENT_SECRET AUTH_GITHUB_REDIRECT_URL AUTH_GITHUB_ALLOWED_ORGS GRAFANA_BROKER_TOKEN; do
+  if grep -q "name: ${absent}" "${off_render}"; then
+    echo "auth without ${absent#AUTH_} must not set ${absent}" >&2
+    exit 1
+  fi
+done
+rm -f "${off_values}" "${off_render}"
+
+slash1="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.auth.enabled=true \
+  --set-string broker.auth.publicURL=https://fb.example.com \
+  --set broker.auth.trustProxy=true \
+  --set-string 'broker.auth.trustedProxies=0.0.0.0/1' > "${slash1}"
+if ! grep -A1 -E '^ +- name: AUTH_TRUSTED_PROXIES$' "${slash1}" | grep -q 'value: "0.0.0.0/1"'; then
+  echo "a /1 prefix must be kept; only /0 is refused" >&2
+  exit 1
+fi
+rm -f "${slash1}"
+
+clean_values="$(mktemp)"
+cat > "${clean_values}" << 'EOF'
+broker:
+  auth:
+    enabled: true
+    publicURL: https://fb.example.com
+    trustProxy: true
+    trustedProxies: " 10.42.0.0/16 , 10.0.0.5 ,2001:db8::/32 "
+EOF
+clean_render="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" -f "${clean_values}" > "${clean_render}"
+if ! grep -A1 -E '^ +- name: AUTH_TRUSTED_PROXIES$' "${clean_render}" | grep -q 'value: "10.42.0.0/16,10.0.0.5,2001:db8::/32"'; then
+  echo "trustedProxies must emit the trimmed entries joined by commas" >&2
+  exit 1
+fi
+rm -f "${clean_values}" "${clean_render}"
+
+extract_fail() {
+  awk '
+    /^Error: execution error at \(/ {
+      sub(/^Error: execution error at \([^)]*\): /, "")
+      print
+      cap=1
+      next
+    }
+    cap && (/^Use --debug/ || /^$/) { exit }
+    cap { print }
+  '
+}
+
+# The full failure text must match, line for line.
+refuse_exact() {
+  local message="$1"
+  shift
+  local output got line
+  if output="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" "$@" 2>&1)"; then
+    echo "chart must refuse: $*" >&2
+    exit 1
+  fi
+  got="$(printf '%s\n' "${output}" | extract_fail)"
+  if [[ "${got}" != "${message}" ]]; then
+    echo "refusal mismatch for: $*" >&2
+    echo "WANT <<EOF" >&2
+    printf '%s\n' "${message}" >&2
+    echo "EOF" >&2
+    echo "GOT <<EOF" >&2
+    printf '%s\n' "${got}" >&2
+    echo "EOF" >&2
+    exit 1
+  fi
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if ! printf '%s\n' "${got}" | grep -Fxq -- "${line}"; then
+      echo "failure line is not exact: ${line}" >&2
+      exit 1
+    fi
+  done <<< "${message}"
+}
+
+refuse_values() {
+  local message="$1"
+  local file
+  file="$(mktemp)"
+  cat > "${file}"
+  refuse_exact "${message}" -f "${file}"
+  rm -f "${file}"
+}
+
+missing_public="broker.auth.enabled is true, but the chart has no browser address for the broker. Set broker.auth.publicURL, for example https://fb.example.com, or set ingress.host to a DNS name."
+empty_proxies="broker.auth.trustProxy is true, but broker.auth.trustedProxies is empty, so X-Forwarded-For would be taken from any client. Set broker.auth.trustedProxies to Traefik's in-cluster CIDR, for example 10.42.0.0/16."
+github_needs_auth="broker.auth.github.enabled is true, but broker.auth.enabled is false. GitHub login needs authentication, so set broker.auth.enabled=true too."
+empty_secret="broker.auth.github.enabled requires broker.auth.github.existingSecret, the Secret that holds the GitHub client id and secret. Create it as shown under Authentication in deploy/README.md, then set broker.auth.github.existingSecret to its name."
+empty_redirect="broker.auth.github.enabled requires broker.auth.github.redirectURL, the GitHub callback URL, for example https://fb.example.com/api/auth/github/callback."
+
+world_message() {
+  printf 'broker.auth.trustedProxies can'\''t include "%s", because it matches every address. Set it to Traefik'\''s in-cluster CIDR, for example 10.42.0.0/16.' "$1"
+}
+bad_message() {
+  printf 'broker.auth.trustedProxies must be a comma-separated list of IP addresses or CIDRs, but "%s" isn'\''t one.' "$1"
+}
+
+refuse_exact "${missing_public}" --set broker.auth.enabled=true
+refuse_exact "broker.auth.publicURL must be an http or https origin, got \"ftp://fb.example.com\"" \
+  --set broker.auth.enabled=true --set-string broker.auth.publicURL=ftp://fb.example.com
+refuse_exact "broker.auth.publicURL must be an http or https origin, got \"https://fb.example.com:abc\"" \
+  --set broker.auth.enabled=true --set-string broker.auth.publicURL=https://fb.example.com:abc
+refuse_exact "${missing_public}" \
+  --set broker.auth.enabled=true --set-string ingress.host=localhost
+refuse_exact "${empty_proxies}" --set broker.auth.trustProxy=true
+refuse_values "${empty_proxies}" << 'EOF'
+broker:
+  auth:
+    trustProxy: true
+    trustedProxies: ",,,"
+EOF
+refuse_values "${empty_proxies}" << 'EOF'
+broker:
+  auth:
+    trustProxy: true
+    trustedProxies: " , "
+EOF
+for cidr in '0.0.0.0/0' '::/0' '0::0/0' '::0/0' '0:0:0:0:0:0:0:0/0' '1.2.3.4/0' '10.0.0.1/0'; do
+  refuse_exact "$(world_message "${cidr}")" \
+    --set broker.auth.trustProxy=true --set-string "broker.auth.trustedProxies=${cidr}"
+done
+for bad in '999.1.1.1' '010.1.1.1/8' 'abc:' '::::'; do
+  refuse_exact "$(bad_message "${bad}")" --set-string "broker.auth.trustedProxies=${bad}"
+done
+refuse_exact 'broker.auth.trustProxy must be true or false, got "yes"' --set-string broker.auth.trustProxy=yes
+refuse_exact "${github_needs_auth}" \
+  --set broker.auth.github.enabled=true \
+  --set-string broker.auth.github.existingSecret=foreverbull-github-oauth \
+  --set-string broker.auth.github.redirectURL=https://fb.example.com/api/auth/github/callback
+refuse_exact "${empty_secret}" \
+  --set broker.auth.enabled=true \
+  --set-string broker.auth.publicURL=https://fb.example.com \
+  --set broker.auth.github.enabled=true \
+  --set-string broker.auth.github.redirectURL=https://fb.example.com/api/auth/github/callback
+refuse_exact "${empty_redirect}" \
+  --set broker.auth.enabled=true \
+  --set-string broker.auth.publicURL=https://fb.example.com \
+  --set broker.auth.github.enabled=true \
+  --set-string broker.auth.github.existingSecret=foreverbull-github-oauth
+refuse_exact "broker.auth.github.redirectURL must be an http or https URL, got \"https://fb.example.com:abc\"" \
+  --set broker.auth.enabled=true \
+  --set-string broker.auth.publicURL=https://fb.example.com \
+  --set broker.auth.github.enabled=true \
+  --set-string broker.auth.github.existingSecret=foreverbull-github-oauth \
+  --set-string broker.auth.github.redirectURL=https://fb.example.com:abc
+refuse_exact "grafana.brokerToken.existingSecret must be a Kubernetes Secret name (lowercase letters, digits, '-' and '.'), got \"Bad_Name\"" \
+  --set-string grafana.brokerToken.existingSecret=Bad_Name
+refuse_exact "broker.auth.github.existingSecret must be a Kubernetes Secret name (lowercase letters, digits, '-' and '.'), got \"Bad_Name\"" \
+  --set broker.auth.enabled=true \
+  --set-string broker.auth.publicURL=https://fb.example.com \
+  --set broker.auth.github.enabled=true \
+  --set-string broker.auth.github.existingSecret=Bad_Name \
+  --set-string broker.auth.github.redirectURL=https://fb.example.com/api/auth/github/callback
+refuse_exact "grafana.brokerToken.key must be a Secret key (letters, digits, '-', '_' and '.'), got \"bad key\"" \
+  --set-string grafana.brokerToken.existingSecret=foreverbull-grafana-broker \
+  --set-string grafana.brokerToken.key='bad key'
+refuse_values "$(printf '%s\n  %s\n  %s' "broker.auth settings can't be used:" "${empty_proxies}" "${missing_public}")" << 'EOF'
+broker:
+  auth:
+    enabled: true
+    trustProxy: true
+EOF
+refuse_values "$(printf '%s\n  %s\n  %s' "broker.auth settings can't be used:" "$(bad_message '999.1.1.1')" "$(world_message '0.0.0.0/0')")" << 'EOF'
+broker:
+  auth:
+    trustedProxies: "999.1.1.1,0.0.0.0/0"
+EOF
+refuse_values "$(printf '%s\n  %s\n  %s' "broker.auth settings can't be used:" "${empty_secret}" "${empty_redirect}")" << 'EOF'
+broker:
+  auth:
+    enabled: true
+    publicURL: https://fb.example.com
+    github:
+      enabled: true
+EOF
 
 # Non-root policy for the three app Deployments. ${rendered} includes the
 # default template and the Kind hostPort template, so each Deployment is

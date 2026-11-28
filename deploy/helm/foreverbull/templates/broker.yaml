@@ -1,3 +1,4 @@
+{{- include "foreverbull.validate" . }}
 {{- $sel := dict "name" "foreverbull" "root" . }}
 {{- $start := int .Values.broker.backtestPortStart }}
 {{- $end := int .Values.broker.backtestPortEnd }}
@@ -160,6 +161,46 @@ spec:
             {{- with .Values.broker.auth.adminUsername }}
             - name: AUTH_ADMIN_USERNAME
               value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.broker.auth.enabled }}
+            {{- $authPublic := include "foreverbull.authPublicURL" . }}
+            {{- if not (trim $authPublic) }}
+            {{- fail "broker.auth.enabled is true, but the chart has no browser address for the broker. Set broker.auth.publicURL, for example https://fb.example.com, or set ingress.host to a DNS name." }}
+            {{- end }}
+            - name: AUTH_PUBLIC_URL
+              value: {{ $authPublic | quote }}
+            {{- if and (kindIs "bool" .Values.broker.auth.trustProxy) .Values.broker.auth.trustProxy }}
+            - name: AUTH_TRUST_PROXY
+              value: "true"
+            - name: AUTH_TRUSTED_PROXIES
+              value: {{ include "foreverbull.cleanTrustedProxies" (.Values.broker.auth.trustedProxies | default "") | quote }}
+            {{- end }}
+            {{- if .Values.broker.auth.github }}
+            {{- if .Values.broker.auth.github.enabled }}
+            {{- $redirect := .Values.broker.auth.github.redirectURL | default "" | toString | trim }}
+            {{- if eq $redirect "" }}
+            {{- fail "broker.auth.github.enabled requires broker.auth.github.redirectURL, the GitHub callback URL, for example https://fb.example.com/api/auth/github/callback." }}
+            {{- else if ne (include "foreverbull.isHTTPOrigin" $redirect) "true" }}
+            {{- fail (printf "broker.auth.github.redirectURL must be an http or https URL, got %q" $redirect) }}
+            {{- end }}
+            - name: AUTH_GITHUB_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "foreverbull.secretName" (list "broker.auth.github.existingSecret" .Values.broker.auth.github.existingSecret) | quote }}
+                  key: {{ include "foreverbull.secretKey" (list "broker.auth.github.clientIDKey" (.Values.broker.auth.github.clientIDKey | default "client-id")) | quote }}
+            - name: AUTH_GITHUB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "foreverbull.secretName" (list "broker.auth.github.existingSecret" .Values.broker.auth.github.existingSecret) | quote }}
+                  key: {{ include "foreverbull.secretKey" (list "broker.auth.github.clientSecretKey" (.Values.broker.auth.github.clientSecretKey | default "client-secret")) | quote }}
+            - name: AUTH_GITHUB_REDIRECT_URL
+              value: {{ $redirect | quote }}
+            {{- with (.Values.broker.auth.github.allowedOrgs | default "" | toString | trim) }}
+            - name: AUTH_GITHUB_ALLOWED_ORGS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
             {{- end }}
           volumeMounts:
             - name: trading-profiles

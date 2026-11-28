@@ -103,6 +103,26 @@ broker:
     adminUsername: ""
     # AUTH_COOKIE_SECURE. Null follows ingress.tls. Local Kind has no TLS, so the cookie stays unsecured.
     cookieSecure:
+    # AUTH_PUBLIC_URL. Empty derives https://ingress.host when ingress.tls is
+    # true and the host is a DNS name, otherwise http://ingress.host. Set this
+    # when the browser origin is not that host. ingress.host is the gRPC name.
+    publicURL: ""
+    # AUTH_TRUST_PROXY. False leaves the variable unset. True also sets
+    # AUTH_TRUSTED_PROXIES and is refused without trustedProxies.
+    trustProxy: false
+    # AUTH_TRUSTED_PROXIES. Traefik's in-cluster pod CIDR, for example
+    # 10.42.0.0/16. Empty leaves trust off. Not 0.0.0.0/0.
+    trustedProxies: ""
+    github:
+      # GitHub OAuth. Off unless enabled, and only with broker.auth.enabled.
+      # The chart does not create the Secret. client id and secret are keys
+      # in existingSecret, never chart values.
+      enabled: false
+      existingSecret: ""
+      clientIDKey: client-id
+      clientSecretKey: client-secret
+      redirectURL: ""
+      allowedOrgs: ""
 # Remote broker gRPC. Off unless tls is true, same as the cookie flag.
 # The broker process stays plaintext. Traefik terminates TLS and dials it as h2c.
 # cert-manager issues the certificate from a ClusterIssuer that already exists
@@ -126,6 +146,11 @@ grafana:
   # Empty hides the links. An unusable value stops Grafana from starting.
   # Do not put credentials or a dollar sign here. fbenv sets http://localhost:8080 for Kind.
   webUrl: ""
+  # GRAFANA_BROKER_TOKEN. Empty existingSecret leaves the variable unset.
+  # A read token minted out of band. The chart does not create the Secret or mint the token.
+  brokerToken:
+    existingSecret: ""
+    key: token
 
 serviceAccount:
   create: true
