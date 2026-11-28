@@ -7,8 +7,8 @@ import pytest
 
 
 def _demo():
-    path = Path(__file__).resolve().parents[2] / "tests" / "end_to_end" / "test_demo.py"
-    spec = importlib.util.spec_from_file_location("foreverbull_e2e_test_demo", path)
+    path = Path(__file__).resolve().parents[2] / "tests" / "end_to_end" / "cluster.py"
+    spec = importlib.util.spec_from_file_location("foreverbull_e2e_cluster", path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)

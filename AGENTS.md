@@ -163,10 +163,11 @@ These are **not** part of default `uv run pytest`:
 task test:integration
 ```
 
-That builds Foreverbull, Zipline, and Grafana local images, then from `client/` runs the root demo:
+That builds Foreverbull, Zipline, and Grafana local images, then from `client/` runs the root product suite. `--smoke` is the pull-request tier (the Kind demo plus scenarios tagged `@smoke`). The command without `--smoke` is the nightly suite. Both compare inline snapshots and do not rewrite them:
 
 ```bash
-VERSION=local ECHO=true uv run pytest ../tests/end_to_end/test_demo.py -vs
+VERSION=local ECHO=true uv run pytest ../tests -vs --inline-snapshot=report
+VERSION=local ECHO=true uv run pytest ../tests --smoke -vs --inline-snapshot=report
 ```
 
 `client/tests/integration/` is a heavier Zipline/ingest suite; pass that path explicitly if you need it. Some fixtures skip unless `BACKTEST_IMAGE` is set.

@@ -1,0 +1,178 @@
+"""Steps for the simple-template demo backtest, its bundle, and a Zipline restart."""
+
+import re
+
+import pytest
+
+from foreverbull_cli.bull.backtest import backtest as backtest_cli
+from inline_snapshot import external
+from inline_snapshot import snapshot
+from pytest_bdd import given
+from pytest_bdd import then
+from pytest_bdd import when
+
+from end_to_end.cluster import assert_run_traded
+from end_to_end.cluster import bundle_state
+from end_to_end.cluster import pod_names
+from end_to_end.cluster import restart_zipline
+from end_to_end.cluster import zipline_bundle
+from end_to_end.summary import stable_run_summary
+
+
+# The simple template's backtest name. One create per session.
+DEMO_NAME = "demo"
+FINISHED = "Backtest finished: demo · 2021-01-01 → 2021-03-31 · provider: yahoo"
+RESTART_FINISHED = "Backtest finished: demo-restart · 2021-01-01 → 2021-03-31 · provider: yahoo"
+
+
+class _DemoBacktest:
+    """The one demo create and run, plus a crossover file that outlives the test."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.run = None
+        self.crossover = None
+
+    def ensure(self, runner, simple_paths):
+        """Create and run `demo` on the first call. Later calls return that run."""
+        if self.run is not None:
+            return self.run
+        crossover, backtest_file = simple_paths
+        stored = self.directory / "crossover.py"
+        stored.write_bytes(crossover.read_bytes())
+        created = runner(backtest_cli, f"create --file {backtest_file}")
+        assert created.exit_code == 0, created.output
+        assert "Using provider: yahoo (from backtest.yaml)" in created.output
+        run = runner(backtest_cli, f"run {DEMO_NAME} {stored}")
+        assert run.exit_code == 0, run.output
+        self.crossover = stored
+        self.run = run
+        return run
+
+
+@pytest.fixture(scope="session")
+def demo_backtest(tmp_path_factory, kind_cluster):
+    """Session holder for the single demo backtest run."""
+    del kind_cluster
+    return _DemoBacktest(tmp_path_factory.mktemp("demo-backtest"))
+
+
+@given("a project made from the simple template", target_fixture="simple_paths")
+def simple_crossover(simple_algorithm):
+    """The cookiecutter simple project for this scenario."""
+    return simple_algorithm
+
+
+@given("the demo backtest has been run", target_fixture="demo_run")
+def demo_has_been_run(runner, simple_paths, demo_backtest):
+    """The session's one create and run of `demo`, shared with the first scenario."""
+    return demo_backtest.ensure(runner, simple_paths)
+
+
+@when("I create and run the demo backtest", target_fixture="demo_run")
+def create_and_run_demo(runner, simple_paths, demo_backtest):
+    """Create `demo` from the simple YAML and run crossover.py once per session."""
+    return demo_backtest.ensure(runner, simple_paths)
+
+
+@then("the backtest makes trades and reports its return")
+def run_traded(runner, demo_run):
+    """The first demo run traded, and its execution is readable through the broker."""
+    output = demo_run.output
+    assert FINISHED in output, output
+    assert "Total return" in output
+    assert "Price return" in output
+    assert_run_traded(output)
+
+    match = re.search(r"fbull backtest execution ([0-9a-f]+)", output)
+    assert match is not None, output
+    execution = runner(backtest_cli, f"execution {match.group(1)}")
+    assert execution.exit_code == 0, execution.output
+    assert "Portfolio" in execution.output
+    assert "2021-" in execution.output
+
+
+@then("the backtest summary shows the recorded demo results")
+def summary_matches_snapshot(demo_run, scenario_name):
+    """The redacted summary. Ids and the progress line are already gone.
+
+    The text is large enough to live in an external file, keyed by the
+    scenario title so another scenario can snapshot its own summary.
+    """
+    summary = stable_run_summary(demo_run.output)
+    assert (
+        summary
+        == snapshot(
+            {
+                "The demo backtest trades and reports its return": external(
+                    "uuid:8973802d-5c45-42ec-b88a-2cabcb9f4c3f.txt"
+                ),
+            }
+        )[scenario_name]
+    )
+
+
+@when("the stored bundle is marked stale")
+def mark_bundle_stale(demo_backtest):
+    """Replace the stored demo bundle with the pre-alignment shape."""
+    assert demo_backtest.crossover is not None, "the demo backtest has not been run"
+    zipline_bundle("stale", DEMO_NAME)
+    assert bundle_state(DEMO_NAME) == {"ingests": 1, "version": 0, "misaligned": True}
+
+
+@when("I run the demo backtest again")
+def run_demo_again(runner, demo_backtest):
+    """Run the existing demo backtest. Create is not called again."""
+    result = runner(backtest_cli, f"run {DEMO_NAME} {demo_backtest.crossover}")
+    assert result.exit_code == 0, result.output
+    assert FINISHED in result.output, result.output
+    assert_run_traded(result.output)
+
+
+@then("the bundle is rebuilt once")
+def bundle_rebuilt_once():
+    """The run after the stale mark wrote a second, aligned ingest."""
+    assert bundle_state(DEMO_NAME) == {"ingests": 2, "version": 1, "misaligned": False}
+
+
+@then("the bundle is not rebuilt")
+def bundle_not_rebuilt():
+    """That aligned ingest is still the latest, so the run did not add a third."""
+    assert bundle_state(DEMO_NAME) == {"ingests": 2, "version": 1, "misaligned": False}
+
+
+@when("Zipline restarts", target_fixture="broker_pods_before_restart")
+def zipline_restarts():
+    """Record the broker pods, then roll Zipline and wait until the old pod is gone."""
+    broker_pods = pod_names("foreverbull")
+    restart_zipline()
+    return broker_pods
+
+
+@when("I create and run a backtest named demo-restart", target_fixture="restart_run")
+def create_and_run_demo_restart(runner, simple_paths):
+    """Create demo-restart from a copy of the simple YAML and run it."""
+    crossover, backtest_file = simple_paths
+    restarted = backtest_file.with_name("restart.yaml")
+    text = backtest_file.read_text(encoding="utf-8")
+    renamed = text.replace("name: demo", "name: demo-restart", 1)
+    if renamed == text:
+        raise AssertionError("backtest.yaml has no `name: demo` line to copy into restart.yaml")
+    restarted.write_text(renamed, encoding="utf-8")
+    created = runner(backtest_cli, f"create --file {restarted}")
+    assert created.exit_code == 0, created.output
+    run = runner(backtest_cli, f"run demo-restart {crossover}")
+    assert run.exit_code == 0, run.output
+    return run
+
+
+@then("the demo-restart backtest finishes")
+def demo_restart_finishes(restart_run):
+    """The run printed the finished line for demo-restart."""
+    assert RESTART_FINISHED in restart_run.output, restart_run.output
+
+
+@then("the broker pods haven't restarted")
+def broker_pods_unchanged(broker_pods_before_restart):
+    """The broker pod set is the one recorded before the Zipline rollout."""
+    assert pod_names("foreverbull") == broker_pods_before_restart, "the broker restarted during the Zipline rollout"
