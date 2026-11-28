@@ -21,13 +21,49 @@ NAMESPACE = "foreverbull"
 LOCAL_PORT = 18443
 TOKEN = "fb_e2e_tls"
 HEALTH = "/grpc.health.v1.Health/Check"
-# HealthCheckResponse status SERVING is field 1, varint 1.
-SERVING = b"\x08\x01"
+# HealthCheckResponse.status is field 1, a varint ServingStatus.
+_STATUS_NAMES = {0: "UNKNOWN", 1: "SERVING", 2: "NOT_SERVING", 3: "SERVICE_UNKNOWN"}
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
-def exercise_broker_grpc_tls() -> None:
-    """Install the route, trust its CA, and check health. Plaintext to that host must fail."""
+def _serving_status_name(payload: bytes) -> str:
+    """The ServingStatus name encoded in one health response.
+
+    Proto3 omits a field at its default, so an empty payload is UNKNOWN.
+    An explicit zero (0x08 0x00) is UNKNOWN as well.
+    """
+    if payload == b"":
+        return "UNKNOWN"
+    if len(payload) < 2 or payload[0] != 0x08:
+        raise AssertionError(f"health response is not a status: {payload!r}")
+    value = 0
+    shift = 0
+    index = 1
+    while index < len(payload):
+        byte = payload[index]
+        index += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            break
+        shift += 7
+    else:
+        raise AssertionError(f"health status varint is truncated: {payload!r}")
+    if index != len(payload):
+        raise AssertionError(f"health response has trailing bytes: {payload!r}")
+    name = _STATUS_NAMES.get(value)
+    if name is None:
+        raise AssertionError(f"health status {value} is not a known ServingStatus")
+    return name
+
+
+def exercise_broker_grpc_tls() -> str:
+    """Install the route, trust its CA, and return the TLS health status name.
+
+    Poll every 2s until the decoded status is SERVING or the 60s deadline
+    passes. Return SERVING as soon as it is seen. If the deadline passes,
+    return the last ServingStatus name seen. A dial that never decodes a
+    health response fails. Plaintext to that host must fail.
+    """
     ca_dir = pathlib.Path(tempfile.mkdtemp(prefix="foreverbull-grpc-tls-"))
     ca_path = ca_dir / "ca.pem"
     script = REPO_ROOT / "deploy" / "kind" / "grpc-tls.sh"
@@ -79,6 +115,7 @@ def exercise_broker_grpc_tls() -> None:
         address = f"{host}:{LOCAL_PORT}"
         deadline = time.monotonic() + 60
         last = "no response"
+        status_name = None
         while time.monotonic() < deadline:
             channel = broker_channel(address)
             try:
@@ -89,12 +126,13 @@ def exercise_broker_grpc_tls() -> None:
                 continue
             finally:
                 channel.close()
-            if response == SERVING:
+            status_name = _serving_status_name(response)
+            if status_name == "SERVING":
                 break
-            last = f"health bytes {response!r}"
             time.sleep(2)
         else:
-            raise AssertionError(f"TLS health check did not report SERVING ({last})\n{_logs()}")
+            if status_name is None:
+                raise AssertionError(f"TLS health check got no status ({last})\n{_logs()}")
         insecure = grpc.insecure_channel(address)
         try:
             try:
@@ -111,6 +149,7 @@ def exercise_broker_grpc_tls() -> None:
                 raise AssertionError("plaintext gRPC reached the broker through Traefik")
         finally:
             insecure.close()
+        return status_name
     finally:
         set_cli_token(None)
         if previous_token is None:

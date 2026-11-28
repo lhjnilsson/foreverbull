@@ -187,17 +187,59 @@ check_workflow_order() {
     "docker tag ghcr.io/lhjnilsson/foreverbull:on_commit ghcr.io/lhjnilsson/foreverbull:local" \
     "bash .github/scripts/product_e2e_disk.sh drop-tarballs" \
     "bash .github/scripts/product_e2e_disk.sh host" \
-    "uv run pytest ../tests/end_to_end/test_demo.py -vs" \
+    "uv run pytest ../tests --smoke -vs --inline-snapshot=report" \
     "bash .github/scripts/product_e2e_disk.sh kind-node"
   grep -q 'id: kind-backtest' "${jobfile}"
   grep -q "steps.kind-backtest.outcome == 'failure'" "${jobfile}"
+  if grep -n '^    name:' "${jobfile}"; then
+    echo "product-e2e job sets a display name" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  if grep -n 'uses:.*run_kind_e2e' "${jobfile}"; then
+    echo "product-e2e calls a reusable workflow" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
   if grep -n 'product_e2e_disk.sh' "${jobfile}" | grep -E '\|\|'; then
     echo "disk command has a fallback" >&2
     rm -f "${jobfile}"
     return 1
   fi
-  if grep -R -n 'product_e2e_disk.sh' "${root}/.github/workflows" --exclude on_commit.yaml; then
-    echo "disk script is referenced outside product-e2e" >&2
+  if grep -R -n 'product_e2e_disk.sh' "${root}/.github/workflows" \
+    --exclude on_commit.yaml --exclude run_kind_e2e.yaml; then
+    echo "disk script is referenced outside the Kind e2e jobs" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  reusable="${root}/.github/workflows/run_kind_e2e.yaml"
+  if ! grep -q 'PYTEST_ARGS: ${{ inputs.pytest_args }}' "${reusable}"; then
+    echo "nightly pytest args are not passed through the environment" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  if grep -n 'run:.*\${{' "${reusable}"; then
+    echo "reusable workflow interpolates inside run:" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  if ! grep -q 'uv run pytest $PYTEST_ARGS --inline-snapshot=report' "${reusable}"; then
+    echo "reusable workflow does not run pytest from PYTEST_ARGS" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  if ! grep -q 'pytest_args: ../tests -vs' "${root}/.github/workflows/nightly_e2e.yaml"; then
+    echo "nightly e2e does not run the full suite" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  if grep -q -- '--smoke' "${root}/.github/workflows/nightly_e2e.yaml"; then
+    echo "nightly e2e filters to the smoke tier" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  if grep -q "github.event_name != 'pull_request'" "${root}/.github/workflows/nightly_e2e.yaml"; then
+    echo "nightly e2e still skips on a pull request" >&2
     rm -f "${jobfile}"
     return 1
   fi

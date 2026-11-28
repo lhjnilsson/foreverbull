@@ -1,6 +1,7 @@
 name: "on commit jobs"
-# product-e2e loads the three images built below into Kind and runs
-# tests/end_to_end through fbenv and fbull. It does not run on main.
+# product-e2e loads the three images built below into Kind and runs the
+# smoke tier of tests/ through fbenv and fbull. The full suite is
+# nightly_e2e.yaml. It does not run on main.
 # kind_e2e.yaml (workflow_dispatch + push to main) stays the post-merge
 # health probe. Go backtest tests tagged //go:build integration stay off
 # this workflow: they start their own Postgres, NATS, and Minio.
@@ -394,16 +395,7 @@ jobs:
           path: /tmp/zipline.tar
           retention-days: 1
 
-  # Reuses the three image tarballs. fbenv only runs :local or the installed
-  # client version, so the :on_commit tags are retagged before the test.
-  # Kind load saves those tags on the host, then the node imports them.
-  # Delete the artifact tarballs only after the local tags exist. Record
-  # host capacity and inodes before that load, and host plus Kind-node
-  # capacity and inodes after the demo or if that step fails. Host figures
-  # are df on the runner. Node figures are df inside the control-plane
-  # container. A failed removal or measurement fails the job.
-  # FBENV_READY_TIMEOUT covers a cold Kind node pulling Postgres, NATS, and Minio.
-  # Trading stays off: no profiles file, and fbenv does not enable it.
+  # Smoke tier. The job id is product-e2e, the required check name.
   product-e2e:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     needs:
@@ -477,7 +469,7 @@ jobs:
       - name: Run the Kind backtest
         id: kind-backtest
         working-directory: ./client
-        run: uv run pytest ../tests/end_to_end/test_demo.py -vs
+        run: uv run pytest ../tests --smoke -vs --inline-snapshot=report
       - name: Record host and Kind node disk
         if: success() || steps.kind-backtest.outcome == 'failure'
         run: |
