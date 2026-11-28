@@ -56,6 +56,15 @@ spec:
               value: {{ .Values.grafana.brokerUrl | quote }}
             - name: FOREVERBULL_WEB_URL
               value: {{ .Values.grafana.webUrl | quote }}
+            {{- if .Values.grafana.brokerToken }}
+            {{- with (.Values.grafana.brokerToken.existingSecret | default "" | toString | trim) }}
+            - name: GRAFANA_BROKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "foreverbull.secretName" (list "grafana.brokerToken.existingSecret" .) | quote }}
+                  key: {{ include "foreverbull.secretKey" (list "grafana.brokerToken.key" ($.Values.grafana.brokerToken.key | default "token")) | quote }}
+            {{- end }}
+            {{- end }}
           startupProbe:
             httpGet:
               path: /api/health

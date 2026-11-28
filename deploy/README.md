@@ -92,10 +92,12 @@ checks every setting at startup and exits with one line per bad variable.
 | `AUTH_ADMIN_USERNAME` | empty unless `broker.auth.adminUsername` is set |
 | `AUTH_ADMIN_PASSWORD_FILE` | `/etc/foreverbull-admin/password`. The value is the path. Secret `foreverbull-admin` key `password` is optional and is not an environment variable |
 | `AUTH_COOKIE_SECURE` | unset on local Kind (`false`). The chart sets `true` when `ingress.tls` is true, or when `broker.auth.cookieSecure` is true. The session cookie is then `__Host-fb_session` |
-| `AUTH_TRUST_PROXY` | unset (`false`). When `true`, the client address is the rightmost `X-Forwarded-For` hop that is not in `AUTH_TRUSTED_PROXIES` |
-| `AUTH_TRUSTED_PROXIES` | empty. Comma-separated IP addresses or CIDRs of proxies whose hops are skipped. An entry that is neither stops startup |
-| `AUTH_PUBLIC_URL` | empty. Browser origin of the broker, such as `https://fb.example.com`. A cookie write without `Sec-Fetch-Site: same-origin` or `none` must send this `Origin` |
-| `AUTH_GITHUB_ALLOWED_ORGS` | empty. When set, GitHub login asks for `read:org` and rejects an account that is not an active member of one of the comma-separated orgs |
+| `AUTH_TRUST_PROXY` | unset (`false`) unless `broker.auth.enabled` and `broker.auth.trustProxy` are both true. The client address is then the rightmost `X-Forwarded-For` hop that is not in `AUTH_TRUSTED_PROXIES` |
+| `AUTH_TRUSTED_PROXIES` | unset unless trust is on. Then `broker.auth.trustedProxies`: comma-separated IPs or CIDRs of Traefik's in-cluster addresses, for example `10.42.0.0/16`. An entry that is neither stops the install. `0.0.0.0/0` and `::/0` are refused |
+| `AUTH_PUBLIC_URL` | unset unless `broker.auth.enabled`. Then `broker.auth.publicURL`, or `https://ingress.host` when `ingress.tls` is true and the host is a DNS name, otherwise `http://ingress.host`. A cookie write without `Sec-Fetch-Site: same-origin` or `none` must send this `Origin` |
+| `AUTH_GITHUB_CLIENT_ID` / `AUTH_GITHUB_CLIENT_SECRET` | unset unless `broker.auth.github.enabled`. Then Secret `broker.auth.github.existingSecret`, keys `clientIDKey` and `clientSecretKey` (default `client-id` and `client-secret`). Not chart values |
+| `AUTH_GITHUB_REDIRECT_URL` | unset unless GitHub OAuth is enabled. Then `broker.auth.github.redirectURL`, such as `https://fb.example.com/api/auth/github/callback` |
+| `AUTH_GITHUB_ALLOWED_ORGS` | unset unless `broker.auth.github.allowedOrgs` is set. GitHub login then asks for `read:org` and rejects an account that is not an active member of one of the comma-separated orgs |
 | `TRADING_PROVIDER` | `alpaca` (`alpaca`, `saxo`, `ibkr`, or `ig`) |
 | `TRADING_CURRENCY` | `USD` |
 | `TRADING_ALLOW_LIVE_URL` | `false`. Does not enable deploy mode LIVE |
@@ -105,6 +107,7 @@ checks every setting at startup and exits with one line per bad variable.
 | `IBKR_BASE_URL` | `https://localhost:5000/v1/api` |
 | `IBKR_ACCOUNT_MODE` | `paper` |
 | Grafana `BROKER_URL` | `foreverbull:50055` |
+| Grafana `GRAFANA_BROKER_TOKEN` | unset unless `grafana.brokerToken.existingSecret` is set. The key is `grafana.brokerToken.key` (default `token`). A `read` token minted out of band. The chart does not create the Secret or mint the token |
 | Zipline `DATABASE_URL` | `postgres://foreverbull:$(POSTGRES_PASSWORD)@postgres:5432/foreverbull` |
 | Zipline `STORAGE_ENDPOINT` | `minio:9000` |
 | Zipline `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | From Secret `foreverbull-credentials`, the same keys as the broker's MinIO keys |
@@ -236,6 +239,43 @@ helm upgrade foreverbull deploy/helm/foreverbull \
   --set broker.auth.adminUsername=<login>
 ```
 
+Roles stay in SQL. The chart has no role values.
+
+With `broker.auth.enabled` true the chart sets `AUTH_PUBLIC_URL` from
+`broker.auth.publicURL`, such as `https://fb.example.com`. Leave that empty
+only when `ingress.host` is a DNS name: the chart then uses `https://` when
+`ingress.tls` is true and `http://` otherwise. An empty host, `localhost`,
+or any other name that is not a DNS name needs `broker.auth.publicURL`.
+`ingress.host` is the dedicated gRPC name, so set `broker.auth.publicURL`
+when the browser origin is a different host.
+
+`AUTH_TRUST_PROXY` and `AUTH_TRUSTED_PROXIES` stay unset unless
+`broker.auth.trustProxy` is true. Leave both off unless the broker is reached
+through Traefik. Then set `broker.auth.trustedProxies` to Traefik's
+in-cluster pod CIDR, for example `10.42.0.0/16` on many Kind and k3s
+clusters. The client address is the rightmost `X-Forwarded-For` hop outside
+that list. Trust with an empty list is refused, because the header would be
+taken from any peer. `0.0.0.0/0` and `::/0` are refused.
+
+GitHub login stays off unless `broker.auth.github.enabled` is true, which
+requires `broker.auth.enabled`. Create the OAuth Secret yourself. The client
+id and secret are not chart values. Default keys are `client-id` and
+`client-secret`:
+
+```bash
+kubectl create secret generic foreverbull-github-oauth \
+  --namespace <namespace> \
+  --from-literal=client-id='<github-client-id>' \
+  --from-literal=client-secret='<github-client-secret>'
+```
+
+`broker.auth.github.existingSecret` names that Secret.
+`broker.auth.github.redirectURL` is required, such as
+`https://fb.example.com/api/auth/github/callback`.
+`broker.auth.github.allowedOrgs` is optional. When it is set, GitHub login
+asks for `read:org` and rejects an account that is not an active member of
+one of the comma-separated orgs.
+
 A later start with `AUTH_ENABLED` false, after `owner_id` is `NOT NULL` on
 `service`, `backtest`, or `strategy`, exits. Turning the flag off is not a
 rollback.
@@ -286,14 +326,47 @@ DNS name fails the install. The rendered objects are Certificate
 
 Broker gRPC inside the cluster is plaintext. Grafana dials
 `foreverbull:50055` and its NetworkPolicy allows only DNS and that port.
-Set `GRAFANA_BROKER_TOKEN` to a `read` token minted from a dedicated editor
-account that no person signs in with. A token minted from a person's account
-is revoked when that person rotates their password, loses the editor role, or
-uses Sign out everywhere, and Grafana then loses the broker. A token from a
-dedicated editor account sees only that account's rows, not every row the way
-an admin-minted token does, so Grafana dashboards may show less than before.
-The chart does not create the token. Do not publish `50055` or `8080` beyond the cluster.
-A token on a path you do not trust can be read.
+`GRAFANA_BROKER_TOKEN` stays unset unless `grafana.brokerToken.existingSecret`
+names a Secret you create. The key is `grafana.brokerToken.key`, default
+`token`. Mint that token out of band from a dedicated editor account that no
+person signs in with, with scope `read`
+(`{"name":"grafana","scope":"read"}` on `POST /api/auth/tokens`). A token
+minted from a person's account is revoked when that person rotates their
+password, loses the editor role, or uses Sign out everywhere, and Grafana
+then loses the broker. A token from a dedicated editor account sees only
+that account's rows, not every row the way an admin-minted token does, so
+Grafana dashboards may show less than before. The chart does not create the
+Secret and does not mint the token. Do not publish `50055` or `8080` beyond
+the cluster. A token on a path you do not trust can be read.
+
+```bash
+kubectl create secret generic foreverbull-grafana-broker \
+  --namespace <namespace> \
+  --from-literal=token='<read-token>'
+```
+
+Remote cluster, once Secret `foreverbull-admin`, the GitHub OAuth Secret, and
+the Grafana token Secret exist:
+
+```bash
+helm upgrade foreverbull deploy/helm/foreverbull \
+  --namespace <namespace> \
+  --reuse-values \
+  --set expose.hostPort=false \
+  --set broker.auth.enabled=true \
+  --set broker.auth.adminUsername=<login> \
+  --set broker.auth.publicURL=https://fb.example.com \
+  --set broker.auth.trustProxy=true \
+  --set-string 'broker.auth.trustedProxies=10.42.0.0/16\,10.43.0.0/16' \
+  --set broker.auth.github.enabled=true \
+  --set broker.auth.github.existingSecret=foreverbull-github-oauth \
+  --set broker.auth.github.redirectURL=https://fb.example.com/api/auth/github/callback \
+  --set broker.auth.github.allowedOrgs=<org> \
+  --set grafana.brokerToken.existingSecret=foreverbull-grafana-broker \
+  --set ingress.tls=true \
+  --set ingress.host=grpc.example.com \
+  --set ingress.clusterIssuer=<issuer>
+```
 
 ## Upgrading an existing remote install
 
@@ -595,6 +668,16 @@ broker:
   auth:
     enabled: false          # AUTH_ENABLED; fbenv leaves this false
     adminUsername: ""       # AUTH_ADMIN_USERNAME; not the password
+    publicURL: ""           # AUTH_PUBLIC_URL; empty derives from ingress.host when that is a DNS name
+    trustProxy: false       # AUTH_TRUST_PROXY; true requires trustedProxies
+    trustedProxies: ""      # AUTH_TRUSTED_PROXIES; Traefik pod CIDR, for example 10.42.0.0/16
+    github:
+      enabled: false        # requires auth.enabled; client id and secret stay in existingSecret
+      existingSecret: ""
+      clientIDKey: client-id
+      clientSecretKey: client-secret
+      redirectURL: ""       # AUTH_GITHUB_REDIRECT_URL
+      allowedOrgs: ""       # AUTH_GITHUB_ALLOWED_ORGS; empty skips the org check
 
 zipline:
   grpcPort: 50055
@@ -604,6 +687,9 @@ grafana:
   brokerUrl: foreverbull:50055
   url: http://localhost:3000  # GRAFANA_URL on the broker; Kind host port
   webUrl: ""  # FOREVERBULL_WEB_URL on Grafana; empty hides the links
+  brokerToken:
+    existingSecret: ""      # GRAFANA_BROKER_TOKEN; empty leaves the variable unset
+    key: token
 
 serviceAccount:
   create: true
