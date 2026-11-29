@@ -9,6 +9,8 @@ import re
 
 from pathlib import Path
 
+from foreverbull_cli.bull.summary import EX_DATE_NOTE
+from foreverbull_cli.bull.summary import format_percent
 from foreverbull_cli.bull.summary import format_usd
 
 from framework.asserting import raise_shown
@@ -250,3 +252,74 @@ def _sizing(record: dict, period: dict, held: dict[str, dict[str, int]], session
         if not (0 <= gap < 1):
             failures.append(f"{day} {symbol} target gap {gap!r} shares {shares} close {close!r}")
 
+def check_returns(record: dict) -> None:
+    """Total and price return, daily return, and dividend cash on the ex-date."""
+    periods = record["periods"]
+    pod = record["pod"]
+    sessions = pod["sessions"]
+    held = positions_after(pod["transactions"], sessions)
+    failures: list[str] = []
+    if record["basis"] != "TOTAL":
+        failures.append(f"return basis {record['basis']} wanted TOTAL")
+    if EX_DATE_NOTE not in record["output"] or EX_DATE_NOTE not in snapshot_text():
+        failures.append(f"summary does not show {EX_DATE_NOTE}")
+    product = 1.0
+    previous_dividend = 0.0
+    previous_value = CAPITAL
+    ex_dates = _ex_dates(pod["dividends"])
+    held_notes = []
+    for row in pod["dividends"]:
+        if row.get("symbol") not in HELD_SYMBOLS:
+            continue
+        prev = previous_session(row["ex_date"], sessions)
+        shares = 0 if prev is None else held.get(prev, {}).get(row["symbol"], 0)
+        if shares:
+            held_notes.append(f"{row['symbol']} {row['ex_date']} shares {shares}")
+    print("ex-date positions: " + (", ".join(held_notes) if held_notes else "none"))
+    for period in periods:
+        day = period["date"]
+        value = period["portfolio_value"]
+        earned = period["dividends_earned"]
+        total = value / CAPITAL - 1.0
+        price = (value - earned) / CAPITAL - 1.0
+        daily = value / previous_value - 1.0
+        dividend_change = earned - previous_dividend
+        if not _abs_close(period["algorithm_period_return"], total, RETURN_ABS):
+            failures.append(f"{day} total return {period['algorithm_period_return']!r} wanted {total!r}")
+        if not _abs_close(period["price_return"], price, RETURN_ABS):
+            failures.append(f"{day} price return {period['price_return']!r} wanted {price!r}")
+        if not _abs_close(period["returns"], daily, RETURN_ABS):
+            failures.append(f"{day} daily return {period['returns']!r} wanted {daily!r}")
+        if earned + RETURN_ABS < previous_dividend:
+            failures.append(f"{day} dividends_earned {earned!r} fell from {previous_dividend!r}")
+        prev = previous_session(day, sessions)
+        held_prev = {} if prev is None else held.get(prev, {})
+        computed = 0.0
+        for symbol in HELD_SYMBOLS:
+            computed += _dividend_on(day, symbol, pod["dividends"], held_prev)
+        if not _abs_close(dividend_change, computed, RETURN_ABS):
+            failures.append(f"{day} dividend change {dividend_change!r} wanted {computed!r}")
+        if day not in ex_dates and not _abs_close(dividend_change, 0.0, RETURN_ABS):
+            failures.append(f"{day} is not an ex-date and dividend change is {dividend_change!r}")
+        product *= 1.0 + period["returns"]
+        previous_dividend = earned
+        previous_value = value
+    last = periods[-1]
+    compounded = product - 1.0
+    if not _rel_close(compounded, last["algorithm_period_return"], RETURN_REL):
+        failures.append(
+            f"compounded return {compounded!r} wanted {last['algorithm_period_return']!r}"
+        )
+    if last["algorithm_period_return"] + RETURN_ABS < last["price_return"]:
+        failures.append(
+            f"total {last['algorithm_period_return']!r} is below price {last['price_return']!r}"
+        )
+    total_phrase = snapshot_phrase(r"Total return ([+-][0-9]+\.[0-9]%)")
+    price_phrase = snapshot_phrase(r"Price return ([+-][0-9]+\.[0-9]%)")
+    if format_percent(last["algorithm_period_return"]) != total_phrase:
+        failures.append(
+            f"total formats as {format_percent(last['algorithm_period_return'])} wanted {total_phrase}"
+        )
+    if format_percent(last["price_return"]) != price_phrase:
+        failures.append(f"price formats as {format_percent(last['price_return'])} wanted {price_phrase}")
+    _fail(failures, "every return identity holds")

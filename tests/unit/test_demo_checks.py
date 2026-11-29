@@ -89,3 +89,25 @@ def test_cash_fails_when_the_worker_close_cannot_be_read():
     record = _record([_period("2021-01-04")], worker_closes_error="DATABASE_URL is not set")
     with pytest.raises(AssertionError, match="DATABASE_URL is not set"):
         check_cash(record)
+
+
+def test_returns_follow_the_value(capsys):
+    from framework.demo_checks import EX_DATE_NOTE
+    from framework.demo_checks import check_returns
+
+    value = 94_600.0
+    daily = value / CAPITAL - 1.0
+    period = _period(
+        "2021-01-04",
+        portfolio_value=value,
+        ending_cash=value,
+        starting_cash=CAPITAL,
+        capital_used=value - CAPITAL,
+        algorithm_period_return=daily,
+        price_return=daily,
+        returns=daily,
+    )
+    record = _record([period], sessions=["2020-12-31", "2021-01-04"])
+    record["output"] = EX_DATE_NOTE
+    check_returns(record)
+    assert "ex-date positions: none" in capsys.readouterr().out
