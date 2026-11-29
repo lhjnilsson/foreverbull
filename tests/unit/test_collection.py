@@ -29,6 +29,10 @@ _IMPORT = (
     "e2e/test_features.py::test_running_a_backtest_whose_algorithm_file_cant_be_imported_"
     "says_which_line_failed"
 )
+_LIST = (
+    "e2e/test_features.py::test_listing_backtests_when_the_broker_doesnt_answer_"
+    "says_foreverbull_couldnt_be_reached"
+)
 
 
 def _collect(*extra: str) -> subprocess.CompletedProcess[str]:
@@ -61,13 +65,14 @@ def test_smoke_collects_the_marked_scenarios():
     assert _READY not in completed.stdout
     assert _BAD_IMAGE not in completed.stdout
     assert _IMPORT not in completed.stdout
+    assert _LIST not in completed.stdout
     assert "test_start_stop" not in completed.stdout
 
 
 def test_full_collection_includes_the_strict_xfails():
     completed = _collect()
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert _node_ids(completed) == [_IMPORT, *_SMOKE, _READY, _BAD_IMAGE, _UNREACHABLE]
+    assert _node_ids(completed) == [_IMPORT, *_SMOKE, _READY, _BAD_IMAGE, _UNREACHABLE, _LIST]
 
 
 def test_xfail_tag_is_a_strict_assertion_failure():
