@@ -42,6 +42,14 @@ Feature: Demo backtest
     Then the demo run has one period per NYSE session
 
   @smoke
+  Scenario: The demo run's fills come on the next session at the close with slippage
+    Given foreverbull is running
+    And a project made from the simple template
+    And the demo backtest has been run
+    When I read the demo run's periods, fills and bars
+    Then the demo run's fills come on the next session at the close with slippage
+
+  @smoke
   Scenario: A stale bundle rebuilds exactly once
     Given foreverbull is running
     And a project made from the simple template
