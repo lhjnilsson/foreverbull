@@ -12,6 +12,7 @@ from framework.cli_run import describe_import
 from framework.cli_run import import_timeout
 from framework.cli_run import run_fbull
 from framework.demo_checks import check_cash
+from framework.demo_checks import check_returns
 from framework.demo_record import load_demo_record
 from framework.cluster import assert_run_traded
 from framework.cluster import bundle_state
@@ -203,6 +204,12 @@ def read_demo_record(demo_backtest):
 def demo_cash_adds_up(demo_record):
     """I1 through I5, the opening value, the ending snapshot, and sizing."""
     check_cash(demo_record)
+
+
+@then("the demo run's total and price returns follow from its value and dividends")
+def demo_returns_follow_value(demo_record):
+    """Total and price return, the daily return, and dividend cash on the ex-date."""
+    check_returns(demo_record)
 
 
 # The import that describe_import runs. The sentence uses that exception.
