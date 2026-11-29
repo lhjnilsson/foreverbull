@@ -92,11 +92,6 @@ _XFAIL_REASONS = {
         "ModuleNotFoundError: No module named 'not_a_real_module_bdd' from exec_module "
         "instead of a sentence"
     ),
-    "xfail_unreachable_traceback": (
-        "observed: fbull backtest list exits 1 with empty stdout and a rich traceback "
-        "on stderr ending in StatusCode.UNAVAILABLE, failed to connect to all addresses, "
-        "Connection refused"
-    ),
 }
 
 

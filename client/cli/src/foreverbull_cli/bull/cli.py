@@ -18,6 +18,7 @@ from foreverbull_cli.bull.backtest import backtest
 from foreverbull_cli.bull.strategy import strategy
 from foreverbull_cli.bull.token import token_app
 from foreverbull_cli.bull.trading import trading
+from foreverbull_cli.bull.unreachable import unreachable_exit
 from foreverbull_cli.output import console
 from foreverbull_cli.output import require_grafana_url
 
@@ -40,7 +41,7 @@ def unauthenticated_line(details: str) -> str:
 
 
 class _Cli(typer.Typer):
-    """fbull. A refused credential ends the command with its message, not a traceback."""
+    """fbull. A refused credential, or a broker that does not answer, ends with its message, not a traceback."""
 
     def __call__(self, *args, **kwargs):
         try:
@@ -52,6 +53,11 @@ class _Cli(typer.Typer):
             console.print(str(exc), style="red", highlight=False)
             raise SystemExit(1) from None
         except grpc.RpcError as exc:
+            # UNAVAILABLE is one sentence for every command. Other statuses
+            # stay with the command that caught them, or propagate as before.
+            unreachable = unreachable_exit(exc)
+            if unreachable is not None:
+                raise unreachable from None
             code = exc.code() if callable(getattr(exc, "code", None)) else None
             if code != grpc.StatusCode.UNAUTHENTICATED:
                 raise
