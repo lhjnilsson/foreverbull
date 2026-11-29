@@ -66,11 +66,10 @@ def _node_ids(completed: subprocess.CompletedProcess[str]) -> list[str]:
 def test_smoke_collects_the_marked_scenarios():
     completed = _collect("--smoke")
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert _node_ids(completed) == [*_SMOKE, _UNREACHABLE]
+    assert _node_ids(completed) == [*_SMOKE, _UNREACHABLE, _LIST]
     assert _READY not in completed.stdout
     assert _BAD_IMAGE not in completed.stdout
     assert _IMPORT not in completed.stdout
-    assert _LIST not in completed.stdout
     assert "test_start_stop" not in completed.stdout
 
 
@@ -126,23 +125,3 @@ def test_import_traceback_tag_is_its_own_strict_failure():
     assert "failing algorithm import" in mark.kwargs["reason"]
     assert "ModuleNotFoundError" in mark.kwargs["reason"]
     assert mark.kwargs["reason"] != module._XFAIL_REASONS["xfail"]
-
-
-def test_unreachable_traceback_tag_is_its_own_strict_failure():
-    path = ROOT / "tests" / "conftest.py"
-    spec = importlib.util.spec_from_file_location("product_tests_conftest_unreachable", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    def scenario():
-        return None
-
-    assert module.pytest_bdd_apply_tag("xfail_unreachable_traceback", scenario) is True
-    mark = scenario.pytestmark[0]
-    assert mark.kwargs["strict"] is True
-    assert mark.kwargs["raises"] is AssertionError
-    assert "StatusCode.UNAVAILABLE" in mark.kwargs["reason"]
-    assert mark.kwargs["reason"] != module._XFAIL_REASONS["xfail"]
-    assert mark.kwargs["reason"] != module._XFAIL_REASONS["xfail_import_traceback"]

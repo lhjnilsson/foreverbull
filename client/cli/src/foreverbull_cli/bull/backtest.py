@@ -18,6 +18,7 @@ from rich.table import Table
 
 from foreverbull import broker
 from foreverbull import models
+from foreverbull.broker.config import resolve_broker_address
 from foreverbull.broker.utils import redact_text
 from foreverbull.foreverbull import Foreverbull
 from foreverbull.models.finance import BACKTEST_SYMBOLS_SHOWN
@@ -37,6 +38,10 @@ from foreverbull_cli.bull.summary import dividend_lines
 from foreverbull_cli.bull.summary import format_percent
 from foreverbull_cli.bull.summary import print_run_summary
 from foreverbull_cli.bull.summary import return_labels
+from foreverbull_cli.bull.unreachable import backtest_partly_saved_sentence
+from foreverbull_cli.bull.unreachable import is_unavailable
+from foreverbull_cli.bull.unreachable import stderr_exit
+from foreverbull_cli.bull.unreachable import typed_command
 from foreverbull_cli.output import LiveProgress
 from foreverbull_cli.output import console
 from foreverbull_cli.output import execution_link
@@ -152,6 +157,9 @@ def _discard_partial_backtest(name: str, failure: str) -> str:
     try:
         broker.backtest.delete(name)
     except grpc.RpcError as exc:
+        # A dead broker is the entry point's sentence, not a failed cleanup line.
+        if is_unavailable(exc):
+            raise
         code = getattr(exc, "code", None)
         if not callable(code) or code() != grpc.StatusCode.NOT_FOUND:
             return (
@@ -659,6 +667,9 @@ def create(
     stored = False
     ingested = False
     failure: str | None = None
+    # Set when the stream drops after the backtest row is saved. Printed after
+    # the progress display, which borrows stderr while it is open.
+    partly_saved: str | None = None
     with LiveProgress() as progress:
         try:
             for backtest_rsp in broker.backtest.create(entity=entity):
@@ -673,16 +684,33 @@ def create(
                 if storing is not None and storing.state == common_pb.State.COMPLETED:
                     created = backtest_rsp.backtest
         except grpc.RpcError as exc:
-            failure = _rpc_details(exc)
-            name = _entity_name(entity)
-            # After ingest the backtest is complete; only loading it back failed.
-            if stored and not ingested and created is None and name != "":
-                failure = _discard_partial_backtest(name, failure)
-        failure = failure or progress.failure
-        if failure is not None or created is None:
-            # The ✖ line is the whole error, so the progress rows are cleared
-            # rather than left beside it.
+            # UNAVAILABLE before the backtest is stored is the entry point's
+            # sentence. Once CREATING completed, the row is already saved, so
+            # deleting it here would replace that cause with the delete's result.
+            if is_unavailable(exc):
+                if stored:
+                    partly_saved = _entity_name(entity)
+                else:
+                    raise
+            else:
+                failure = _rpc_details(exc)
+                name = _entity_name(entity)
+                # After ingest the backtest is complete; only loading it back failed.
+                if stored and not ingested and created is None and name != "":
+                    failure = _discard_partial_backtest(name, failure)
+        if partly_saved is None:
+            failure = failure or progress.failure
+            if failure is not None or created is None:
+                # The ✖ line is the whole error, so the progress rows are cleared
+                # rather than left beside it.
+                progress.transient = True
+        else:
             progress.transient = True
+
+    if partly_saved is not None:
+        raise stderr_exit(
+            backtest_partly_saved_sentence(resolve_broker_address(), partly_saved, typed_command())
+        ) from None
 
     if failure is not None:
         # The broker's sentence names no command. A file create replaces the

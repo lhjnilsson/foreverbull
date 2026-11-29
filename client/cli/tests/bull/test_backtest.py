@@ -553,7 +553,9 @@ def test_backtest_create_grpc_error_prints_one_error_line(monkeypatch):
 
 
 class _BrokenStream(grpc.RpcError):
-    def __init__(self, details: str, code: grpc.StatusCode = grpc.StatusCode.UNAVAILABLE):
+    # INTERNAL is a fault the command reports itself. UNAVAILABLE is the
+    # unreachable sentence from the CLI entry point, not this stream.
+    def __init__(self, details: str, code: grpc.StatusCode = grpc.StatusCode.INTERNAL):
         self._details = details
         self._code = code
 

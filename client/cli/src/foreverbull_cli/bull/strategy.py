@@ -10,9 +10,13 @@ from rich.console import Console
 from rich.table import Table
 
 from foreverbull import broker
+from foreverbull.broker.config import resolve_broker_address
 from foreverbull.models.finance import present_market_data_failure
 from foreverbull.pb.foreverbull.strategy.v1 import strategy_pb
 from foreverbull_cli.bull.backtest import _fail
+from foreverbull_cli.bull.unreachable import experiment_maybe_saved_sentence
+from foreverbull_cli.bull.unreachable import is_unavailable
+from foreverbull_cli.bull.unreachable import stderr_exit
 from foreverbull_cli.output import LiveProgress
 from foreverbull_cli.output import console
 from foreverbull_cli.output import execution_link
@@ -244,6 +248,10 @@ def experiment(
 ):
     created: strategy_pb.Experiment | None = None
     failed: str | None = None
+    received = False
+    # Set when the stream drops after a response. Printed after the progress
+    # display, which borrows stderr while it is open.
+    dropped = False
     with LiveProgress() as progress:
         try:
             for rsp in broker.strategy.create_experiment(
@@ -252,17 +260,29 @@ def experiment(
                 version_id=version,
                 version_rev=rev,
             ):
+                received = True
                 progress.update_from_message(rsp)
                 if rsp.has_field("experiment"):
                     created = rsp.experiment
         except grpc.RpcError as exc:
-            # The failed step carries the launcher's error as is; the status
-            # details wrap it in a "run experiment:" prefix.
-            details = getattr(exc, "details", None)
-            failed = progress.failure or (str(details()) if callable(details) else str(exc))
+            # UNAVAILABLE before any response is the entry point's sentence.
+            # A response means the experiment may already be stored.
+            if is_unavailable(exc):
+                if received:
+                    dropped = True
+                else:
+                    raise
+            else:
+                # The failed step carries the launcher's error as is; the status
+                # details wrap it in a "run experiment:" prefix.
+                details = getattr(exc, "details", None)
+                failed = progress.failure or (str(details()) if callable(details) else str(exc))
+                progress.transient = True
+        if dropped or (failed is None and created is None):
             progress.transient = True
-        if failed is None and created is None:
-            progress.transient = True
+
+    if dropped:
+        raise stderr_exit(experiment_maybe_saved_sentence(resolve_broker_address(), name)) from None
 
     if failed is not None:
         console.print(
