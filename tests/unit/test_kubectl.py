@@ -1,19 +1,10 @@
-import importlib.util
-import subprocess
+"""kubectl failures name the exit code and both streams. No cluster."""
 
-from pathlib import Path
+import subprocess
 
 import pytest
 
-
-def _demo():
-    path = Path(__file__).resolve().parents[2] / "tests" / "end_to_end" / "cluster.py"
-    spec = importlib.util.spec_from_file_location("foreverbull_e2e_cluster", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from framework import cluster
 
 
 def _failed(returncode: int, stdout: str, stderr: str) -> subprocess.CompletedProcess[str]:
@@ -21,31 +12,28 @@ def _failed(returncode: int, stdout: str, stderr: str) -> subprocess.CompletedPr
 
 
 def test_kubectl_failure_names_the_exit_code_and_stderr(monkeypatch):
-    demo = _demo()
     monkeypatch.setattr(
-        demo.subprocess,
+        cluster.subprocess,
         "run",
         lambda *args, **kwargs: _failed(3, "", "The connection to the server was refused\n"),
     )
 
     with pytest.raises(AssertionError) as raised:
-        demo.kubectl("get", "pods")
+        cluster.kubectl("get", "pods")
 
     assert str(raised.value) == ("kubectl exited 3\nstderr:\nThe connection to the server was refused\nstdout:\n")
 
 
 def test_kubectl_failure_keeps_stdout_beside_stderr(monkeypatch):
-    demo = _demo()
-    monkeypatch.setattr(demo.subprocess, "run", lambda *args, **kwargs: _failed(1, "partial\n", "denied\n"))
+    monkeypatch.setattr(cluster.subprocess, "run", lambda *args, **kwargs: _failed(1, "partial\n", "denied\n"))
 
     with pytest.raises(AssertionError) as raised:
-        demo.zipline_bundle("state", "demo")
+        cluster.zipline_bundle("state", "demo")
 
     assert str(raised.value) == "kubectl exited 1\nstderr:\ndenied\nstdout:\npartial"
 
 
 def test_kubectl_returns_stdout_when_the_command_exits_zero(monkeypatch):
-    demo = _demo()
-    monkeypatch.setattr(demo.subprocess, "run", lambda *args, **kwargs: _failed(0, "pod-a\n", "warning\n"))
+    monkeypatch.setattr(cluster.subprocess, "run", lambda *args, **kwargs: _failed(0, "pod-a\n", "warning\n"))
 
-    assert demo.kubectl("get", "pods") == "pod-a\n"
+    assert cluster.kubectl("get", "pods") == "pod-a\n"

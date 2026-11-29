@@ -1,9 +1,9 @@
 """Remote broker gRPC through Traefik."""
 
+from framework.asserting import assert_equal
+from framework.grpc_tls import exercise_broker_grpc_tls
 from pytest_bdd import then
 from pytest_bdd import when
-
-from end_to_end.cluster import exercise_broker_grpc_tls
 
 
 @when("I dial the broker over gRPC with TLS through Traefik", target_fixture="tls_answer")
@@ -15,4 +15,4 @@ def dial_broker_tls():
 @then("the broker answers")
 def broker_answers(tls_answer):
     """The status name from that TLS health call is SERVING."""
-    assert tls_answer == "SERVING"
+    assert_equal(tls_answer, "SERVING")

@@ -2,7 +2,15 @@
 
 > ✅ Pull requests run the smoke tier (`--smoke`). The nightly workflow runs every test and scenario on one fresh cluster at 05:23 UTC.
 
-The suite lives in this directory. `tests/end_to_end/` is the Kind product flow: one `fbenv` install per pytest session, then `fbull` and the broker HTTP API. Feature files and step definitions share that session.
+The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `fbenv` install per pytest session, then `fbull` and the broker HTTP API. Feature files and step definitions share that session. `tests/unit/` checks the framework and does not start a cluster.
+
+| Path | Role |
+| --- | --- |
+| `tests/features/` | Gherkin, one directory per area. |
+| `tests/steps/` | Step definitions, one module per domain. |
+| `tests/framework/` | kubectl, HTTP, TLS, the run summary, and assertion helpers. |
+| `tests/e2e/` | Session cluster fixtures and the module that loads the features. |
+| `tests/unit/` | Collection, snapshot mode, and the helpers. No Kind. |
 
 ## Tiers
 
@@ -18,18 +26,27 @@ The suite lives in this directory. `tests/end_to_end/` is the Kind product flow:
 | The broker keeps working through a Zipline restart | smoke | Restarts Zipline, runs `demo-restart`, and the broker pod set is unchanged. |
 | A registered service becomes ready | nightly | `@xfail` with `strict=True`. Start and status are not implemented. The scenario fails until they are, and the suite fails once the scenario starts passing. |
 
-Tag a scenario `@smoke` when it runs on the session cluster and a pull request should catch it breaking. Leave it untagged for the nightly run when it needs a second `fbenv` install or is expected to fail, like an `@xfail` scenario.
+Tag a scenario `@smoke` when it runs on the session cluster and a pull request should catch it breaking. Leave it untagged for the nightly run when it needs a second `fbenv` install or is expected to fail, like an `@xfail` scenario. There is no `@nightly` marker.
 
 ## Add a feature
 
-1. Add a `.feature` file under `tests/end_to_end/features/`. `test_features.py` loads that directory.
+1. Add a `.feature` file under `tests/features/<area>/`. `tests/e2e/test_features.py` loads that tree.
 2. Write the scenario in Given / When / Then. Start cluster scenarios with `Given foreverbull is running` so they use the session fixture.
-3. Reuse a step whose wording already matches. Steps live in `tests/end_to_end/steps/`, one module per area (`api.py`, `backtest.py`, `service.py`, `cluster.py`, `grafana.py`, `tls.py`).
+3. Reuse a step whose wording already matches. Steps live in `tests/steps/`, one module per domain (`broker.py`, `tls.py`, `backtest.py`, `grafana.py`, `service.py`, and `cluster.py` for the shared cluster step).
+
+| Feature | Step module |
+| --- | --- |
+| `broker/broker_api.feature` | `steps/broker.py` |
+| `broker/grpc_tls.feature` | `steps/tls.py` |
+| `backtest/demo_backtest.feature` | `steps/backtest.py` |
+| `grafana/grafana.feature` | `steps/grafana.py` |
+| `service/service_ready.feature` | `steps/service.py` |
+
 4. A new sentence needs a new step in the matching module, with a docstring that says what the step checks. Decorate it with `@given`, `@when` or `@then` from `pytest_bdd`, and use the sentence from the feature file without the keyword. To pass a value to a later step, set `target_fixture="name"`; the later step takes `name` as an argument. For a value in the sentence, use `parsers.parse('the service status is "{expected}"')`, as `steps/service.py` does. If you add a module, add it to `pytest_plugins` in `tests/conftest.py`.
 5. Give the scenario a `@smoke` tag or leave it for the nightly run.
-6. Run only your scenario while you work on it: `VERSION=local ECHO=true uv run pytest ../tests -vs -k "<words from the scenario title>" --inline-snapshot=report`.
+6. Run only your scenario while you work on it: `VERSION=local ECHO=true uv run pytest ../tests/e2e -vs -k "<words from the scenario title>" --inline-snapshot=report`.
 
-`tests/end_to_end/conftest.py` holds the cluster and CLI fixtures, and `tests/conftest.py` holds `scenario_name`:
+`tests/e2e/conftest.py` holds the cluster and CLI fixtures, and `tests/conftest.py` holds `scenario_name`. The `nothing_saved` row comes from `tests/framework/asserting.py`:
 
 | Fixture | Scope | Role |
 | --- | --- | --- |
@@ -37,8 +54,32 @@ Tag a scenario `@smoke` when it runs on the session cluster and a pull request s
 | `runner` | function | Typer runner. Prints stdout when `ECHO` is set. |
 | `simple_algorithm` | function | Cookiecutter simple project (`crossover.py`, `backtest.yaml`). |
 | `scenario_name` | function | The Gherkin scenario title, from `tests/conftest.py`. Shared steps use it as the snapshot key. |
+| `nothing_saved` | function | Capture a stored value before a refused call. See Conventions. |
 
-Helpers that talk to kubectl, Zipline, and the broker live in `tests/end_to_end/cluster.py`. HTTP calls live in `tests/end_to_end/http_api.py`. The redacted run summary lives in `tests/end_to_end/summary.py`.
+Helpers that talk to kubectl, Zipline, and the broker live in `tests/framework/cluster.py`. HTTP calls live in `tests/framework/http_api.py`. The redacted run summary lives in `tests/framework/summary.py`. TLS lives in `tests/framework/grpc_tls.py`. Comparisons live in `tests/framework/asserting.py`. `tests/e2e/zipline_bundle.py` is the file piped into the Zipline pod.
+
+## Conventions
+
+Every new scenario follows two rules:
+
+- An error scenario checks the exit code and the whole message. `assert_message` compares the full text and shows what it saw against what it wanted; a check that the message only contains a phrase doesn't count. For the CLI, the whole message is the error text the user reads, with ANSI codes and Typer's `Error` panel border stripped, compared in full (not a substring).
+- A refusal Then also checks that nothing was saved. Capture the stored value before the call with the `nothing_saved` fixture, then call `assert_unchanged` on the value read after the call. `assert_nothing_saved(before, after)` is the same check when the step already holds both values.
+
+A value in the sentence uses `parsers.parse`, as the service-status step does. The six smoke scenarios stay scenarios. A Scenario Outline would add an example suffix to the collected node id.
+
+An outline is for a later scenario that repeats one sentence over a table. This example is not a feature in the suite yet:
+
+```gherkin
+Scenario Outline: A deploy names the missing trading profile
+  Given a strategy with a version
+  When I deploy it with the trading profile "<profile>"
+  Then the deploy fails with the message "There's no trading profile named '<profile>', so the deployment wasn't started. Check the name against the trading profiles set up for foreverbull, then deploy again."
+  And nothing was saved
+
+  Examples:
+    | profile         |
+    | no-such-profile |
+```
 
 ## Run locally
 
@@ -48,24 +89,31 @@ Full suite, one Kind cluster, every scenario (nightly):
 
 ```bash
 cd client
-VERSION=local ECHO=true uv run pytest ../tests -vs --inline-snapshot=report
+VERSION=local ECHO=true uv run pytest ../tests/e2e -vs --inline-snapshot=report
 ```
 
 Smoke tier, the pull-request product-e2e job:
 
 ```bash
 cd client
-VERSION=local ECHO=true uv run pytest ../tests --smoke -vs --inline-snapshot=report
+VERSION=local ECHO=true uv run pytest ../tests/e2e --smoke -vs --inline-snapshot=report
 ```
 
-`task test:integration` from the repository root builds the local images and runs the full command.
+Framework checks, no cluster. This is what `python-lint-unit-tests` runs:
+
+```bash
+cd client
+uv run pytest ../tests/unit --inline-snapshot=report
+```
+
+`task test:integration` from the repository root builds the local images and runs the full e2e command.
 
 Collection, without a cluster:
 
 ```bash
 cd client
-uv run pytest ../tests --collect-only -q
-uv run pytest ../tests --collect-only -q --smoke
+uv run pytest ../tests/e2e --collect-only -q
+uv run pytest ../tests/e2e --collect-only -q --smoke
 ```
 
 ## Expected failures
@@ -81,7 +129,8 @@ The step reads the service once. It does not poll.
 `inline-snapshot` compares a value with `snapshot()`. A step that several scenarios share indexes the snapshot by the scenario title:
 
 ```python
-assert health_body == snapshot({"The broker reports that it is healthy": {"ok": True}})[scenario_name]
+recorded = snapshot({"The broker reports that it is healthy": {"ok": True}})[scenario_name]
+assert_equal(health_body, recorded)
 ```
 
 `scenario_name` is the fixture in `tests/conftest.py`. A second scenario gets its own key in the same snapshot.
@@ -93,9 +142,9 @@ A long value, such as the redacted backtest summary, is stored with `external()`
 Record or refresh a value locally, from `client/`:
 
 ```bash
-VERSION=local ECHO=true uv run pytest ../tests -vs --inline-snapshot=create
-VERSION=local ECHO=true uv run pytest ../tests -vs --inline-snapshot=fix
-VERSION=local ECHO=true uv run pytest ../tests -vs --inline-snapshot=review
+VERSION=local ECHO=true uv run pytest ../tests/e2e -vs --inline-snapshot=create
+VERSION=local ECHO=true uv run pytest ../tests/e2e -vs --inline-snapshot=fix
+VERSION=local ECHO=true uv run pytest ../tests/e2e -vs --inline-snapshot=review
 ```
 
 Add `-k` with words from the scenario title to record one scenario without running the whole nightly suite.

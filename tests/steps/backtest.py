@@ -5,18 +5,18 @@ import re
 import pytest
 
 from foreverbull_cli.bull.backtest import backtest as backtest_cli
+from framework.asserting import assert_equal
+from framework.cluster import assert_run_traded
+from framework.cluster import bundle_state
+from framework.cluster import pod_names
+from framework.cluster import restart_zipline
+from framework.cluster import zipline_bundle
+from framework.summary import stable_run_summary
 from inline_snapshot import external
 from inline_snapshot import snapshot
 from pytest_bdd import given
 from pytest_bdd import then
 from pytest_bdd import when
-
-from end_to_end.cluster import assert_run_traded
-from end_to_end.cluster import bundle_state
-from end_to_end.cluster import pod_names
-from end_to_end.cluster import restart_zipline
-from end_to_end.cluster import zipline_bundle
-from end_to_end.summary import stable_run_summary
 
 
 # The simple template's backtest name. One create per session.
@@ -100,16 +100,14 @@ def summary_matches_snapshot(demo_run, scenario_name):
     scenario title so another scenario can snapshot its own summary.
     """
     summary = stable_run_summary(demo_run.output)
-    assert (
-        summary
-        == snapshot(
-            {
-                "The demo backtest trades and reports its return": external(
-                    "uuid:8973802d-5c45-42ec-b88a-2cabcb9f4c3f.txt"
-                ),
-            }
-        )[scenario_name]
-    )
+    recorded = snapshot(
+        {
+            "The demo backtest trades and reports its return": external(
+                "uuid:8973802d-5c45-42ec-b88a-2cabcb9f4c3f.txt"
+            ),
+        }
+    )[scenario_name]
+    assert_equal(summary, recorded)
 
 
 @when("the stored bundle is marked stale")
@@ -117,7 +115,7 @@ def mark_bundle_stale(demo_backtest):
     """Replace the stored demo bundle with the pre-alignment shape."""
     assert demo_backtest.crossover is not None, "the demo backtest has not been run"
     zipline_bundle("stale", DEMO_NAME)
-    assert bundle_state(DEMO_NAME) == {"ingests": 1, "version": 0, "misaligned": True}
+    assert_equal(bundle_state(DEMO_NAME), {"ingests": 1, "version": 0, "misaligned": True})
 
 
 @when("I run the demo backtest again")
@@ -132,13 +130,13 @@ def run_demo_again(runner, demo_backtest):
 @then("the bundle is rebuilt once")
 def bundle_rebuilt_once():
     """The run after the stale mark wrote a second, aligned ingest."""
-    assert bundle_state(DEMO_NAME) == {"ingests": 2, "version": 1, "misaligned": False}
+    assert_equal(bundle_state(DEMO_NAME), {"ingests": 2, "version": 1, "misaligned": False})
 
 
 @then("the bundle is not rebuilt")
 def bundle_not_rebuilt():
     """That aligned ingest is still the latest, so the run did not add a third."""
-    assert bundle_state(DEMO_NAME) == {"ingests": 2, "version": 1, "misaligned": False}
+    assert_equal(bundle_state(DEMO_NAME), {"ingests": 2, "version": 1, "misaligned": False})
 
 
 @when("Zipline restarts", target_fixture="broker_pods_before_restart")

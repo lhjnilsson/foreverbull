@@ -17,12 +17,13 @@ from pytest_bdd.scenario import scenario_wrapper_template_registry
 os.environ.setdefault("GRPC_DNS_RESOLVER", "native")
 
 pytest_plugins = [
-    "end_to_end.steps.api",
-    "end_to_end.steps.backtest",
-    "end_to_end.steps.cluster",
-    "end_to_end.steps.grafana",
-    "end_to_end.steps.service",
-    "end_to_end.steps.tls",
+    "framework.asserting",
+    "steps.backtest",
+    "steps.broker",
+    "steps.cluster",
+    "steps.grafana",
+    "steps.service",
+    "steps.tls",
 ]
 
 # report and short-report only print a diff. The others create, fix, or
