@@ -9,7 +9,11 @@ from foreverbull_cli.bull.cli import cli as bull_cli
 from framework.asserting import assert_equal
 from framework.asserting import assert_message
 from framework.asserting import cli_text
+from framework.asserting import raise_shown
+from framework.cli_run import dial_timeout
+from framework.cli_run import run_fbull
 from framework.http_api import broker_json
+from framework.messages import broker_unreachable_sentence
 from inline_snapshot import snapshot
 from pytest_bdd import then
 from pytest_bdd import when
@@ -86,3 +90,52 @@ def sign_in_says_unreachable(sign_in_attempt):
 def nothing_was_saved(nothing_saved, sign_in_attempt):
     """The refused sign-in left no token file."""
     nothing_saved.assert_unchanged(_stored_sign_in(sign_in_attempt["home"]))
+
+
+# ListBacktests is the read a user runs to see backtests. It dials the
+# broker and does not create one, and it is not login.
+_LIST_COMMAND = "fbull backtest list"
+
+
+@when("I list backtests and the broker doesn't answer", target_fixture="list_attempt")
+def list_backtests_unreachable(tmp_path, nothing_saved):
+    """fbull backtest list against a port that refuses the connection.
+
+    FOREVERBULL_BROKER_ADDRESS points at that port. The session cluster
+    stays up and is not the address this command dials.
+    """
+    home = tmp_path
+    nothing_saved.capture(_stored_sign_in(home))
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        address = f"127.0.0.1:{closed.getsockname()[1]}"
+    sentence = broker_unreachable_sentence(address, _LIST_COMMAND)
+    completed = run_fbull(
+        ["backtest", "list"],
+        env={"HOME": str(home), "FOREVERBULL_BROKER_ADDRESS": address},
+        timeout=dial_timeout(),
+    )
+    return {
+        "exit_code": completed.returncode,
+        "stdout": completed.stdout,
+        "stderr": completed.stderr,
+        "sentence": sentence,
+        "home": home,
+    }
+
+
+@then("the list fails because the broker is unreachable")
+def list_says_unreachable(list_attempt):
+    """Exit 1, and the whole unreachable sentence on stderr. Stdout is not the error."""
+    raise_shown(list_attempt["exit_code"], 1)
+    raise_shown(cli_text(list_attempt["stderr"]), list_attempt["sentence"])
+
+
+@then("the refused command saved nothing")
+def refused_command_saved_nothing(nothing_saved, list_attempt):
+    """The refused list left no token file."""
+    try:
+        nothing_saved.assert_unchanged(_stored_sign_in(list_attempt["home"]))
+    except AssertionError as exc:
+        print(str(exc))
+        raise
