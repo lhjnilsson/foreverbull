@@ -8,9 +8,11 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import time
 
+import grpc
 import typer
 
 from click.testing import Result
@@ -31,6 +33,12 @@ NAMESPACE = "foreverbull"
 NO_TRADES_NOTICE = "No trades:"
 # Ceiling for the old Zipline pod to finish terminating after a rollout.
 POD_GONE_TIMEOUT_S = 180
+# A backtest name interpolated into SQL. Anything else is refused.
+_BACKTEST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
+
+
+class StoredReadError(Exception):
+    """Stored rows could not be read. This is not the refusal assertion."""
 
 
 def invoke_cli(app: typer.Typer, args: list[str] | str, env: dict[str, str] | None = None) -> Result:
@@ -78,6 +86,35 @@ def zipline_bundle(action: str, backtest: str) -> str:
         check=False,
     )
     return _kubectl_output(completed)
+
+
+def execution_ids(backtest: str) -> tuple[str, ...]:
+    """Execution ids stored for one backtest, in id order."""
+    try:
+        rows = broker.backtest.list_executions(backtest)
+    except (grpc.RpcError, OSError) as exc:
+        raise StoredReadError(str(exc)) from exc
+    return tuple(sorted(row.id for row in rows))
+
+
+def session_ids(backtest: str) -> tuple[str, ...]:
+    """Session ids stored for one backtest, in id order.
+
+    There is no list-sessions call. The row is inserted by CreateSession,
+    so the check reads the table in the postgres pod.
+    """
+    if _BACKTEST_NAME.fullmatch(backtest) is None:
+        raise StoredReadError(f"refusing to list sessions for {backtest!r}")
+    sql = f"SELECT id FROM session WHERE backtest = '{backtest}' ORDER BY id"
+    script = (
+        'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" '
+        "-v ON_ERROR_STOP=1 -tAc " + shlex.quote(sql)
+    )
+    try:
+        output = kubectl("exec", "deploy/postgres", "--", "sh", "-c", script)
+    except AssertionError as exc:
+        raise StoredReadError(str(exc)) from exc
+    return tuple(line.strip() for line in output.splitlines() if line.strip())
 
 
 def kubectl(*args: str) -> str:

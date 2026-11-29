@@ -83,19 +83,29 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     items[:] = selected
 
 
+# Each tag is one bug. @xfail stays the service scenarios. A different
+# bug gets its own tag so removing one does not hide the other.
+_XFAIL_REASONS = {
+    "xfail": "observed: a registered service stays stuck in CREATED and never starts",
+    "xfail_import_traceback": (
+        "observed: a failing algorithm import prints a rich traceback ending in "
+        "ModuleNotFoundError: No module named 'not_a_real_module_bdd' from exec_module "
+        "instead of a sentence"
+    ),
+}
+
+
 def pytest_bdd_apply_tag(tag: str, function):
-    """@xfail on a scenario is strict: a pass fails the suite.
+    """A known xfail tag is strict: a pass fails the suite.
 
     Returning True tells pytest-bdd this tag is handled. @smoke falls
-    through and becomes the smoke marker.
+    through and becomes the smoke marker. The reason is the tag's own
+    observed text.
     """
-    if tag != "xfail":
+    reason = _XFAIL_REASONS.get(tag)
+    if reason is None:
         return None
-    marker = pytest.mark.xfail(
-        reason="observed: a registered service stays stuck in CREATED and never starts",
-        strict=True,
-        raises=AssertionError,
-    )
+    marker = pytest.mark.xfail(reason=reason, strict=True, raises=AssertionError)
     marker(function)
     return True
 
