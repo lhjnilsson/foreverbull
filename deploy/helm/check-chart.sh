@@ -183,14 +183,25 @@ for env_name in POSTGRES_URL NATS_URL MINIO_URL MINIO_ACCESS_KEY MINIO_SECRET MI
 done
 
 # Boolean settings accept only true/false/1/0; anything else stops the pod.
-for env_name in TRADING_ENABLED AUTH_ENABLED AUTH_COOKIE_SECURE AUTH_TRUST_PROXY MINIO_SECURE; do
+for env_name in TRADING_ENABLED SERVICES_START_ENABLED AUTH_ENABLED AUTH_COOKIE_SECURE AUTH_TRUST_PROXY MINIO_SECURE; do
   if grep -A1 -E "^ +- name: ${env_name}$" "${rendered}" | grep -E '^ +value:' | grep -vqE '^ +value: "(true|false)"$'; then
     echo "${env_name} must render as \"true\" or \"false\"" >&2
     exit 1
   fi
 done
 
+if ! grep -A1 -E '^ +- name: SERVICES_START_ENABLED$' "${broker_manifest}" | grep -q 'value: "false"'; then
+  echo "default broker must set SERVICES_START_ENABLED=false" >&2
+  exit 1
+fi
+enabled_render="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set broker.services.start.enabled=true)"
+if ! grep -A1 -E '^ +- name: SERVICES_START_ENABLED$' <<< "${enabled_render}" | grep -q 'value: "true"'; then
+  echo "broker.services.start.enabled=true must render SERVICES_START_ENABLED=true" >&2
+  exit 1
+fi
+
 for case in 'broker.trading.enabled=yes|broker.trading.enabled must be true or false, got "yes"' \
+  'broker.services.start.enabled=yes|broker.services.start.enabled must be true or false, got "yes"' \
   'broker.logLevel=verbose|broker.logLevel must be debug, info, warning, or error, got "verbose"' \
   'broker.stooqExchange=nasdaq|broker.stooqExchange must be US, got "nasdaq"' \
   'broker.stooqExchange=L|broker.stooqExchange must be US, got "L"' \
@@ -380,9 +391,24 @@ if grep -E 'port: 4222|port: 9000' "${policy}"; then
   echo "service pods must not be allowed to reach NATS or MinIO" >&2
   exit 1
 fi
-if ! grep -q 'app.kubernetes.io/name: foreverbull' "${policy}" \
-  || ! grep -q 'app.kubernetes.io/name: postgres' "${policy}"; then
-  echo "service pods must be allowed to reach the broker and Postgres" >&2
+service_policy="$(mktemp)"
+awk '
+  function flush() {
+    if (doc ~ /(^|\n)kind: NetworkPolicy(\n|$)/ && doc ~ /(^|\n)  name: service-pod(\n|$)/) {
+      printf "%s", doc
+    }
+  }
+  $0 == "---" { flush(); doc = ""; next }
+  { doc = doc $0 "\n" }
+  END { flush() }
+' "${first_render}" > "${service_policy}"
+if ! grep -q 'app.kubernetes.io/name: foreverbull' "${service_policy}" \
+  || ! grep -q 'port: 53' "${service_policy}"; then
+  echo "service pods must be allowed to reach the broker and DNS" >&2
+  exit 1
+fi
+if grep -E 'port: 5432|name: postgres' "${service_policy}"; then
+  echo "service pods must not reach Postgres" >&2
   exit 1
 fi
 grafana_policy="$(mktemp)"
@@ -405,7 +431,7 @@ if grep -E 'port: 4222|port: 9000|port: 5432|name: postgres' "${grafana_policy}"
   echo "grafana must not reach NATS, MinIO, or Postgres" >&2
   exit 1
 fi
-rm -f "${policy}" "${grafana_policy}"
+rm -f "${policy}" "${service_policy}" "${grafana_policy}"
 if ! grep -q 'name: foreverbull-nats$' "${first_render}"; then
   echo "chart must create Secret foreverbull-nats" >&2
   exit 1

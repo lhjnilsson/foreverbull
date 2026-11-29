@@ -413,6 +413,7 @@ class TestClusterManager:
         assert "broker.stooqExchange=US" in helm[0]
         assert "credentials.allowDefaults=true" in helm[0]
         assert "broker.logLevel=debug" in helm[0]
+        assert "broker.services.start.enabled=true" in helm[0]
         assert "--kube-context" in helm[0]
         assert helm[0][helm[0].index("--kube-context") + 1] == "kind-foreverbull"
         assert "--namespace" in helm[0]
@@ -547,6 +548,7 @@ class TestClusterManager:
         assert "expose.hostPort=false" in helm
         assert "credentials.allowDefaults=true" not in helm
         assert "broker.logLevel=debug" not in helm
+        assert "broker.services.start.enabled=true" not in helm
         assert "global.imageTag=latest" in helm
         assert "global.appImagePullPolicy=Always" in helm
         assert "global.imageRepository=ghcr.io/lhjnilsson" in helm
@@ -848,6 +850,7 @@ class TestClusterManager:
         helm = runner.calls_starting_with("helm", "upgrade", "--install")[0]
         assert "--reuse-values" in helm
         assert "broker.stooqExchange=US" in helm
+        assert "broker.services.start.enabled=true" in helm
         assert "global.imageTag=local" in helm
         assert "global.appImagePullPolicy=IfNotPresent" in helm
         assert "replicaCount=" not in " ".join(helm)

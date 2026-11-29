@@ -54,7 +54,8 @@ helm upgrade --install "${RELEASE}" "${CHART}" \
   --set "global.imageTag=${VERSION}" \
   --set "global.appImagePullPolicy=${APP_IMAGE_PULL_POLICY}" \
   --set "expose.hostPort=false" \
-  --set "broker.trading.enabled=false"
+  --set "broker.trading.enabled=false" \
+  --set "broker.services.start.enabled=true"
 
 deploys=()
 for name in "${WORKLOADS[@]}"; do

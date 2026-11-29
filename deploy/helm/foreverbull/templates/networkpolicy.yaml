@@ -28,13 +28,6 @@ spec:
         - protocol: TCP
           port: {{ .Values.broker.backtestPortStart }}
           endPort: {{ .Values.broker.backtestPortEnd }}
-    - to:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: postgres
-      ports:
-        - protocol: TCP
-          port: {{ .Values.postgres.port }}
 ---
 {{/* Grafana dials the broker in plaintext. It may reach only DNS and that gRPC port. */}}
 apiVersion: networking.k8s.io/v1

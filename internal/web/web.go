@@ -190,8 +190,17 @@ func BadRequest(w http.ResponseWriter) {
 	writeJSON(w, http.StatusBadRequest, []byte(`{"error":"bad request"}`))
 }
 
+// ServerSentence writes 500 with the sentence. The cause stays in the log.
+func ServerSentence(w http.ResponseWriter, sentence string) {
+	writeSentence(w, http.StatusInternalServerError, sentence)
+}
+
 // BadRequestSentence writes 400 with a sentence the page shows as written.
 func BadRequestSentence(w http.ResponseWriter, sentence string) {
+	writeSentence(w, http.StatusBadRequest, sentence)
+}
+
+func writeSentence(w http.ResponseWriter, code int, sentence string) {
 	encoded, err := json.Marshal(struct {
 		Error string `json:"error"`
 	}{Error: sentence})
@@ -199,7 +208,7 @@ func BadRequestSentence(w http.ResponseWriter, sentence string) {
 		writeJSON(w, http.StatusInternalServerError, []byte(`{"error":"internal"}`))
 		return
 	}
-	writeJSON(w, http.StatusBadRequest, encoded)
+	writeJSON(w, code, encoded)
 }
 
 // WriteError maps a missing row to 404. Permission and auth failures use

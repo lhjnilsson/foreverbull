@@ -13,12 +13,15 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest"
 	backtestpb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
+	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/repository"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/stream/dependency"
 	ss "github.com/lhjnilsson/foreverbull/pkg/service/stream"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+var errServicesStartDisabled = errors.New("service start is disabled")
 
 // unimplemented is a command with no implementation. Its text is the plain
 // sentence, which a command's ERROR state carries as is, and it still reads
@@ -87,20 +90,56 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 	}
 	ctx = container.WithOHLCProvider(ctx, provider)
 
+	if !environment.GetServicesStartEnabled() {
+		return failServiceStart(ctx, services, command.Image, errServicesStartDisabled)
+	}
+
 	/*extraLabels := map[string]string{
 	"orchestration_id": message.GetOrchestrationID(),
 	}*/
 	_, err = runtime.Start(ctx, command.Image, command.InstanceID)
 	if err != nil {
-		return fmt.Errorf("error starting container: %w", err)
+		return failServiceStart(ctx, services, command.Image, err)
+	}
+
+	if err = runtime.WaitRunning(ctx, command.InstanceID); err != nil {
+		return failServiceStart(ctx, services, command.Image, err)
 	}
 
 	instances := repository.Instance{Conn: postgres}
 
 	_, err = instances.Create(ctx, command.InstanceID, &command.Image)
 	if err != nil {
-		return fmt.Errorf("error creating instance: %w", err)
+		return failServiceStart(ctx, services, command.Image, err)
+	}
+
+	if err = services.UpdateStatus(ctx, command.Image, pb.Service_Status_READY, nil); err != nil {
+		return fmt.Errorf("error updating service status: %w", err)
 	}
 
 	return nil
+}
+
+// failServiceStart stores ERROR. A pull failure and a wait that ends
+// store their own sentences. Any other cause is an internal fault.
+// The returned error keeps the cause, which the command log records.
+func failServiceStart(ctx context.Context, services repository.Service, image string, cause error) error {
+	text := usercopy.ServiceStartInternal(image)
+	var pull *container.ImagePullError
+	var waiting *container.NotRunningError
+	switch {
+	case errors.Is(cause, errServicesStartDisabled):
+		text = usercopy.ServiceStartDisabledAfterRegister(image)
+	case errors.As(cause, &pull):
+		text = usercopy.ServiceImagePull(image)
+	case errors.As(cause, &waiting):
+		text = usercopy.ServiceDidNotRun(image, container.ServiceRunningWait)
+	}
+
+	statusErr := errors.New(text)
+	if err := services.UpdateStatus(ctx, image, pb.Service_Status_ERROR, statusErr); err != nil {
+		return fmt.Errorf("error updating service status: %w", err)
+	}
+
+	return fmt.Errorf("%s: %w", text, cause)
 }

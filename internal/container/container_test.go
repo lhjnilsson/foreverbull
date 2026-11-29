@@ -59,6 +59,16 @@ func TestStartCreatesLabeledPodWithBrokerEnv(t *testing.T) {
 	require.Equal(t, "worker-1", pod.Labels[LabelAppName])
 	require.Equal(t, "lhjnilsson/strategy:local", pod.Spec.Containers[0].Image)
 	require.Equal(t, "worker-1", pod.Spec.Hostname)
+	require.NotNil(t, pod.Spec.SecurityContext)
+	require.True(t, *pod.Spec.SecurityContext.RunAsNonRoot)
+	require.Equal(t, int64(10001), *pod.Spec.SecurityContext.RunAsUser)
+	require.Equal(t, corev1.SeccompProfileTypeRuntimeDefault, pod.Spec.SecurityContext.SeccompProfile.Type)
+	containerSecurity := pod.Spec.Containers[0].SecurityContext
+	require.NotNil(t, containerSecurity)
+	require.False(t, *containerSecurity.AllowPrivilegeEscalation)
+	require.Equal(t, []corev1.Capability{"ALL"}, containerSecurity.Capabilities.Drop)
+	require.True(t, *containerSecurity.RunAsNonRoot)
+	require.Equal(t, int64(10001), *containerSecurity.RunAsUser)
 
 	env := pod.Spec.Containers[0].Env
 	require.Equal(t, environment.GetServerAddress(), envValue(t, env, "BROKER_HOSTNAME"))

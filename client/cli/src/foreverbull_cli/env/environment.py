@@ -1291,7 +1291,16 @@ class ClusterManager:
             # Local Kind keeps the documented default credentials, but
             # the chart only accepts them with this explicit opt-in;
             # expose.hostPort alone no longer selects them.
-            cmd.extend(["--set", "broker.logLevel=debug", "--set", "credentials.allowDefaults=true"])
+            cmd.extend(
+                [
+                    "--set",
+                    "broker.logLevel=debug",
+                    "--set",
+                    "credentials.allowDefaults=true",
+                    "--set",
+                    "broker.services.start.enabled=true",
+                ]
+            )
         if replicas is not None:
             cmd.extend(["--set", f"replicaCount={replicas}"])
         if reuse_values:

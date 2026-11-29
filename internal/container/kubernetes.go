@@ -2,10 +2,12 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	corev1 "k8s.io/api/core/v1"
@@ -270,6 +272,34 @@ func (e *engine) Get(ctx context.Context, name string) (Container, error) {
 	return e.wrap(pickPod(list.Items)), nil
 }
 
+// serviceRunAsUser is the uid of the foreverbull account in the Zipline
+// image. The image names that account instead of writing a numeric USER.
+// Setting the uid here is what lets runAsNonRoot verify the process.
+const serviceRunAsUser int64 = 10001
+
+func servicePodSecurity() *corev1.PodSecurityContext {
+	nonRoot := true
+	uid := serviceRunAsUser
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:   &nonRoot,
+		RunAsUser:      &uid,
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
+func serviceContainerSecurity() *corev1.SecurityContext {
+	nonRoot := true
+	uid := serviceRunAsUser
+	escalate := false
+	return &corev1.SecurityContext{
+		RunAsNonRoot:             &nonRoot,
+		RunAsUser:                &uid,
+		AllowPrivilegeEscalation: &escalate,
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
 func (e *engine) Start(ctx context.Context, image, name string) (Container, error) {
 	if image == "" {
 		return nil, fmt.Errorf("image is empty")
@@ -289,10 +319,12 @@ func (e *engine) Start(ctx context.Context, image, name string) (Container, erro
 		Spec: corev1.PodSpec{
 			RestartPolicy:                corev1.RestartPolicyAlways,
 			AutomountServiceAccountToken: &autoMount,
+			SecurityContext:              servicePodSecurity(),
 			Containers: []corev1.Container{{
 				Name:            "service",
 				Image:           image,
 				ImagePullPolicy: corev1.PullIfNotPresent,
+				SecurityContext: serviceContainerSecurity(),
 				Env:             serviceEnv(ohlcProviderFromContext(ctx)),
 				Ports: []corev1.ContainerPort{{
 					Name:          "grpc",
@@ -313,6 +345,120 @@ func (e *engine) Start(ctx context.Context, image, name string) (Container, erro
 	}
 
 	return e.wrap(created), nil
+}
+
+const (
+	reasonErrImagePull     = "ErrImagePull"
+	reasonImagePullBackOff = "ImagePullBackOff"
+
+	// ServiceRunningWait is how long a start waits for the pod to run.
+	// Registration returns before this wait. The status step polls for
+	// 30 seconds, so the wait stays well inside that poll. The user
+	// sentence names this duration.
+	ServiceRunningWait = 10 * time.Second
+	serviceRunningPoll = 200 * time.Millisecond
+)
+
+// ImagePullError is a pod the kubelet could not pull. Reason is
+// ErrImagePull or ImagePullBackOff. The first one ends the wait.
+type ImagePullError struct {
+	Image  string
+	Reason string
+}
+
+func (e *ImagePullError) Error() string {
+	return fmt.Sprintf("couldn't pull image %s: %s", e.Image, e.Reason)
+}
+
+// NotRunningError is a pod that was neither running nor a pull failure
+// when the wait ended.
+type NotRunningError struct {
+	Name string
+}
+
+func (e *NotRunningError) Error() string {
+	return fmt.Sprintf("pod %s did not start running", e.Name)
+}
+
+var errPodPending = errors.New("pod pending")
+
+// WaitRunning polls the pod until it is running or the kubelet reports
+// ErrImagePull or ImagePullBackOff. A pull failure returns at once.
+func (e *engine) WaitRunning(ctx context.Context, name string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("name is empty")
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, ServiceRunningWait)
+	defer cancel()
+
+	ticker := time.NewTicker(serviceRunningPoll)
+	defer ticker.Stop()
+
+	for {
+		err := e.observePod(waitCtx, name)
+		if errors.Is(err, errPodPending) {
+			select {
+			case <-waitCtx.Done():
+				return &NotRunningError{Name: name}
+			case <-ticker.C:
+			}
+			continue
+		}
+
+		var pull *ImagePullError
+		if errors.As(err, &pull) {
+			return err
+		}
+
+		if err != nil && waitCtx.Err() != nil {
+			return &NotRunningError{Name: name}
+		}
+
+		return err
+	}
+}
+
+func (e *engine) observePod(ctx context.Context, name string) error {
+	pod, err := e.client.CoreV1().Pods(e.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("error getting pod %s: %w", name, err)
+	}
+
+	if reason, image, failed := imagePullFailure(pod); failed {
+		return &ImagePullError{Image: image, Reason: reason}
+	}
+
+	if pod.Status.Phase == corev1.PodRunning {
+		return nil
+	}
+
+	return errPodPending
+}
+
+func imagePullFailure(pod *corev1.Pod) (reason, image string, failed bool) {
+	if len(pod.Spec.Containers) > 0 {
+		image = pod.Spec.Containers[0].Image
+	}
+
+	for _, status := range pod.Status.ContainerStatuses {
+		waiting := status.State.Waiting
+		if waiting == nil {
+			continue
+		}
+
+		if waiting.Reason != reasonErrImagePull && waiting.Reason != reasonImagePullBackOff {
+			continue
+		}
+
+		if status.Image != "" {
+			image = status.Image
+		}
+
+		return waiting.Reason, image, true
+	}
+
+	return "", "", false
 }
 
 func (e *engine) StopAll(ctx context.Context, _ bool) error {

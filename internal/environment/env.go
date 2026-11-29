@@ -74,6 +74,11 @@ const (
 	TradingEnabled        = "TRADING_ENABLED"
 	TradingEnabledDefault = "false"
 
+	// ServicesStartEnabled allows POST /api/services to start a pod.
+	// Empty is false: the route stores nothing and returns 409.
+	ServicesStartEnabled        = "SERVICES_START_ENABLED"
+	ServicesStartEnabledDefault = "false"
+
 	// TradingProfilesFile is the path of the trading profiles YAML.
 	// Credentials live in that file. Empty means the file is not configured.
 	TradingProfilesFile = "TRADING_PROFILES_FILE"
@@ -158,6 +163,7 @@ var envVars = []envVar{ //nolint: gochecknoglobals
 	{MinioSecure, func() (string, error) { return MinioSecureDefault, nil }},
 	{FinanceTaskTimeLimit, func() (string, error) { return FinanceTaskTimeLimitDefault, nil }},
 	{TradingEnabled, func() (string, error) { return TradingEnabledDefault, nil }},
+	{ServicesStartEnabled, func() (string, error) { return ServicesStartEnabledDefault, nil }},
 	{TradingProfilesFile, func() (string, error) { return "", nil }},
 	{TradingListingsFile, func() (string, error) { return "", nil }},
 	{AuthEnabled, func() (string, error) { return AuthEnabledDefault, nil }},
@@ -184,7 +190,7 @@ var requiredVars = []string{PostgresURL, NatsURL, MinioURL, MinioAccessKey, Mini
 
 // boolVars accept true, false, 1, or 0, in any case, around which spaces are
 // ignored. Anything else stops startup.
-var boolVars = []string{TradingEnabled, AuthEnabled, AuthCookieSecure, AuthTrustProxy, MinioSecure} //nolint: gochecknoglobals
+var boolVars = []string{TradingEnabled, ServicesStartEnabled, AuthEnabled, AuthCookieSecure, AuthTrustProxy, MinioSecure} //nolint: gochecknoglobals
 
 type envSetter interface {
 	Helper()
@@ -627,6 +633,12 @@ func GetMinioSecure() bool {
 
 func GetTradingEnabled() bool {
 	return mustBool(TradingEnabled)
+}
+
+// GetServicesStartEnabled reports whether POST /api/services may start a pod.
+// An empty value is false.
+func GetServicesStartEnabled() bool {
+	return mustBool(ServicesStartEnabled)
 }
 
 func GetTradingProfilesFile() string {

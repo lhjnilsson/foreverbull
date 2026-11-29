@@ -1,7 +1,9 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lhjnilsson/foreverbull/internal/auth"
+	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/stream"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/internal/web"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	"github.com/lhjnilsson/foreverbull/pkg/service"
+	servicestream "github.com/lhjnilsson/foreverbull/pkg/service/stream"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -22,8 +31,11 @@ type fakeServices struct {
 	got       string
 	listed    bool
 	created   string
+	owner     string
 	createErr error
 	stored    *pb.Service
+	deleted   string
+	deleteErr error
 }
 
 func (f *fakeServices) List(context.Context) ([]*pb.Service, error) {
@@ -43,6 +55,33 @@ func (f *fakeServices) Create(_ context.Context, image string) (*pb.Service, err
 		return f.stored, nil
 	}
 	return &pb.Service{Image: image}, nil
+}
+
+func (f *fakeServices) CreateOwned(_ context.Context, ownerID, image string) (*pb.Service, error) {
+	f.owner = ownerID
+	return f.Create(context.Background(), image)
+}
+
+func (f *fakeServices) Delete(_ context.Context, image string) error {
+	f.deleted = image
+	return f.deleteErr
+}
+
+type recordingPublisher struct {
+	images []string
+	err    error
+}
+
+func (p *recordingPublisher) Publish(_ context.Context, message stream.Message, _ ...stream.PublishOpt) error {
+	if p.err != nil {
+		return p.err
+	}
+	var command servicestream.ServiceStartCommand
+	if err := message.ParsePayload(&command); err != nil {
+		return err
+	}
+	p.images = append(p.images, command.Image)
+	return nil
 }
 
 func (f *fakeServices) Get(_ context.Context, image string) (*pb.Service, error) {
@@ -89,7 +128,7 @@ func TestHTTP(t *testing.T) {
 
 	t.Run("list", func(t *testing.T) {
 		mux := http.NewServeMux()
-		service.RegisterHTTP(mux, &fakeServices{items: []*pb.Service{sample}})
+		service.RegisterHTTP(mux, &fakeServices{items: []*pb.Service{sample}}, nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/services", nil))
 
@@ -100,7 +139,7 @@ func TestHTTP(t *testing.T) {
 	t.Run("image query", func(t *testing.T) {
 		fake := &fakeServices{items: []*pb.Service{sample}}
 		mux := http.NewServeMux()
-		service.RegisterHTTP(mux, fake)
+		service.RegisterHTTP(mux, fake, nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/services?image=lhjnilsson%2Falgo%3Alocal", nil))
 
@@ -112,7 +151,7 @@ func TestHTTP(t *testing.T) {
 
 	t.Run("missing image", func(t *testing.T) {
 		mux := http.NewServeMux()
-		service.RegisterHTTP(mux, &fakeServices{})
+		service.RegisterHTTP(mux, &fakeServices{}, nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/services?image=missing/image:local", nil))
 
@@ -122,7 +161,7 @@ func TestHTTP(t *testing.T) {
 
 	t.Run("list failure hides the cause", func(t *testing.T) {
 		mux := http.NewServeMux()
-		service.RegisterHTTP(mux, &fakeServices{err: errors.New("postgres password=secret")})
+		service.RegisterHTTP(mux, &fakeServices{err: errors.New("postgres password=secret")}, nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/services", nil))
 
@@ -131,6 +170,7 @@ func TestHTTP(t *testing.T) {
 	})
 
 	t.Run("create", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
 		created := sampleService()
 		created.Statuses = []*pb.Service_Status{{
 			Status: pb.Service_Status_CREATED,
@@ -138,8 +178,9 @@ func TestHTTP(t *testing.T) {
 		wantCreated, err := web.Marshal(created)
 		require.NoError(t, err)
 		fake := &fakeServices{stored: created}
+		published := &recordingPublisher{}
 		mux := http.NewServeMux()
-		service.RegisterHTTP(mux, fake)
+		service.RegisterHTTP(mux, fake, published)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"lhjnilsson/algo:local"}`))
 
@@ -147,13 +188,87 @@ func TestHTTP(t *testing.T) {
 		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 		require.Equal(t, string(wantCreated), rec.Body.String())
 		require.Equal(t, "lhjnilsson/algo:local", fake.created)
+		require.Equal(t, []string{"lhjnilsson/algo:local"}, published.images)
+		require.Empty(t, fake.deleted)
 		require.False(t, fake.listed)
+	})
+
+	t.Run("create publishes for an owned service", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		created := sampleService()
+		created.Statuses = []*pb.Service_Status{{Status: pb.Service_Status_CREATED}}
+		fake := &fakeServices{stored: created}
+		published := &recordingPublisher{}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, published)
+		req := jsonRequest(http.MethodPost, "/api/services", `{"image":"lhjnilsson/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "acct-1", Role: auth.RoleEditor}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "acct-1", fake.owner)
+		require.Equal(t, []string{"lhjnilsson/algo:local"}, published.images)
+	})
+
+	t.Run("create removes the row when start cannot be published", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		logs := captureLog(t)
+		fake := &fakeServices{stored: sampleService()}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{err: errors.New("nats is down")})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"algo:local"}`))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceStartNotQueued("algo:local")), rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "nats is down")
+		require.Contains(t, logs.String(), "nats is down")
+		require.Equal(t, "algo:local", fake.deleted)
+		require.NotContains(t, rec.Body.String(), `{"error":"internal"}`)
+	})
+
+	t.Run("create keeps the row when it cannot be removed", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		logs := captureLog(t)
+		fake := &fakeServices{stored: sampleService(), deleteErr: errors.New("delete failed")}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{err: errors.New("nats is down")})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"algo:local"}`))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceStartNotRemoved("algo:local")), rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "nats is down")
+		require.NotContains(t, rec.Body.String(), "delete failed")
+		require.Contains(t, logs.String(), "nats is down")
+		require.Contains(t, logs.String(), "delete failed")
+		require.Equal(t, "algo:local", fake.created)
+		require.NotContains(t, rec.Body.String(), `{"error":"internal"}`)
+	})
+
+	t.Run("create refuses when the publisher is not wired", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		logs := captureLog(t)
+		fake := &fakeServices{stored: sampleService()}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"algo:local"}`))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceStartNotWired("algo:local")), rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "not configured")
+		require.Contains(t, logs.String(), "service start is not configured")
+		require.Equal(t, "algo:local", fake.deleted)
+		require.NotContains(t, rec.Body.String(), `{"error":"internal"}`)
 	})
 
 	t.Run("create rejects an empty image", func(t *testing.T) {
 		fake := &fakeServices{}
 		mux := http.NewServeMux()
-		service.RegisterHTTP(mux, fake)
+		service.RegisterHTTP(mux, fake, nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"  "}`))
 
@@ -162,14 +277,134 @@ func TestHTTP(t *testing.T) {
 	})
 
 	t.Run("create failure hides the cause", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
 		mux := http.NewServeMux()
-		service.RegisterHTTP(mux, &fakeServices{createErr: errors.New("postgres password=secret")})
+		service.RegisterHTTP(mux, &fakeServices{createErr: errors.New("postgres password=secret")}, nil)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"algo:local"}`))
 
 		require.Equal(t, http.StatusInternalServerError, rec.Code)
 		require.NotContains(t, rec.Body.String(), "secret")
 	})
+
+	t.Run("create refuses when starting services is disabled", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "false")
+		fake := &fakeServices{}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"algo:local"}`))
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceStartDisabled("algo:local")), rec.Body.String())
+		require.Empty(t, fake.created)
+		require.Empty(t, fake.deleted)
+	})
+
+	t.Run("create refuses an owned service when starting is disabled", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "false")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		req := jsonRequest(http.MethodPost, "/api/services", `{"image":"algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "acct-1", Role: auth.RoleEditor}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceStartDisabled("algo:local")), rec.Body.String())
+		require.Empty(t, fake.created)
+		require.Empty(t, fake.owner)
+	})
+
+	t.Run("create refuses an invalid image reference", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"not an image"}`))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceImageInvalid("not an image")), rec.Body.String())
+		require.Empty(t, fake.created)
+		require.Empty(t, fake.deleted)
+	})
+
+	t.Run("create refuses credentials without echoing them", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		refs := []string{
+			"user@name:tag",
+			"user:pass@name:tag",
+			"https://user:pass@host/name:tag",
+			"http://user:pass@host/img:tag",
+			"docker://user:pass@host/img:tag",
+			"user@host/img:tag",
+			"user:s3cret@ghcr.io/acme/algo:local",
+		}
+		for _, ref := range refs {
+			logs := captureLog(t)
+			fake := &fakeServices{}
+			mux := http.NewServeMux()
+			service.RegisterHTTP(mux, fake, &recordingPublisher{})
+			rec := httptest.NewRecorder()
+			body, err := json.Marshal(map[string]string{"image": ref})
+			require.NoError(t, err)
+			mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", string(body)))
+
+			require.Equal(t, http.StatusBadRequest, rec.Code, ref)
+			require.Equal(t, sentenceBody(t, usercopy.ServiceImageHasCredentials()), rec.Body.String())
+			require.NotContains(t, rec.Body.String(), ref)
+			require.NotContains(t, rec.Body.String(), "s3cret")
+			require.NotContains(t, logs.String(), ref)
+			require.NotContains(t, logs.String(), "s3cret")
+			require.Empty(t, fake.created)
+			require.Empty(t, fake.deleted)
+		}
+	})
+
+	t.Run("a digest is not treated as credentials", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		digest := "sha256:" + strings.Repeat("ab", 32)
+		for _, image := range []string{
+			"ghcr.io/lhjnilsson/zipline@" + digest,
+			"name@" + digest,
+			"host:5000/img@" + digest,
+		} {
+			fake := &fakeServices{}
+			published := &recordingPublisher{}
+			mux := http.NewServeMux()
+			service.RegisterHTTP(mux, fake, published)
+			rec := httptest.NewRecorder()
+			body, err := json.Marshal(map[string]string{"image": image})
+			require.NoError(t, err)
+			mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", string(body)))
+
+			require.Equal(t, http.StatusOK, rec.Code, image)
+			require.Equal(t, image, fake.created)
+			require.Equal(t, []string{image}, published.images)
+			require.NotContains(t, rec.Body.String(), usercopy.ServiceImageHasCredentials())
+		}
+	})
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	previous := log.Logger
+	log.Logger = zerolog.New(&buf)
+	t.Cleanup(func() { log.Logger = previous })
+	return &buf
+}
+
+func sentenceBody(t *testing.T, sentence string) string {
+	t.Helper()
+	encoded, err := json.Marshal(struct {
+		Error string `json:"error"`
+	}{Error: sentence})
+	require.NoError(t, err)
+	return string(encoded)
 }
 
 func jsonRequest(method, path, body string) *http.Request {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
@@ -48,6 +49,9 @@ func (test *ServiceModuleTest) SetupTest() {
 		fx.Provide(
 			func() *pgxpool.Pool {
 				return pool
+			},
+			func() container.Engine {
+				return new(container.MockEngine)
 			},
 		),
 		stream.Module,
