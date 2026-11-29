@@ -10,6 +10,14 @@ Feature: Demo backtest
     And the backtest summary shows the recorded demo results
 
   @smoke
+  Scenario: The demo run's cash and value add up every session
+    Given foreverbull is running
+    And a project made from the simple template
+    And the demo backtest has been run
+    When I read the demo run's periods, fills and bars
+    Then the demo run's cash and value add up every session
+
+  @smoke
   Scenario: A stale bundle rebuilds exactly once
     Given foreverbull is running
     And a project made from the simple template
