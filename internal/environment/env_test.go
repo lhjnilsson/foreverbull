@@ -141,11 +141,12 @@ func TestAuthEnabledYesDoesNotTurnAuthOff(t *testing.T) {
 
 func TestBooleanGettersPanicOnAValueSetupWouldRefuse(t *testing.T) {
 	getters := map[string]func() bool{
-		TradingEnabled:   GetTradingEnabled,
-		AuthEnabled:      GetAuthEnabled,
-		AuthCookieSecure: GetAuthCookieSecure,
-		AuthTrustProxy:   GetAuthTrustProxy,
-		MinioSecure:      GetMinioSecure,
+		TradingEnabled:       GetTradingEnabled,
+		ServicesStartEnabled: GetServicesStartEnabled,
+		AuthEnabled:          GetAuthEnabled,
+		AuthCookieSecure:     GetAuthCookieSecure,
+		AuthTrustProxy:       GetAuthTrustProxy,
+		MinioSecure:          GetMinioSecure,
 	}
 	require.Len(t, getters, len(boolVars))
 	for name, get := range getters {

@@ -83,6 +83,11 @@ minio:
   command: 'server --console-address ":9001" /data'
 
 broker:
+  services:
+    # SERVICES_START_ENABLED. False refuses POST /api/services and stores nothing.
+    # Local fbenv and the Kind e2e install set this to true.
+    start:
+      enabled: false
   grpcPort: 50055
   httpPort: 8080
   backtestPortStart: 27000

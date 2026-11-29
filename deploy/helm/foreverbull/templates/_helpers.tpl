@@ -7,6 +7,9 @@ the chart refuses it first with the value name. */}}
 {{- if not (kindIs "bool" .Values.broker.trading.enabled) }}
 {{- fail (printf "broker.trading.enabled must be true or false, got %q" (toString .Values.broker.trading.enabled)) }}
 {{- end }}
+{{- if not (kindIs "bool" .Values.broker.services.start.enabled) }}
+{{- fail (printf "broker.services.start.enabled must be true or false, got %q" (toString .Values.broker.services.start.enabled)) }}
+{{- end }}
 {{- if not (has (toString .Values.broker.logLevel) (list "debug" "info" "warning" "error")) }}
 {{- fail (printf "broker.logLevel must be debug, info, warning, or error, got %q" (toString .Values.broker.logLevel)) }}
 {{- end }}

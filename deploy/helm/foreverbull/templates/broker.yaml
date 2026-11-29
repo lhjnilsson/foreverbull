@@ -136,6 +136,8 @@ spec:
               value: {{ .Values.broker.backtestPortEnd | quote }}
             - name: TRADING_ENABLED
               value: {{ .Values.broker.trading.enabled | quote }}
+            - name: SERVICES_START_ENABLED
+              value: {{ .Values.broker.services.start.enabled | quote }}
             - name: TRADING_PROFILES_FILE
               value: "/etc/foreverbull/profiles.yaml"
             {{- with .Values.broker.stooqExchange }}

@@ -6,9 +6,11 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/repository"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/stream/command"
+	"github.com/lhjnilsson/foreverbull/pkg/service/internal/stream/dependency"
 	"go.uber.org/fx"
 )
 
@@ -18,9 +20,10 @@ type Subscriber stream.Subscriber
 
 var Module = fx.Options( //nolint: gochecknoglobals
 	fx.Provide(
-		func(eventStream stream.Stream, conn *pgxpool.Pool) (Subscriber, error) {
+		func(eventStream stream.Stream, conn *pgxpool.Pool, pods container.Engine) (Subscriber, error) {
 			dc := stream.NewDependencyContainer()
 			dc.AddSingleton(stream.DBDep, conn)
+			dc.AddSingleton(dependency.ContainerDep, pods)
 			sub, err := eventStream.NewSubscriber(StreamName, dc)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create subscriber: %w", err)
@@ -76,8 +79,9 @@ var Module = fx.Options( //nolint: gochecknoglobals
 type serviceHTTPParams struct {
 	fx.In
 
-	Mux  *http.ServeMux `optional:"true"`
-	Conn *pgxpool.Pool
+	Mux    *http.ServeMux `optional:"true"`
+	Conn   *pgxpool.Pool
+	Stream stream.Stream
 }
 
 // registerServiceHTTP mounts service reads when the HTTP mux is in the process.
@@ -86,5 +90,5 @@ func registerServiceHTTP(p serviceHTTPParams) {
 	if p.Mux == nil || p.Conn == nil {
 		return
 	}
-	RegisterHTTPWithAccess(p.Mux, NewStore(p.Conn), p.Conn)
+	RegisterHTTPWithAccess(p.Mux, NewStore(p.Conn), p.Conn, p.Stream)
 }

@@ -3,20 +3,25 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/stream"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/internal/web"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/repository"
+	servicestream "github.com/lhjnilsson/foreverbull/pkg/service/stream"
+	"github.com/rs/zerolog/log"
 )
 
 // ServiceStore reads and creates stored services. *repository.Service satisfies it.
 // There is no service gRPC list or CreateService RPC. The image is the id and is not a path segment.
-// Create takes only the image. ServiceStart also creates, then starts a container; this route does not call it.
+// Create stores the image. The route then publishes a service start.
 type ServiceStore interface {
 	List(ctx context.Context) ([]*pb.Service, error)
 	Get(ctx context.Context, image string) (*pb.Service, error)
@@ -25,21 +30,28 @@ type ServiceStore interface {
 
 var _ ServiceStore = (*repository.Service)(nil)
 
+// ServicePublisher queues service.service.start. The broker stream satisfies it.
+type ServicePublisher interface {
+	Publish(ctx context.Context, message stream.Message, opts ...stream.PublishOpt) error
+}
+
 type serviceRoutes struct {
-	store ServiceStore
-	db    postgres.Query
+	store     ServiceStore
+	db        postgres.Query
+	publisher ServicePublisher
 }
 
 // RegisterHTTP mounts service reads and create on mux.
 // One service is selected with the image query because an image may contain slashes.
-func RegisterHTTP(mux *http.ServeMux, store ServiceStore) {
-	mountServiceHTTP(mux, serviceRoutes{store: store})
+// publisher is required for create. Reads do not use it.
+func RegisterHTTP(mux *http.ServeMux, store ServiceStore, publisher ServicePublisher) {
+	mountServiceHTTP(mux, serviceRoutes{store: store, publisher: publisher})
 }
 
 // RegisterHTTPWithAccess is the same mount with a database for authorization.
 // While authentication is off the database is unused.
-func RegisterHTTPWithAccess(mux *http.ServeMux, store ServiceStore, db postgres.Query) {
-	mountServiceHTTP(mux, serviceRoutes{store: store, db: db})
+func RegisterHTTPWithAccess(mux *http.ServeMux, store ServiceStore, db postgres.Query, publisher ServicePublisher) {
+	mountServiceHTTP(mux, serviceRoutes{store: store, db: db, publisher: publisher})
 }
 
 func mountServiceHTTP(mux *http.ServeMux, routes serviceRoutes) {
@@ -65,6 +77,9 @@ func (h serviceRoutes) create(w http.ResponseWriter, r *http.Request) {
 		web.BadRequest(w)
 		return
 	}
+	if !h.acceptImage(w, image) {
+		return
+	}
 	if environment.GetAuthEnabled() {
 		h.createOwned(w, r, image)
 		return
@@ -76,6 +91,9 @@ func (h serviceRoutes) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if item == nil {
 		web.WriteError(w, errors.New("create service returned nothing"))
+		return
+	}
+	if !h.queueStart(w, r, image) {
 		return
 	}
 	web.WriteMessage(w, item)
@@ -149,7 +167,81 @@ func (h serviceRoutes) createOwned(w http.ResponseWriter, r *http.Request, image
 		web.WriteError(w, errors.New("create service returned nothing"))
 		return
 	}
+	if !h.queueStart(w, r, image) {
+		return
+	}
 	web.WriteMessage(w, item)
+}
+
+// acceptImage applies the checks in order: credentials, then a valid
+// reference, then whether this broker is allowed to start a pod.
+// A refusal writes the response and stores nothing.
+func (h serviceRoutes) acceptImage(w http.ResponseWriter, image string) bool {
+	if imageHasUserinfo(image) {
+		web.BadRequestSentence(w, usercopy.ServiceImageHasCredentials())
+		return false
+	}
+	if !validImageReference(image) {
+		web.BadRequestSentence(w, usercopy.ServiceImageInvalid(image))
+		return false
+	}
+	if !environment.GetServicesStartEnabled() {
+		web.Conflict(w, usercopy.ServiceStartDisabled(image))
+		return false
+	}
+	return true
+}
+
+var errServiceStartNotWired = errors.New("service start is not configured")
+
+// queueStart publishes the start. The response is the sentence. The log
+// keeps the cause, including both failures when the row cannot be removed.
+func (h serviceRoutes) queueStart(w http.ResponseWriter, r *http.Request, image string) bool {
+	err := h.publishStart(r.Context(), image)
+	if err == nil {
+		return true
+	}
+	delErr := h.removeCreated(r.Context(), image)
+	cause := err
+	sentence := usercopy.ServiceStartNotQueued(image)
+	if errors.Is(err, errServiceStartNotWired) {
+		sentence = usercopy.ServiceStartNotWired(image)
+	}
+	if delErr != nil {
+		cause = errors.Join(err, delErr)
+		sentence = usercopy.ServiceStartNotRemoved(image)
+	}
+	log.Error().Err(cause).Str("image", image).Msg("service start was not queued")
+	web.ServerSentence(w, sentence)
+	return false
+}
+
+func (h serviceRoutes) publishStart(ctx context.Context, image string) error {
+	if h.publisher == nil {
+		return errServiceStartNotWired
+	}
+
+	msg, err := servicestream.NewServiceStartCommand(image, servicestream.NewInstanceID())
+	if err != nil {
+		return err
+	}
+
+	if err := h.publisher.Publish(ctx, msg); err != nil {
+		return fmt.Errorf("error publishing service start: %w", err)
+	}
+
+	return nil
+}
+
+func (h serviceRoutes) removeCreated(ctx context.Context, image string) error {
+	deleter, ok := h.store.(interface {
+		Delete(context.Context, string) error
+	})
+	if !ok {
+		return errors.New("service store cannot delete")
+	}
+
+	return deleter.Delete(ctx, image)
 }
 
 func (h serviceRoutes) listOwned(w http.ResponseWriter, r *http.Request) {

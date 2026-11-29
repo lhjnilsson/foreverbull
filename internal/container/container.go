@@ -29,5 +29,8 @@ type Container interface {
 type Engine interface {
 	Get(ctx context.Context, name string) (Container, error)
 	Start(ctx context.Context, image, name string) (Container, error)
+	// WaitRunning reports when the named pod is running. An image-pull
+	// failure is returned as soon as the kubelet records it.
+	WaitRunning(ctx context.Context, name string) error
 	StopAll(ctx context.Context, remove bool) error
 }
