@@ -1,4 +1,4 @@
-"""Registration steps. Start is not called: that path is not implemented."""
+"""Registration steps. The broker starts the image after it stores it."""
 
 from framework.asserting import saw_wanted
 from framework.http_api import BAD_SERVICE_IMAGE
@@ -14,17 +14,14 @@ from pytest_bdd import when
 
 @when("I register a service", target_fixture="service_image")
 def register_service():
-    """POST /api/services. The route stores the image and does not start it."""
+    """POST /api/services. The broker stores the image and starts it."""
     broker_json("POST", "/api/services", {"image": SERVICE_IMAGE})
     return SERVICE_IMAGE
 
 
 @when("I register a service with a bad image", target_fixture="service_image")
 def register_bad_image():
-    """POST /api/services with an image the cluster cannot run.
-
-    The route stores that image and does not start it, the same as a real image.
-    """
+    """POST /api/services with an image the cluster cannot pull."""
     broker_json("POST", "/api/services", {"image": BAD_SERVICE_IMAGE})
     return BAD_SERVICE_IMAGE
 
@@ -44,7 +41,7 @@ def _stored_reason(body: dict) -> str:
     """The error text on the ERROR status.
 
     The page shows that field as written (web/src/routes/services.tsx:129).
-    A missing list is a read error, not the status the xfail expects.
+    A missing list is a read error, not an empty reason.
     """
     statuses = body.get("statuses")
     if not isinstance(statuses, list):
@@ -70,8 +67,8 @@ def service_reason_is(service_image, expected):
 def _show_mismatch(saw: str, wanted: str) -> None:
     """Print the saw/wanted text, then raise that same string.
 
-    Nightly pytest does not print an xfail assertion. The run uses -s,
-    so this line is in the log. A match does not print and does not raise.
+    The run uses -s, so a mismatch is in the log. A match does not
+    print and does not raise.
     """
     if saw == wanted:
         return

@@ -29,13 +29,13 @@ The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `f
 | Remote gRPC over TLS through Traefik works | smoke | The broker answers a TLS dial through Traefik. |
 | A stale bundle rebuilds exactly once | smoke | Marks the demo bundle stale, rebuilds on the next run, and does not rebuild on the run after that. |
 | The broker keeps working through a Zipline restart | smoke | Restarts Zipline, runs `demo-restart`, and the broker pod set is unchanged. |
-| A registered service becomes ready | nightly | `@xfail` with `strict=True`, reason `observed: a registered service stays stuck in CREATED and never starts`. |
-| A service with a bad image goes to ERROR with a clear reason | nightly | `@xfail` with `strict=True`, same stuck-in-CREATED bug. The step expects status ERROR. |
+| A registered service becomes ready | nightly | Registers the Zipline image loaded into the cluster and waits until the status is READY. |
+| A service with a bad image goes to ERROR with a clear reason | nightly | Registers an image the cluster cannot pull and waits until the status is ERROR with the pull sentence. |
 | Signing in when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull login` against a closed port. Exit 1 and one sentence. No second install. |
 | Running a backtest whose algorithm file can't be imported says which line failed | smoke | The file is loaded before a session opens. Exit 1 and one sentence naming the line. The demo run is reused. |
 | Listing backtests when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull backtest list` against a closed port. Exit 1 and one sentence. No second install. |
 
-Tag a scenario `@smoke` when it runs on the session cluster and a pull request should catch it breaking. Leave it untagged for the nightly run when it needs a second `fbenv` install or is expected to fail, like an `@xfail` scenario. There is no `@nightly` marker.
+Tag a scenario `@smoke` when it runs on the session cluster and a pull request should catch it breaking. Leave it untagged for the nightly run when it needs a second `fbenv` install or is an expected failure. There is no `@nightly` marker.
 
 ## Add a feature
 
@@ -129,15 +129,11 @@ uv run pytest ../tests/e2e --collect-only -q --smoke
 
 ## Expected failures
 
-Each tag in the table below is applied in `pytest_bdd_apply_tag` as `pytest.mark.xfail(strict=True, raises=AssertionError)`. The service scenarios are the example: each registers a service and requires a later status. Registration stores the image and does not start it, so the status stays `CREATED` and the scenario fails. Pytest reports that as an expected failure and the run stays green. `strict=True` means the run fails when the scenario passes, which is the signal that the tag should come off.
+No scenario is tagged as an expected failure right now.
 
-Each tag has its own reason. `@xfail` is for the service scenarios. A different bug gets its own tag.
+To mark one, add its own tag and its observed text to `_XFAIL_REASONS` in `tests/conftest.py`, and tag the scenario with it. `pytest_bdd_apply_tag` applies the tag as `pytest.mark.xfail(strict=True, raises=AssertionError)`, so the run fails when the scenario passes, which is the signal that the tag should come off. Put a `#` comment above the scenario in the feature file that says what was observed and what the step expected.
 
-| Tag | Reason |
-| --- | --- |
-| `@xfail` | `observed: a registered service stays stuck in CREATED and never starts` |
-
-Put a `#` comment above the scenario in the feature file that says what was observed and what the step expected, as `service_ready.feature` does. Only a failed assertion counts as the expected failure (`raises=AssertionError`). Any other error, such as the broker being down when a step calls it, still fails the run.
+Only a failed assertion counts as the expected failure (`raises=AssertionError`). Any other error, such as the broker being down when a step calls it, still fails the run.
 
 The status step polls for 30 seconds. A read error fails the step at once. When the time is up, the step names the last status it saw and how long it waited.
 

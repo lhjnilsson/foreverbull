@@ -83,11 +83,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     items[:] = selected
 
 
-# Each tag is one bug. @xfail stays the service scenarios. A different
-# bug gets its own tag so removing one does not hide the other.
-_XFAIL_REASONS = {
-    "xfail": "observed: a registered service stays stuck in CREATED and never starts",
-}
+# No scenario is tagged as an expected failure right now.
+_XFAIL_REASONS = {}
 
 
 def pytest_bdd_apply_tag(tag: str, function):

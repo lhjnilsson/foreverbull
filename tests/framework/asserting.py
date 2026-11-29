@@ -43,9 +43,8 @@ def assert_message(saw: str, wanted: str) -> None:
 def raise_shown(saw, wanted) -> None:
     """Build the saw/wanted text once, print it, and raise that same string.
 
-    A match prints nothing and does not raise. Nightly pytest does not
-    print an xfail assertion, and the run uses -s, so the printed line is
-    the observed text.
+    A match prints nothing and does not raise. The run uses -s, so the
+    printed line is the observed text.
     """
     if saw == wanted:
         return
