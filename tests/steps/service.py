@@ -2,13 +2,13 @@
 
 import urllib.parse
 
+from framework.asserting import saw_wanted
+from framework.http_api import SERVICE_IMAGE
+from framework.http_api import broker_json
+from framework.http_api import service_has_status
 from pytest_bdd import parsers
 from pytest_bdd import then
 from pytest_bdd import when
-
-from end_to_end.http_api import SERVICE_IMAGE
-from end_to_end.http_api import broker_json
-from end_to_end.http_api import service_has_status
 
 
 @when("I register a service", target_fixture="service_image")
@@ -26,4 +26,4 @@ def service_status_is(service_image, expected):
     """
     query = urllib.parse.urlencode({"image": service_image})
     body = broker_json("GET", f"/api/services?{query}")
-    assert service_has_status(body, expected), body
+    assert service_has_status(body, expected), saw_wanted(body.get("statuses"), expected)

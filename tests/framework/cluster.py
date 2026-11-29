@@ -1,10 +1,9 @@
-"""Kind and fbull helpers shared by the demo test and the BDD steps.
+"""Kind and fbull helpers shared by the product steps.
 
 The kubectl helpers stay in this module so a unit test can patch
 ``subprocess.run`` on the module that issues the command.
 """
 
-import importlib.util
 import json
 import os
 import pathlib
@@ -22,7 +21,9 @@ from foreverbull import broker
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 TEMPLATES = REPO_ROOT / "client" / "templates" / "simple"
-ZIPLINE_BUNDLE_SCRIPT = pathlib.Path(__file__).with_name("zipline_bundle.py")
+# Piped to `python -` in the Zipline pod. The file stays next to the e2e
+# tests; this module only sends those bytes.
+ZIPLINE_BUNDLE_SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "e2e" / "zipline_bundle.py"
 # fbenv's defaults: Kind cluster `foreverbull`, Helm namespace `foreverbull`.
 KIND_CONTEXT = "kind-foreverbull"
 NAMESPACE = "foreverbull"
@@ -114,17 +115,6 @@ def restart_zipline() -> None:
 
 def bundle_state(backtest: str) -> dict:
     return json.loads(zipline_bundle("state", backtest).strip().splitlines()[-1])
-
-
-def exercise_broker_grpc_tls() -> str:
-    """The ServingStatus name from the TLS health call through Traefik."""
-    path = pathlib.Path(__file__).with_name("grpc_tls.py")
-    spec = importlib.util.spec_from_file_location("foreverbull_e2e_grpc_tls", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.exercise_broker_grpc_tls()
 
 
 def assert_run_traded(output: str, backtest: str = "demo") -> None:

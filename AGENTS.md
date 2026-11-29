@@ -50,7 +50,8 @@ Follow [Commit messages](style.md#commit-messages) in `style.md` whenever you cr
 | `client/cli/` | `fbull` and `fbenv` CLIs (`fbenv` is Kind/Helm, not a Docker network) |
 | `client/zipline/` | Zipline gRPC engine + Docker image |
 | `client/testing/` | Pytest plugin/fixtures (`fb_database`, etc.) |
-| `tests/end_to_end/` | Kind demo: `fbenv` and `fbull`. `task test:integration` |
+| `tests/e2e/` | Kind product scenarios: `fbenv` and `fbull`. `task test:integration` |
+| `tests/unit/` | Product-suite framework checks. No Kind. |
 | `deploy/` | Kind config, Helm chart, cluster-config example |
 | `docker/Dockerfile` | Local `ghcr.io/lhjnilsson/foreverbull` image |
 | `grafana/` | Grafana OSS image + `lhjnilsson-foreverbull-datasource` plugin. Contract: [grafana/ANALYSIS.md](grafana/ANALYSIS.md) |
@@ -108,7 +109,7 @@ Plain `go test ./...` does **not** run those files unless you pass `-tags=integr
 
 ### Python
 
-All Python tests run from `client/` with uv. `client/pyproject.toml` default addopts ignore `tests/end_to_end` (Zipline container fixtures) and `tests/integration`. The Kind demo is `tests/end_to_end/` at the repository root.
+All Python tests run from `client/` with uv. `client/pyproject.toml` default addopts ignore `tests/end_to_end` (Zipline container fixtures) and `tests/integration`. The Kind product suite is `tests/e2e/` at the repository root. Framework checks that do not need Kind are `tests/unit/`.
 
 ```bash
 cd client
@@ -166,8 +167,9 @@ task test:integration
 That builds Foreverbull, Zipline, and Grafana local images, then from `client/` runs the root product suite. `--smoke` is the pull-request tier (the Kind demo plus scenarios tagged `@smoke`). The command without `--smoke` is the nightly suite. Both compare inline snapshots and do not rewrite them:
 
 ```bash
-VERSION=local ECHO=true uv run pytest ../tests -vs --inline-snapshot=report
-VERSION=local ECHO=true uv run pytest ../tests --smoke -vs --inline-snapshot=report
+VERSION=local ECHO=true uv run pytest ../tests/e2e -vs --inline-snapshot=report
+VERSION=local ECHO=true uv run pytest ../tests/e2e --smoke -vs --inline-snapshot=report
+uv run pytest ../tests/unit --inline-snapshot=report
 ```
 
 `client/tests/integration/` is a heavier Zipline/ingest suite; pass that path explicitly if you need it. Some fixtures skip unless `BACKTEST_IMAGE` is set.

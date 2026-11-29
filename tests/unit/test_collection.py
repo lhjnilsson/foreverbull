@@ -1,0 +1,83 @@
+"""Collection of the product scenarios. These do not install Kind."""
+
+import importlib.util
+import subprocess
+import sys
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[2]
+E2E = ROOT / "tests" / "e2e"
+
+# The scenario function names are the collected ids. The module path is
+# e2e/test_features.py because that is where test_features.py lives.
+_SMOKE = (
+    "e2e/test_features.py::test_the_broker_reports_that_it_is_healthy",
+    "e2e/test_features.py::test_the_demo_backtest_trades_and_reports_its_return",
+    "e2e/test_features.py::test_a_stale_bundle_rebuilds_exactly_once",
+    "e2e/test_features.py::test_the_broker_keeps_working_through_a_zipline_restart",
+    "e2e/test_features.py::test_the_grafana_dashboards_link_to_the_foreverbull_web_page",
+    "e2e/test_features.py::test_remote_grpc_over_tls_through_traefik_works",
+)
+_READY = "e2e/test_features.py::test_a_registered_service_becomes_ready"
+
+
+def _collect(*extra: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(E2E),
+            "--collect-only",
+            "-q",
+            "--inline-snapshot=report",
+            *extra,
+        ],
+        cwd=ROOT / "client",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _node_ids(completed: subprocess.CompletedProcess[str]) -> list[str]:
+    return [line.strip() for line in completed.stdout.splitlines() if "::" in line]
+
+
+def test_smoke_collects_the_six_scenarios():
+    completed = _collect("--smoke")
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert _node_ids(completed) == list(_SMOKE)
+    assert _READY not in completed.stdout
+    assert "test_start_stop" not in completed.stdout
+
+
+def test_full_collection_includes_the_strict_xfail():
+    completed = _collect()
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert _node_ids(completed) == [*_SMOKE, _READY]
+
+
+def test_xfail_tag_is_a_strict_assertion_failure():
+    path = ROOT / "tests" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("product_tests_conftest", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def scenario():
+        return None
+
+    assert module.pytest_bdd_apply_tag("xfail", scenario) is True
+    mark = scenario.pytestmark[0]
+    assert mark.name == "xfail"
+    assert mark.kwargs["strict"] is True
+    assert mark.kwargs["raises"] is AssertionError
+
+    def smoke():
+        return None
+
+    assert module.pytest_bdd_apply_tag("smoke", smoke) is None

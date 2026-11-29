@@ -1,18 +1,21 @@
 name: Kind product e2e
 
-# Called by the pull-request smoke job and by the nightly full run.
-# fbenv only runs :local or the installed client version, so the
-# :on_commit tags are retagged before the test. Kind load saves those
-# tags on the host, then the node imports them. Delete the artifact
-# tarballs only after the local tags exist. Record host capacity and
-# inodes before that load, and host plus Kind-node capacity and inodes
-# after the demo or if that step fails. Host figures are df on the
-# runner. Node figures are df inside the control-plane container. A
-# failed removal or measurement fails the job.
+# Called by the nightly full run. The pull-request smoke job is the
+# product-e2e job in on_commit.yaml, so that required check keeps its
+# name. Both call .github/actions/product-e2e. fbenv only runs :local
+# or the installed client version, so the :on_commit tags are retagged
+# before the test. Kind load saves those tags on the host, then the
+# node imports them. Delete the artifact tarballs only after the local
+# tags exist. Record host capacity and inodes before that load, and
+# host plus Kind-node capacity and inodes after the demo or if that
+# step fails. Host figures are df on the runner. Node figures are df
+# inside the control-plane container. A failed removal or measurement
+# fails the job.
 # FBENV_READY_TIMEOUT covers a cold Kind node pulling Postgres, NATS, and Minio.
 # Trading stays off: no profiles file, and fbenv does not enable it.
-# --inline-snapshot=report compares saved snapshots and does not rewrite
-# them. The CI default is disable, which turns snapshot() into its argument.
+# The action appends --inline-snapshot=report, which compares saved
+# snapshots and does not rewrite them. The CI default is disable, which
+# turns snapshot() into its argument.
 on:
   workflow_call:
     inputs:
@@ -32,79 +35,8 @@ jobs:
       VERSION: local
       ECHO: "true"
       FBENV_READY_TIMEOUT: "900"
-      PYTEST_ARGS: ${{ inputs.pytest_args }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check product-e2e disk cleanup
-        run: bash .github/scripts/test_product_e2e_disk.sh
-      - name: Download Foreverbull image
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: ./.github/actions/product-e2e
         with:
-          name: foreverbull
-          path: /tmp/images
-      - name: Download Zipline image
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: zipline
-          path: /tmp/images
-      - name: Download Grafana image
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: fb-grafana
-          path: /tmp/images
-      - name: Load images and retag them local
-        run: |
-          set -euo pipefail
-          docker load -i /tmp/images/foreverbull.tar
-          docker load -i /tmp/images/zipline.tar
-          docker load -i /tmp/images/fb_grafana.tar
-          docker tag ghcr.io/lhjnilsson/foreverbull:on_commit ghcr.io/lhjnilsson/foreverbull:local
-          docker tag ghcr.io/lhjnilsson/zipline:on_commit ghcr.io/lhjnilsson/zipline:local
-          docker tag ghcr.io/lhjnilsson/fb-grafana:on_commit ghcr.io/lhjnilsson/fb-grafana:local
-      - name: Remove loaded image tarballs
-        run: bash .github/scripts/product_e2e_disk.sh drop-tarballs
-      - name: Set up Helm
-        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: v3.16.4
-      - name: Install Kind and kubectl
-        run: |
-          set -euo pipefail
-          curl -fsSL -o /tmp/kind "https://kind.sigs.k8s.io/dl/v0.31.0/kind-linux-amd64"
-          sudo install -m 755 /tmp/kind /usr/local/bin/kind
-          curl -fsSL -o /tmp/kubectl "https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl"
-          sudo install -m 755 /tmp/kubectl /usr/local/bin/kubectl
-          kind version
-          kubectl version --client
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - name: Sync the client workspace
-        working-directory: ./client
-        run: uv sync --all-packages --all-extras
-      - name: Record host disk before Kind load
-        run: bash .github/scripts/product_e2e_disk.sh host
-      - name: Run the Kind backtest
-        id: kind-backtest
-        working-directory: ./client
-        run: uv run pytest $PYTEST_ARGS --inline-snapshot=report
-      - name: Record host and Kind node disk
-        if: success() || steps.kind-backtest.outcome == 'failure'
-        run: |
-          set -euo pipefail
-          bash .github/scripts/product_e2e_disk.sh host
-          bash .github/scripts/product_e2e_disk.sh kind-node
-      - name: Dump the cluster
-        if: failure()
-        run: |
-          set +e
-          docker image ls 'ghcr.io/lhjnilsson/*'
-          kubectl --context kind-foreverbull -n foreverbull get pods,deploy,svc,pvc -o wide
-          for name in postgres nats minio zipline foreverbull grafana; do
-            kubectl --context kind-foreverbull -n foreverbull describe "deployment/${name}"
-            kubectl --context kind-foreverbull -n foreverbull logs "deploy/${name}" --tail=80
-          done
-          exit 0
+          pytest_args: ${{ inputs.pytest_args }}

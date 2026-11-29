@@ -1,4 +1,4 @@
-"""Session cluster and the CLI fixtures the demo test and the steps share."""
+"""Session cluster and the CLI fixtures the product steps share."""
 
 import os
 
@@ -6,9 +6,8 @@ import pytest
 
 from cookiecutter.main import cookiecutter
 from foreverbull_cli.env import cli as env_cli
-
-from end_to_end.cluster import TEMPLATES
-from end_to_end.cluster import invoke_cli
+from framework.cluster import TEMPLATES
+from framework.cluster import invoke_cli
 
 
 # Kept next to the tests that dial the broker, in case this directory is
@@ -45,8 +44,8 @@ def simple_algorithm(tmp_path):
 def kind_cluster() -> None:
     """Install one Kind cluster for the whole pytest session.
 
-    fbenv purge, create, and start run here. The demo test and the BDD
-    scenarios depend on this fixture, so none of them installs another cluster.
+    fbenv purge, create, and start run here. The scenarios depend on this
+    fixture, so none of them installs another cluster.
     """
     purged = invoke_cli(env_cli.cli, "stop --remove --purge")
     assert purged.exit_code == 0, purged.output

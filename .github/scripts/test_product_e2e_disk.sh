@@ -167,30 +167,34 @@ check_no_broad_cleanup() {
     echo "cleanup script still has broad removal or a hidden failure" >&2
     return 1
   fi
-  if grep -n 'product_e2e_disk.sh free' "${workflow}"; then
+  if grep -n 'product_e2e_disk.sh free' "${workflow}" "${root}/.github/actions/product-e2e/action.yml"; then
     echo "workflow still reclaims hosted toolchains" >&2
     return 1
   fi
 }
 
 check_workflow_order() {
-  local jobfile
+  local jobfile action reusable
+  action="${root}/.github/actions/product-e2e/action.yml"
+  reusable="${root}/.github/workflows/run_kind_e2e.yaml"
   jobfile="$(mktemp)"
   awk '
     $0 == "  product-e2e:" { capture = 1; next }
     capture && /^  [^ ]/ { exit }
     capture { print }
   ' "${workflow}" >"${jobfile}"
-  order_contains "${jobfile}" \
-    "bash .github/scripts/test_product_e2e_disk.sh" \
-    "docker load -i /tmp/images/foreverbull.tar" \
-    "docker tag ghcr.io/lhjnilsson/foreverbull:on_commit ghcr.io/lhjnilsson/foreverbull:local" \
-    "bash .github/scripts/product_e2e_disk.sh drop-tarballs" \
-    "bash .github/scripts/product_e2e_disk.sh host" \
-    "uv run pytest ../tests --smoke -vs --inline-snapshot=report" \
-    "bash .github/scripts/product_e2e_disk.sh kind-node"
-  grep -q 'id: kind-backtest' "${jobfile}"
-  grep -q "steps.kind-backtest.outcome == 'failure'" "${jobfile}"
+  # The job id is the required check name. A display name or a
+  # workflow_call would publish a different check.
+  if ! grep -qF 'uses: ./.github/actions/product-e2e' "${jobfile}"; then
+    echo "product-e2e job does not use the composite action" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  if ! grep -qF 'pytest_args: ../tests/e2e --smoke -vs' "${jobfile}"; then
+    echo "product-e2e job does not run the smoke tier" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
   if grep -n '^    name:' "${jobfile}"; then
     echo "product-e2e job sets a display name" >&2
     rm -f "${jobfile}"
@@ -201,7 +205,17 @@ check_workflow_order() {
     rm -f "${jobfile}"
     return 1
   fi
-  if grep -n 'product_e2e_disk.sh' "${jobfile}" | grep -E '\|\|'; then
+  order_contains "${action}" \
+    "bash .github/scripts/test_product_e2e_disk.sh" \
+    "docker load -i /tmp/images/foreverbull.tar" \
+    "docker tag ghcr.io/lhjnilsson/foreverbull:on_commit ghcr.io/lhjnilsson/foreverbull:local" \
+    "bash .github/scripts/product_e2e_disk.sh drop-tarballs" \
+    "bash .github/scripts/product_e2e_disk.sh host" \
+    'uv run pytest $PYTEST_ARGS --inline-snapshot=report' \
+    "bash .github/scripts/product_e2e_disk.sh kind-node"
+  grep -q 'id: kind-backtest' "${action}"
+  grep -q "steps.kind-backtest.outcome == 'failure'" "${action}"
+  if grep -n 'product_e2e_disk.sh' "${action}" | grep -E '\|\|'; then
     echo "disk command has a fallback" >&2
     rm -f "${jobfile}"
     return 1
@@ -212,23 +226,27 @@ check_workflow_order() {
     rm -f "${jobfile}"
     return 1
   fi
-  reusable="${root}/.github/workflows/run_kind_e2e.yaml"
-  if ! grep -q 'PYTEST_ARGS: ${{ inputs.pytest_args }}' "${reusable}"; then
-    echo "nightly pytest args are not passed through the environment" >&2
+  if ! grep -q 'PYTEST_ARGS: ${{ inputs.pytest_args }}' "${action}"; then
+    echo "pytest args are not passed through the environment" >&2
     rm -f "${jobfile}"
     return 1
   fi
-  if grep -n 'run:.*\${{' "${reusable}"; then
-    echo "reusable workflow interpolates inside run:" >&2
+  if grep -n 'run:.*\${{' "${action}" "${reusable}"; then
+    echo "a Kind step interpolates inside run:" >&2
     rm -f "${jobfile}"
     return 1
   fi
-  if ! grep -q 'uv run pytest $PYTEST_ARGS --inline-snapshot=report' "${reusable}"; then
-    echo "reusable workflow does not run pytest from PYTEST_ARGS" >&2
+  if ! grep -qF 'pytest_args: ${{ inputs.pytest_args }}' "${reusable}"; then
+    echo "reusable workflow does not pass pytest args to the action" >&2
     rm -f "${jobfile}"
     return 1
   fi
-  if ! grep -q 'pytest_args: ../tests -vs' "${root}/.github/workflows/nightly_e2e.yaml"; then
+  if ! grep -q 'uv run pytest $PYTEST_ARGS --inline-snapshot=report' "${action}"; then
+    echo "composite action does not run pytest from PYTEST_ARGS" >&2
+    rm -f "${jobfile}"
+    return 1
+  fi
+  if ! grep -qF 'pytest_args: ../tests/e2e -vs' "${root}/.github/workflows/nightly_e2e.yaml"; then
     echo "nightly e2e does not run the full suite" >&2
     rm -f "${jobfile}"
     return 1
@@ -243,10 +261,10 @@ check_workflow_order() {
     rm -f "${jobfile}"
     return 1
   fi
-  local job dests loads
-  job="$(cat "${jobfile}")"
-  dests="$(printf '%s\n' "${job}" | awk '/docker tag / { print $NF }' | sort)"
-  loads="$(printf '%s\n' "${job}" | awk '/docker load -i \/tmp\/images\// { sub(".*/", "", $NF); print $NF }' | sort)"
+  local steps dests loads
+  steps="$(cat "${action}")"
+  dests="$(printf '%s\n' "${steps}" | awk '/docker tag / { print $NF }' | sort)"
+  loads="$(printf '%s\n' "${steps}" | awk '/docker load -i \/tmp\/images\// { sub(".*/", "", $NF); print $NF }' | sort)"
   exact_lines "$(local_image_refs | sort)" "${dests}"
   exact_lines "$(artifact_tarballs | sort)" "${loads}"
   rm -f "${jobfile}"

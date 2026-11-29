@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import socket
+import ssl
 import subprocess
 import tempfile
 import time
@@ -12,6 +13,7 @@ import time
 import grpc
 
 from foreverbull.broker.credentials import CA_ENV
+from foreverbull.broker.credentials import InsecureTransportError
 from foreverbull.broker.credentials import broker_channel
 from foreverbull.broker.credentials import set_cli_token
 
@@ -23,23 +25,29 @@ TOKEN = "fb_e2e_tls"
 HEALTH = "/grpc.health.v1.Health/Check"
 # HealthCheckResponse.status is field 1, a varint ServingStatus.
 _STATUS_NAMES = {0: "UNKNOWN", 1: "SERVING", 2: "NOT_SERVING", 3: "SERVICE_UNKNOWN"}
+# A protobuf varint is at most 10 bytes. A longer one is not a ServingStatus.
+_MAX_VARINT_BYTES = 10
+_CERT_MARKERS = ("certificate", "ssl", "handshake")
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
-def _serving_status_name(payload: bytes) -> str:
+def serving_status_name(payload: bytes) -> str:
     """The ServingStatus name encoded in one health response.
 
     Proto3 omits a field at its default, so an empty payload is UNKNOWN.
-    An explicit zero (0x08 0x00) is UNKNOWN as well.
+    An explicit zero (0x08 0x00) is UNKNOWN as well. The status varint is
+    capped at 10 bytes.
     """
     if payload == b"":
         return "UNKNOWN"
-    if len(payload) < 2 or payload[0] != 0x08:
+    if payload[0] != 0x08:
         raise AssertionError(f"health response is not a status: {payload!r}")
     value = 0
     shift = 0
     index = 1
-    while index < len(payload):
+    for _ in range(_MAX_VARINT_BYTES):
+        if index >= len(payload):
+            raise AssertionError(f"health status varint is truncated: {payload!r}")
         byte = payload[index]
         index += 1
         value |= (byte & 0x7F) << shift
@@ -47,7 +55,7 @@ def _serving_status_name(payload: bytes) -> str:
             break
         shift += 7
     else:
-        raise AssertionError(f"health status varint is truncated: {payload!r}")
+        raise AssertionError(f"health status varint is over-long: {payload!r}")
     if index != len(payload):
         raise AssertionError(f"health response has trailing bytes: {payload!r}")
     name = _STATUS_NAMES.get(value)
@@ -56,13 +64,68 @@ def _serving_status_name(payload: bytes) -> str:
     return name
 
 
+def _is_cert_error(exc: BaseException) -> bool:
+    """True for a TLS handshake or certificate failure.
+
+    A connection refused while Traefik is still starting is not one of
+    these, so the SERVING wait can continue. A cert error must not.
+    """
+    parts = []
+    details = getattr(exc, "details", None)
+    if callable(details):
+        parts.append(details() or "")
+    debug = getattr(exc, "debug_error_string", None)
+    if callable(debug):
+        parts.append(debug() or "")
+    text = "\n".join(parts).lower()
+    return any(marker in text for marker in _CERT_MARKERS)
+
+
+def _poll_serving(address: str) -> str:
+    """The health status name, or a failure that includes the last error and logs.
+
+    Other dial errors wait out the 60s SERVING deadline. A cert or SSL
+    error raises on the attempt that saw it.
+    """
+    deadline = time.monotonic() + 60
+    last = "no response"
+    status_name = None
+    while time.monotonic() < deadline:
+        try:
+            channel = broker_channel(address)
+        except InsecureTransportError as exc:
+            raise AssertionError(f"TLS health check failed ({exc})\n{_logs()}") from exc
+        try:
+            response = _health(channel, 10)
+        except grpc.RpcError as exc:
+            last = f"{exc.code()}: {exc.details()}"
+            if _is_cert_error(exc):
+                raise AssertionError(f"TLS health check failed ({last})\n{_logs()}") from exc
+            time.sleep(2)
+            continue
+        except ssl.SSLError as exc:
+            raise AssertionError(f"TLS health check failed ({exc})\n{_logs()}") from exc
+        finally:
+            channel.close()
+        status_name = serving_status_name(response)
+        if status_name == "SERVING":
+            return status_name
+        last = status_name
+        time.sleep(2)
+    if status_name is None:
+        raise AssertionError(f"TLS health check got no status ({last})\n{_logs()}")
+    return status_name
+
+
 def exercise_broker_grpc_tls() -> str:
     """Install the route, trust its CA, and return the TLS health status name.
 
     Poll every 2s until the decoded status is SERVING or the 60s deadline
-    passes. Return SERVING as soon as it is seen. If the deadline passes,
-    return the last ServingStatus name seen. A dial that never decodes a
-    health response fails. Plaintext to that host must fail.
+    passes. Return SERVING as soon as it is seen. If the deadline passes
+    after a status was decoded, return that name. A cert or SSL error fails
+    immediately. A dial that never decodes a health response fails. Both
+    failures include the last error and the Traefik and broker logs.
+    Plaintext to that host must fail.
     """
     ca_dir = pathlib.Path(tempfile.mkdtemp(prefix="foreverbull-grpc-tls-"))
     ca_path = ca_dir / "ca.pem"
@@ -113,26 +176,7 @@ def exercise_broker_grpc_tls() -> str:
     try:
         _wait_local(LOCAL_PORT, forward)
         address = f"{host}:{LOCAL_PORT}"
-        deadline = time.monotonic() + 60
-        last = "no response"
-        status_name = None
-        while time.monotonic() < deadline:
-            channel = broker_channel(address)
-            try:
-                response = _health(channel, 10)
-            except grpc.RpcError as exc:
-                last = f"{exc.code()}: {exc.details()}"
-                time.sleep(2)
-                continue
-            finally:
-                channel.close()
-            status_name = _serving_status_name(response)
-            if status_name == "SERVING":
-                break
-            time.sleep(2)
-        else:
-            if status_name is None:
-                raise AssertionError(f"TLS health check got no status ({last})\n{_logs()}")
+        status_name = _poll_serving(address)
         insecure = grpc.insecure_channel(address)
         try:
             try:
