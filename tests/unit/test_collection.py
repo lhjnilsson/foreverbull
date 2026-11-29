@@ -18,6 +18,7 @@ _SMOKE = (
     "e2e/test_features.py::test_the_demo_runs_cash_and_value_add_up_every_session",
     "e2e/test_features.py::test_the_demo_runs_total_and_price_returns_follow_from_its_value_and_dividends",
     "e2e/test_features.py::test_the_demo_runs_metrics_match_a_recomputation_from_its_daily_returns",
+    "e2e/test_features.py::test_the_demo_run_has_one_period_per_nyse_session",
     "e2e/test_features.py::test_a_stale_bundle_rebuilds_exactly_once",
     "e2e/test_features.py::test_the_broker_keeps_working_through_a_zipline_restart",
     "e2e/test_features.py::test_the_grafana_dashboards_link_to_the_foreverbull_web_page",
