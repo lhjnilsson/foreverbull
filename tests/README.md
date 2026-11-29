@@ -125,7 +125,7 @@ uv run pytest ../tests/e2e --collect-only -q --smoke
 
 Every `@xfail` scenario gets the same pytest reason, `observed: a registered service stays stuck in CREATED and never starts`. An `@xfail` for a different bug needs its own tag and reason. Put a `#` comment above the scenario in the feature file that says what was observed and what the step expected, as `service_ready.feature` does. Only a failed assertion counts as the expected failure (`raises=AssertionError`). Any other error, such as the broker being down when a step calls it, still fails the run.
 
-The status step polls for 30 seconds. A read error fails the step at once. When the time is up, the step names the last status it saw.
+The status step polls for 30 seconds. A read error fails the step at once. When the time is up, the step names the last status it saw and how long it waited.
 
 ## Snapshots
 
