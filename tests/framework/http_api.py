@@ -16,9 +16,9 @@ HTTP_TIMEOUT_S = 30
 # How long a status step waits for the enum name, and how often it reads.
 SERVICE_STATUS_TIMEOUT_S = 30
 SERVICE_STATUS_POLL_S = 1
-# Registered by the xfail scenario. Create stores the image and does not start it.
-SERVICE_IMAGE = "bdd/not-started:local"
-# Not an image the cluster can run. Create stores it the same way.
+# Zipline image fbenv loads into Kind. The demo backtest runs on it.
+SERVICE_IMAGE = "ghcr.io/lhjnilsson/zipline:local"
+# Not an image the cluster can pull.
 BAD_SERVICE_IMAGE = "bdd/not-an-image:missing"
 
 
