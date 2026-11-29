@@ -92,7 +92,7 @@ tasks:
       - grafana:build:docker
     cmds:
       - uv sync
-      - VERSION=local ECHO=true uv run pytest ../tests/e2e -vs --inline-snapshot=report
+      - VERSION=local ECHO=true uv run pytest ../tests/e2e -vs -rxX --inline-snapshot=report
 
   mock:clean:
     desc: Remove generated mocks

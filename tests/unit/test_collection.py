@@ -21,6 +21,10 @@ _SMOKE = (
     "e2e/test_features.py::test_remote_grpc_over_tls_through_traefik_works",
 )
 _READY = "e2e/test_features.py::test_a_registered_service_becomes_ready"
+_BAD_IMAGE = "e2e/test_features.py::test_a_service_with_a_bad_image_goes_to_error_with_a_clear_reason"
+_UNREACHABLE = (
+    "e2e/test_features.py::test_signing_in_when_the_broker_doesnt_answer_says_foreverbull_couldnt_be_reached"
+)
 
 
 def _collect(*extra: str) -> subprocess.CompletedProcess[str]:
@@ -46,18 +50,19 @@ def _node_ids(completed: subprocess.CompletedProcess[str]) -> list[str]:
     return [line.strip() for line in completed.stdout.splitlines() if "::" in line]
 
 
-def test_smoke_collects_the_six_scenarios():
+def test_smoke_collects_the_marked_scenarios():
     completed = _collect("--smoke")
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert _node_ids(completed) == list(_SMOKE)
+    assert _node_ids(completed) == [*_SMOKE, _UNREACHABLE]
     assert _READY not in completed.stdout
+    assert _BAD_IMAGE not in completed.stdout
     assert "test_start_stop" not in completed.stdout
 
 
-def test_full_collection_includes_the_strict_xfail():
+def test_full_collection_includes_the_strict_xfails():
     completed = _collect()
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert _node_ids(completed) == [*_SMOKE, _READY]
+    assert _node_ids(completed) == [*_SMOKE, _READY, _BAD_IMAGE, _UNREACHABLE]
 
 
 def test_xfail_tag_is_a_strict_assertion_failure():
@@ -76,6 +81,9 @@ def test_xfail_tag_is_a_strict_assertion_failure():
     assert mark.name == "xfail"
     assert mark.kwargs["strict"] is True
     assert mark.kwargs["raises"] is AssertionError
+    assert mark.kwargs["reason"] == (
+        "observed: a registered service stays stuck in CREATED and never starts"
+    )
 
     def smoke():
         return None

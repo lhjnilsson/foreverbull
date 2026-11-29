@@ -167,7 +167,7 @@ task test:integration
 That builds Foreverbull, Zipline, and Grafana local images, then from `client/` runs the root product suite. `--smoke` is the pull-request tier (the Kind demo plus scenarios tagged `@smoke`). The command without `--smoke` is the nightly suite. Both compare inline snapshots and do not rewrite them:
 
 ```bash
-VERSION=local ECHO=true uv run pytest ../tests/e2e -vs --inline-snapshot=report
+VERSION=local ECHO=true uv run pytest ../tests/e2e -vs -rxX --inline-snapshot=report
 VERSION=local ECHO=true uv run pytest ../tests/e2e --smoke -vs --inline-snapshot=report
 uv run pytest ../tests/unit --inline-snapshot=report
 ```

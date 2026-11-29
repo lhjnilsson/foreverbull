@@ -7,6 +7,7 @@ from framework.asserting import assert_contains
 from framework.asserting import assert_equal
 from framework.asserting import assert_message
 from framework.asserting import assert_nothing_saved
+from framework.asserting import cli_text
 from inline_snapshot import snapshot
 
 
@@ -68,8 +69,21 @@ def test_contains_and_absent_name_the_text():
     assert_contains("http://localhost:8080/backtests", "http://localhost:8080/backtests")
     with pytest.raises(AssertionError) as raised:
         assert_contains("no link", "http://localhost:8080/backtests")
-    assert str(raised.value) == ("saw:\nno link\nwanted:\nhttp://localhost:8080/backtests")
+    assert str(raised.value) == ("saw:\nno link\nwanted it to contain:\nhttp://localhost:8080/backtests")
     assert_absent("ready", "__FOREVERBULL_WEB_URL__")
     with pytest.raises(AssertionError) as raised:
         assert_absent("see __FOREVERBULL_WEB_URL__ here", "__FOREVERBULL_WEB_URL__")
     assert "wanted no '__FOREVERBULL_WEB_URL__'" in str(raised.value)
+
+
+def test_cli_text_strips_ansi_and_the_error_panel():
+    assert cli_text("\x1b[31mCouldn't reach\x1b[0m\n") == "Couldn't reach"
+    panel = (
+        "Usage: fbull login\n"
+        "╭─ Error ──────────────────────────────────────────────────────────────────────╮\n"
+        "│ Couldn't reach foreverbull at http://127.0.0.1:9.                            │\n"
+        "╰──────────────────────────────────────────────────────────────────────────────╯\n"
+    )
+    assert cli_text(panel) == (
+        "Usage: fbull login\nCouldn't reach foreverbull at http://127.0.0.1:9."
+    )

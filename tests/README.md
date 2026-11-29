@@ -24,7 +24,9 @@ The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `f
 | Remote gRPC over TLS through Traefik works | smoke | The broker answers a TLS dial through Traefik. |
 | A stale bundle rebuilds exactly once | smoke | Marks the demo bundle stale, rebuilds on the next run, and does not rebuild on the run after that. |
 | The broker keeps working through a Zipline restart | smoke | Restarts Zipline, runs `demo-restart`, and the broker pod set is unchanged. |
-| A registered service becomes ready | nightly | `@xfail` with `strict=True`. Start and status are not implemented. The scenario fails until they are, and the suite fails once the scenario starts passing. |
+| A registered service becomes ready | nightly | `@xfail` with `strict=True`, reason `observed: a registered service stays stuck in CREATED and never starts`. |
+| A service with a bad image goes to ERROR with a clear reason | nightly | `@xfail` with `strict=True`, same stuck-in-CREATED bug. The step expects status ERROR. |
+| Signing in when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull login` against a closed port. Exit 1 and one sentence. No second install. |
 
 Tag a scenario `@smoke` when it runs on the session cluster and a pull request should catch it breaking. Leave it untagged for the nightly run when it needs a second `fbenv` install or is expected to fail, like an `@xfail` scenario. There is no `@nightly` marker.
 
@@ -41,6 +43,7 @@ Tag a scenario `@smoke` when it runs on the session cluster and a pull request s
 | `backtest/demo_backtest.feature` | `steps/backtest.py` |
 | `grafana/grafana.feature` | `steps/grafana.py` |
 | `service/service_ready.feature` | `steps/service.py` |
+| `broker/broker_unreachable.feature` | `steps/broker.py` |
 
 4. A new sentence needs a new step in the matching module, with a docstring that says what the step checks. Decorate it with `@given`, `@when` or `@then` from `pytest_bdd`, and use the sentence from the feature file without the keyword. To pass a value to a later step, set `target_fixture="name"`; the later step takes `name` as an argument. For a value in the sentence, use `parsers.parse('the service status is "{expected}"')`, as `steps/service.py` does. If you add a module, add it to `pytest_plugins` in `tests/conftest.py`.
 5. Give the scenario a `@smoke` tag or leave it for the nightly run.
@@ -65,7 +68,7 @@ Every new scenario follows two rules:
 - An error scenario checks the exit code and the whole message. `assert_message` compares the full text and shows what it saw against what it wanted; a check that the message only contains a phrase doesn't count. For the CLI, the whole message is the error text the user reads, with ANSI codes and Typer's `Error` panel border stripped, compared in full (not a substring).
 - A refusal Then also checks that nothing was saved. Capture the stored value before the call with the `nothing_saved` fixture, then call `assert_unchanged` on the value read after the call. `assert_nothing_saved(before, after)` is the same check when the step already holds both values.
 
-A value in the sentence uses `parsers.parse`, as the service-status step does. The six smoke scenarios stay scenarios. A Scenario Outline would add an example suffix to the collected node id.
+A value in the sentence uses `parsers.parse`, as the service-status step does. The smoke scenarios stay scenarios. A Scenario Outline would add an example suffix to the collected node id.
 
 An outline is for a later scenario that repeats one sentence over a table. This example is not a feature in the suite yet:
 
@@ -89,7 +92,7 @@ Full suite, one Kind cluster, every scenario (nightly):
 
 ```bash
 cd client
-VERSION=local ECHO=true uv run pytest ../tests/e2e -vs --inline-snapshot=report
+VERSION=local ECHO=true uv run pytest ../tests/e2e -vs -rxX --inline-snapshot=report
 ```
 
 Smoke tier, the pull-request product-e2e job:
@@ -118,11 +121,11 @@ uv run pytest ../tests/e2e --collect-only -q --smoke
 
 ## Expected failures
 
-`@xfail` on a scenario is applied in `pytest_bdd_apply_tag` as `pytest.mark.xfail(strict=True, raises=AssertionError)`. The service scenario is the example: it registers a service and requires status `READY`. Registration stores the image and does not start it, so the status stays `CREATED` and the scenario fails. Pytest reports that as an expected failure and the run stays green. `strict=True` means the run fails when the scenario passes, which is the signal that start and status exist and the tag should come off.
+`@xfail` on a scenario is applied in `pytest_bdd_apply_tag` as `pytest.mark.xfail(strict=True, raises=AssertionError)`. The service scenarios are the example: each registers a service and requires a later status. Registration stores the image and does not start it, so the status stays `CREATED` and the scenario fails. Pytest reports that as an expected failure and the run stays green. `strict=True` means the run fails when the scenario passes, which is the signal that start and status exist and the tag should come off.
 
-Every `@xfail` scenario gets the same reason, so put a `#` comment above the scenario in the feature file that says why it is expected to fail, as `service_ready.feature` does. Only a failed assertion counts as the expected failure (`raises=AssertionError`). Any other error, such as an unreachable broker, still fails the run.
+Every `@xfail` scenario gets the same pytest reason, `observed: a registered service stays stuck in CREATED and never starts`. An `@xfail` for a different bug needs its own tag and reason. Put a `#` comment above the scenario in the feature file that says what was observed and what the step expected, as `service_ready.feature` does. Only a failed assertion counts as the expected failure (`raises=AssertionError`). Any other error, such as the broker being down when a step calls it, still fails the run.
 
-The step reads the service once. It does not poll.
+The status step polls for 30 seconds. A read error fails the step at once. When the time is up, the step names the last status it saw.
 
 ## Snapshots
 

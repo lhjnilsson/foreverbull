@@ -5,7 +5,17 @@ Then uses assert_nothing_saved, or the nothing_saved fixture, so a
 failed call cannot leave a new row behind.
 """
 
+import re
+
 import pytest
+
+
+# CSI color sequences. Rich writes these when the console is a terminal.
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Typer's Error panel: a rounded border, the title on the top edge,
+# and one padded line of text between vertical bars.
+_PANEL_EDGE = re.compile(r"^[╭╰┌└].*[╮╯┐┘]\s*$")
+_PANEL_LINE = re.compile(r"^│\s?(.*?)\s*│\s*$")
 
 
 def saw_wanted(saw, wanted) -> str:
@@ -33,7 +43,27 @@ def assert_message(saw: str, wanted: str) -> None:
 def assert_contains(text: str, wanted: str) -> None:
     """The text includes wanted. The failure shows the text that was read."""
     if wanted not in text:
-        raise AssertionError(saw_wanted(text, wanted))
+        raise AssertionError(f"saw:\n{text}\nwanted it to contain:\n{wanted}")
+
+
+def cli_text(output: str) -> str:
+    """The CLI error a user reads.
+
+    ANSI codes are removed. A Typer Error panel keeps the text inside it
+    and drops the border, including the Error title. Other lines stay,
+    so a usage line printed above the panel is still part of the message.
+    """
+    text = _ANSI.sub("", output).replace("\r\n", "\n")
+    lines: list[str] = []
+    for line in text.split("\n"):
+        if _PANEL_EDGE.match(line):
+            continue
+        side = _PANEL_LINE.match(line)
+        if side is not None:
+            lines.append(side.group(1))
+            continue
+        lines.append(line)
+    return "\n".join(lines).strip("\n")
 
 
 def assert_absent(text: str, unwanted: str) -> None:
