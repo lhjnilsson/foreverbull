@@ -8,6 +8,7 @@ are the ones named for each identity and are not widened.
 import math
 import re
 
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -535,3 +536,37 @@ def check_metrics(record: dict) -> None:
         failures.append(f"active days {shown} wanted {active_phrase}")
     _fail(failures, "every metric matches the recomputation")
 
+def check_sessions(record: dict) -> None:
+    """One stored period per XNYS session in the demo window, and no fill on the first."""
+    calendar = run_sessions(record["pod"]["sessions"])
+    dates = [period["date"] for period in record["periods"]]
+    failures: list[str] = []
+    if dates != calendar:
+        failures.append(f"period dates {dates} wanted {calendar}")
+    if len(dates) != SESSION_COUNT:
+        failures.append(f"{len(dates)} sessions wanted {SESSION_COUNT}")
+    if not dates or dates[0] != FIRST_SESSION or dates[-1] != LAST_SESSION:
+        failures.append(f"sessions run {dates[:1]} to {dates[-1:]} wanted {FIRST_SESSION} to {LAST_SESSION}")
+    for day in ABSENT_SESSIONS:
+        if day in dates:
+            failures.append(f"{day} is a session and the spec says it is absent")
+    for day in dates:
+        if _weekday(day) >= 5:
+            failures.append(f"{day} is a weekend")
+    if "of 61" not in snapshot_text() or "of 61" not in record["output"]:
+        failures.append("summary does not show of 61")
+    period_set = set(dates)
+    for item in record["pod"]["transactions"]:
+        if item["dt"] not in period_set:
+            failures.append(f"transaction on {item['dt']} is not a period")
+        if item["dt"] == NO_FILL_ON:
+            failures.append(f"fill on {NO_FILL_ON}")
+    for order in record["pod"]["orders"]:
+        if order["created"] not in period_set:
+            failures.append(f"order created on {order['created']} is not a period")
+    _fail(failures, "the periods are the NYSE sessions")
+
+
+def _weekday(day: str) -> int:
+    """Monday is 0. A Saturday or Sunday is 5 or 6."""
+    return date.fromisoformat(day).weekday()

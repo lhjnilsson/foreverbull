@@ -13,6 +13,7 @@ from framework.cli_run import import_timeout
 from framework.cli_run import run_fbull
 from framework.demo_checks import check_cash
 from framework.demo_checks import check_metrics
+from framework.demo_checks import check_sessions
 from framework.demo_checks import check_returns
 from framework.demo_record import load_demo_record
 from framework.cluster import assert_run_traded
@@ -217,6 +218,12 @@ def demo_returns_follow_value(demo_record):
 def demo_metrics_match(demo_record):
     """Volatility, Sharpe, Sortino, drawdown, alpha, beta and the benchmark."""
     check_metrics(demo_record)
+
+
+@then("the demo run has one period per NYSE session")
+def demo_one_period_per_session(demo_record):
+    """The period dates are the XNYS sessions, with no fill on the first."""
+    check_sessions(demo_record)
 
 
 # The import that describe_import runs. The sentence uses that exception.
