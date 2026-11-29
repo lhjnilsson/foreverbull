@@ -78,7 +78,7 @@ def test_full_collection_includes_the_strict_xfails():
     assert _node_ids(completed) == [_IMPORT, *_SMOKE, _READY, _BAD_IMAGE, _UNREACHABLE, _LIST]
 
 
-def test_xfail_tag_is_a_strict_assertion_failure():
+def test_retired_service_tag_falls_through():
     path = ROOT / "tests" / "conftest.py"
     spec = importlib.util.spec_from_file_location("product_tests_conftest", path)
     if spec is None or spec.loader is None:
@@ -89,14 +89,9 @@ def test_xfail_tag_is_a_strict_assertion_failure():
     def scenario():
         return None
 
-    assert module.pytest_bdd_apply_tag("xfail", scenario) is True
-    mark = scenario.pytestmark[0]
-    assert mark.name == "xfail"
-    assert mark.kwargs["strict"] is True
-    assert mark.kwargs["raises"] is AssertionError
-    assert mark.kwargs["reason"] == (
-        "observed: a registered service stays stuck in CREATED and never starts"
-    )
+    assert module.pytest_bdd_apply_tag("xfail", scenario) is None
+    assert not hasattr(scenario, "pytestmark")
+    assert "xfail" not in module._XFAIL_REASONS
 
     def smoke():
         return None

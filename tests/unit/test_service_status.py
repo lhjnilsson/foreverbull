@@ -1,4 +1,4 @@
-"""Service status lookup. Registration stores CREATED and does not start the image."""
+"""Service status lookup."""
 
 import urllib.error
 
