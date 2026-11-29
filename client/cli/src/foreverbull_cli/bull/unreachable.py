@@ -1,27 +1,15 @@
 """One sentence when a broker command cannot connect. Other gRPC statuses stay with the command."""
 
 import logging
-import shlex
 import sys
 
 import grpc
 
 from foreverbull.broker.config import resolve_broker_address
+from foreverbull_cli.bull.typed_command import typed_command
 
 
 log = logging.getLogger(__name__)
-
-
-def typed_command() -> str:
-    """`fbull` plus the arguments this process was started with.
-
-    The program name is `fbull` even when argv[0] is the script path.
-    Arguments are quoted the way a shell would re-run them.
-    """
-    args = sys.argv[1:]
-    if not args:
-        return "fbull"
-    return "fbull " + shlex.join(args)
 
 
 def unreachable_sentence(address: str, command: str) -> str:

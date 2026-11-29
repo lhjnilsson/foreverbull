@@ -32,7 +32,7 @@ The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `f
 | A registered service becomes ready | nightly | `@xfail` with `strict=True`, reason `observed: a registered service stays stuck in CREATED and never starts`. |
 | A service with a bad image goes to ERROR with a clear reason | nightly | `@xfail` with `strict=True`, same stuck-in-CREATED bug. The step expects status ERROR. |
 | Signing in when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull login` against a closed port. Exit 1 and one sentence. No second install. |
-| Running a backtest whose algorithm file can't be imported says which line failed | nightly | `@xfail_import_traceback`. The file is loaded only after a session opens, and the CLI prints a traceback. |
+| Running a backtest whose algorithm file can't be imported says which line failed | smoke | The file is loaded before a session opens. Exit 1 and one sentence naming the line. The demo run is reused. |
 | Listing backtests when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull backtest list` against a closed port. Exit 1 and one sentence. No second install. |
 
 Tag a scenario `@smoke` when it runs on the session cluster and a pull request should catch it breaking. Leave it untagged for the nightly run when it needs a second `fbenv` install or is expected to fail, like an `@xfail` scenario. There is no `@nightly` marker.
@@ -136,7 +136,6 @@ Each tag has its own reason. `@xfail` is for the service scenarios. A different 
 | Tag | Reason |
 | --- | --- |
 | `@xfail` | `observed: a registered service stays stuck in CREATED and never starts` |
-| `@xfail_import_traceback` | `observed: a failing algorithm import prints a rich traceback ending in ModuleNotFoundError: No module named 'not_a_real_module_bdd' from exec_module instead of a sentence` |
 
 Put a `#` comment above the scenario in the feature file that says what was observed and what the step expected, as `service_ready.feature` does. Only a failed assertion counts as the expected failure (`raises=AssertionError`). Any other error, such as the broker being down when a step calls it, still fails the run.
 

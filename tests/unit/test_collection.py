@@ -66,10 +66,9 @@ def _node_ids(completed: subprocess.CompletedProcess[str]) -> list[str]:
 def test_smoke_collects_the_marked_scenarios():
     completed = _collect("--smoke")
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert _node_ids(completed) == [*_SMOKE, _UNREACHABLE, _LIST]
+    assert _node_ids(completed) == [_IMPORT, *_SMOKE, _UNREACHABLE, _LIST]
     assert _READY not in completed.stdout
     assert _BAD_IMAGE not in completed.stdout
-    assert _IMPORT not in completed.stdout
     assert "test_start_stop" not in completed.stdout
 
 
@@ -104,24 +103,14 @@ def test_xfail_tag_is_a_strict_assertion_failure():
 
     assert module.pytest_bdd_apply_tag("smoke", smoke) is None
 
-
-def test_import_traceback_tag_is_its_own_strict_failure():
-    path = ROOT / "tests" / "conftest.py"
-    spec = importlib.util.spec_from_file_location("product_tests_conftest_import", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    def scenario():
+    def removed_import():
         return None
 
-    assert module.pytest_bdd_apply_tag("xfail_import_traceback", scenario) is True
-    mark = scenario.pytestmark[0]
-    assert mark.name == "xfail"
-    assert mark.kwargs["strict"] is True
-    assert mark.kwargs["raises"] is AssertionError
-    assert mark.kwargs["reason"] == module._XFAIL_REASONS["xfail_import_traceback"]
-    assert "failing algorithm import" in mark.kwargs["reason"]
-    assert "ModuleNotFoundError" in mark.kwargs["reason"]
-    assert mark.kwargs["reason"] != module._XFAIL_REASONS["xfail"]
+    assert module.pytest_bdd_apply_tag("xfail_import_traceback", removed_import) is None
+    assert "xfail_import_traceback" not in module._XFAIL_REASONS
+
+    def removed_unreachable():
+        return None
+
+    assert module.pytest_bdd_apply_tag("xfail_unreachable_traceback", removed_unreachable) is None
+    assert "xfail_unreachable_traceback" not in module._XFAIL_REASONS
