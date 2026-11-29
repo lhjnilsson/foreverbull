@@ -25,6 +25,10 @@ _BAD_IMAGE = "e2e/test_features.py::test_a_service_with_a_bad_image_goes_to_erro
 _UNREACHABLE = (
     "e2e/test_features.py::test_signing_in_when_the_broker_doesnt_answer_says_foreverbull_couldnt_be_reached"
 )
+_IMPORT = (
+    "e2e/test_features.py::test_running_a_backtest_whose_algorithm_file_cant_be_imported_"
+    "says_which_line_failed"
+)
 
 
 def _collect(*extra: str) -> subprocess.CompletedProcess[str]:
@@ -56,13 +60,14 @@ def test_smoke_collects_the_marked_scenarios():
     assert _node_ids(completed) == [*_SMOKE, _UNREACHABLE]
     assert _READY not in completed.stdout
     assert _BAD_IMAGE not in completed.stdout
+    assert _IMPORT not in completed.stdout
     assert "test_start_stop" not in completed.stdout
 
 
 def test_full_collection_includes_the_strict_xfails():
     completed = _collect()
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert _node_ids(completed) == [*_SMOKE, _READY, _BAD_IMAGE, _UNREACHABLE]
+    assert _node_ids(completed) == [_IMPORT, *_SMOKE, _READY, _BAD_IMAGE, _UNREACHABLE]
 
 
 def test_xfail_tag_is_a_strict_assertion_failure():
@@ -89,3 +94,25 @@ def test_xfail_tag_is_a_strict_assertion_failure():
         return None
 
     assert module.pytest_bdd_apply_tag("smoke", smoke) is None
+
+
+def test_import_traceback_tag_is_its_own_strict_failure():
+    path = ROOT / "tests" / "conftest.py"
+    spec = importlib.util.spec_from_file_location("product_tests_conftest_import", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def scenario():
+        return None
+
+    assert module.pytest_bdd_apply_tag("xfail_import_traceback", scenario) is True
+    mark = scenario.pytestmark[0]
+    assert mark.name == "xfail"
+    assert mark.kwargs["strict"] is True
+    assert mark.kwargs["raises"] is AssertionError
+    assert mark.kwargs["reason"] == module._XFAIL_REASONS["xfail_import_traceback"]
+    assert "failing algorithm import" in mark.kwargs["reason"]
+    assert "ModuleNotFoundError" in mark.kwargs["reason"]
+    assert mark.kwargs["reason"] != module._XFAIL_REASONS["xfail"]

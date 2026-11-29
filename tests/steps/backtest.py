@@ -6,11 +6,19 @@ import pytest
 
 from foreverbull_cli.bull.backtest import backtest as backtest_cli
 from framework.asserting import assert_equal
+from framework.asserting import cli_text
+from framework.asserting import raise_shown
+from framework.cli_run import describe_import
+from framework.cli_run import import_timeout
+from framework.cli_run import run_fbull
 from framework.cluster import assert_run_traded
 from framework.cluster import bundle_state
+from framework.cluster import execution_ids
 from framework.cluster import pod_names
 from framework.cluster import restart_zipline
+from framework.cluster import session_ids
 from framework.cluster import zipline_bundle
+from framework.messages import algorithm_import_sentence
 from framework.summary import stable_run_summary
 from inline_snapshot import external
 from inline_snapshot import snapshot
@@ -174,3 +182,57 @@ def demo_restart_finishes(restart_run):
 def broker_pods_unchanged(broker_pods_before_restart):
     """The broker pod set is the one recorded before the Zipline rollout."""
     assert pod_names("foreverbull") == broker_pods_before_restart, "the broker restarted during the Zipline rollout"
+
+
+# The import that describe_import runs. The sentence uses that exception.
+_BROKEN_SOURCE = "import not_a_real_module_bdd\n"
+
+
+def _stored_run(name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Execution ids and session ids. A refused run must leave both unchanged."""
+    return execution_ids(name), session_ids(name)
+
+
+@when("I run the demo backtest with an algorithm file whose import fails", target_fixture="import_attempt")
+def run_broken_import(demo_backtest, tmp_path, nothing_saved):
+    """fbull backtest run on a file whose import raises.
+
+    The demo backtest already exists, so the command reaches the loader.
+    The sentence is filled from that file and from the command typed here.
+    """
+    del demo_backtest
+    path = tmp_path / "broken_algorithm.py"
+    path.write_text(_BROKEN_SOURCE, encoding="utf-8")
+    line, exception_type, message = describe_import(path)
+    command = f"fbull backtest run {DEMO_NAME} {path}"
+    sentence = algorithm_import_sentence(str(path), line, exception_type, message, command)
+    nothing_saved.capture(_stored_run(DEMO_NAME))
+    completed = run_fbull(
+        ["backtest", "run", DEMO_NAME, str(path)],
+        env={"HOME": str(tmp_path), "FOREVERBULL_BROKER_ADDRESS": "localhost:50055"},
+        timeout=import_timeout(),
+    )
+    return {
+        "exit_code": completed.returncode,
+        "stdout": completed.stdout,
+        "stderr": completed.stderr,
+        "sentence": sentence,
+        "read_stored": lambda: _stored_run(DEMO_NAME),
+    }
+
+
+@then("the run fails because the algorithm couldn't be loaded")
+def run_fails_because_the_algorithm_could_not_be_loaded(import_attempt):
+    """Exit 1, and the whole import sentence on stderr. Stdout is not the error."""
+    raise_shown(import_attempt["exit_code"], 1)
+    raise_shown(cli_text(import_attempt["stderr"]), import_attempt["sentence"])
+
+
+@then("the refused run saved nothing")
+def refused_run_saved_nothing(nothing_saved, import_attempt):
+    """No execution and no session was stored by the refused run."""
+    try:
+        nothing_saved.assert_unchanged(import_attempt["read_stored"]())
+    except AssertionError as exc:
+        print(str(exc))
+        raise

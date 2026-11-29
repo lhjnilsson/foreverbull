@@ -8,6 +8,7 @@ from framework.asserting import assert_equal
 from framework.asserting import assert_message
 from framework.asserting import assert_nothing_saved
 from framework.asserting import cli_text
+from framework.asserting import raise_shown
 from inline_snapshot import snapshot
 
 
@@ -74,6 +75,16 @@ def test_contains_and_absent_name_the_text():
     with pytest.raises(AssertionError) as raised:
         assert_absent("see __FOREVERBULL_WEB_URL__ here", "__FOREVERBULL_WEB_URL__")
     assert "wanted no '__FOREVERBULL_WEB_URL__'" in str(raised.value)
+
+
+def test_raise_shown_prints_the_same_string_it_raises(capsys):
+    raise_shown("same", "same")
+    assert capsys.readouterr().out == ""
+    with pytest.raises(AssertionError) as raised:
+        raise_shown("traceback", "one sentence")
+    message = str(raised.value)
+    assert capsys.readouterr().out == f"{message}\n"
+    assert message == "saw:\ntraceback\nwanted:\none sentence"
 
 
 def test_cli_text_strips_ansi_and_the_error_panel():
