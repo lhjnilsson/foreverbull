@@ -5,6 +5,9 @@ import pytest
 
 from framework.demo_checks import CAPITAL
 from framework.demo_checks import check_cash
+from framework.demo_checks import check_fills
+from framework.demo_checks import check_returns
+from framework.demo_checks import metrics_at
 from framework.demo_checks import positions_after
 from framework.demo_checks import run_sessions
 
@@ -23,6 +26,17 @@ def _period(day: str, **overrides) -> dict:
         "shorts_count": 0,
         "longs_count": 0,
         "gross_leverage": 0.0,
+        "algorithm_period_return": 0.0,
+        "price_return": 0.0,
+        "returns": 0.0,
+        "max_drawdown": 0.0,
+        "sharpe": None,
+        "sortino": None,
+        "benchmark_volatility": None,
+        "benchmark_period_return": None,
+        "benchmark_price_return": None,
+        "alpha": None,
+        "beta": None,
     }
     row.update(overrides)
     return row
@@ -67,6 +81,9 @@ def test_cash_identities_hold_for_one_buy(capsys):
         starting_cash=CAPITAL,
         capital_used=used,
         portfolio_value=ending,
+        algorithm_period_return=ending / CAPITAL - 1,
+        price_return=ending / CAPITAL - 1,
+        returns=ending / CAPITAL - 1,
     )
     record = _record(
         [_period("2021-01-04"), second],
@@ -86,15 +103,8 @@ def test_cash_identity_names_the_broken_day(capsys):
     assert capsys.readouterr().out.startswith("lowest ending_cash")
 
 
-def test_cash_fails_when_the_worker_close_cannot_be_read():
-    record = _record([_period("2021-01-04")], worker_closes_error="DATABASE_URL is not set")
-    with pytest.raises(AssertionError, match="DATABASE_URL is not set"):
-        check_cash(record)
-
-
 def test_returns_follow_the_value(capsys):
     from framework.demo_checks import EX_DATE_NOTE
-    from framework.demo_checks import check_returns
 
     value = 94_600.0
     daily = value / CAPITAL - 1.0
@@ -115,8 +125,6 @@ def test_returns_follow_the_value(capsys):
 
 
 def test_metrics_match_the_golden_reference():
-    from framework.demo_checks import metrics_at
-
     values = np.array(
         [99_000, 99_500, 101_000, 100_200, 102_500, 101_800, 103_000, 102_100, 104_000, 104_200],
         dtype=float,
@@ -156,3 +164,89 @@ def test_first_benchmark_return_uses_the_open_when_the_prior_close_is_absent():
         open_to_close=False,
     )
     assert point == ((121.0 + 1.0) / 110.0 - 1.0, 121.0 / 110.0 - 1.0)
+
+
+def test_cash_fails_when_the_worker_close_cannot_be_read():
+    record = _record([_period("2021-01-04")], worker_closes_error="DATABASE_URL is not set")
+    with pytest.raises(AssertionError, match="DATABASE_URL is not set"):
+        check_cash(record)
+
+
+def test_last_session_order_stays_open_and_unfilled(capsys):
+    from framework.demo_checks import check_fills
+
+    record = _record(
+        [_period("2021-03-31")],
+        sessions=["2021-03-30", "2021-03-31"],
+        orders=[
+            {
+                "id": "o-last",
+                "created": "2021-03-31",
+                "dt": "2021-03-31",
+                "amount": 381,
+                "filled": 0,
+                "commission": 0.0,
+                "status": "OPEN",
+                "symbol": "AAPL",
+            }
+        ],
+    )
+    check_fills(record)
+    assert "universe-drop closes: 0" in capsys.readouterr().out
+
+
+def test_fill_price_is_the_next_close_plus_slippage(capsys):
+    close = 100.0
+    amount = 10
+    record = _record(
+        [_period("2021-01-04"), _period("2021-01-05")],
+        sessions=["2021-01-04", "2021-01-05"],
+        orders=[
+            {
+                "id": "o1",
+                "created": "2021-01-04",
+                "dt": "2021-01-05",
+                "amount": amount,
+                "filled": amount,
+                "commission": 0.001 * amount,
+                "symbol": "AAPL",
+            }
+        ],
+        transactions=[
+            {
+                "order_id": "o1",
+                "dt": "2021-01-05",
+                "symbol": "AAPL",
+                "amount": amount,
+                "price": close * (1.0 + 0.0005),
+            }
+        ],
+        bars=[{"symbol": "AAPL", "session": "2021-01-05", "open": close, "close": close, "volume": 1000}],
+    )
+    check_fills(record)
+    assert "universe-drop closes: 0" in capsys.readouterr().out
+
+
+def test_fill_rejects_a_same_session_price(capsys):
+    record = _record(
+        [_period("2021-01-04"), _period("2021-01-05")],
+        sessions=["2021-01-04", "2021-01-05"],
+        orders=[
+            {
+                "id": "o1",
+                "created": "2021-01-04",
+                "dt": "2021-01-04",
+                "amount": 1,
+                "filled": 1,
+                "commission": 0.001,
+                "symbol": "AAPL",
+            }
+        ],
+        transactions=[
+            {"order_id": "o1", "dt": "2021-01-04", "symbol": "AAPL", "amount": 1, "price": 1.0}
+        ],
+        bars=[{"symbol": "AAPL", "session": "2021-01-04", "open": 1.0, "close": 1.0, "volume": 1000}],
+    )
+    with pytest.raises(AssertionError, match="same-session"):
+        check_fills(record)
+    assert "universe-drop closes: 1" in capsys.readouterr().out

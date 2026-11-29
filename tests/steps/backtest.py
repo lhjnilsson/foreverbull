@@ -11,11 +11,6 @@ from framework.asserting import raise_shown
 from framework.cli_run import describe_import
 from framework.cli_run import import_timeout
 from framework.cli_run import run_fbull
-from framework.demo_checks import check_cash
-from framework.demo_checks import check_metrics
-from framework.demo_checks import check_sessions
-from framework.demo_checks import check_returns
-from framework.demo_record import load_demo_record
 from framework.cluster import assert_run_traded
 from framework.cluster import bundle_state
 from framework.cluster import execution_ids
@@ -23,6 +18,12 @@ from framework.cluster import pod_names
 from framework.cluster import restart_zipline
 from framework.cluster import session_ids
 from framework.cluster import zipline_bundle
+from framework.demo_checks import check_cash
+from framework.demo_checks import check_fills
+from framework.demo_checks import check_metrics
+from framework.demo_checks import check_returns
+from framework.demo_checks import check_sessions
+from framework.demo_record import load_demo_record
 from framework.messages import algorithm_import_sentence
 from framework.summary import stable_run_summary
 from inline_snapshot import external
@@ -204,26 +205,32 @@ def read_demo_record(demo_backtest):
 
 @then("the demo run's cash and value add up every session")
 def demo_cash_adds_up(demo_record):
-    """I1 through I5, the opening value, the ending snapshot, and sizing."""
+    """I1 through I5, the opening account, the ending value, and sizing."""
     check_cash(demo_record)
 
 
 @then("the demo run's total and price returns follow from its value and dividends")
-def demo_returns_follow_value(demo_record):
-    """Total and price return, the daily return, and dividend cash on the ex-date."""
+def demo_returns_follow(demo_record):
+    """Total, price and daily return, and dividend cash on the ex-date."""
     check_returns(demo_record)
 
 
 @then("the demo run's metrics match a recomputation from its daily returns")
 def demo_metrics_match(demo_record):
-    """Volatility, Sharpe, Sortino, drawdown, alpha, beta and the benchmark."""
+    """Sharpe, Sortino, drawdown, alpha, beta and the benchmark, by session."""
     check_metrics(demo_record)
 
 
 @then("the demo run has one period per NYSE session")
-def demo_one_period_per_session(demo_record):
-    """The period dates are the XNYS sessions, with no fill on the first."""
+def demo_sessions_match(demo_record):
+    """The stored dates are the XNYS sessions, and the first session has no fill."""
     check_sessions(demo_record)
+
+
+@then("the demo run's fills come on the next session at the close with slippage")
+def demo_fills_match(demo_record):
+    """Each order fills on the next close at the bundle close plus slippage."""
+    check_fills(demo_record)
 
 
 # The import that describe_import runs. The sentence uses that exception.

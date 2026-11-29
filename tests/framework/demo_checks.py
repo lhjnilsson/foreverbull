@@ -258,6 +258,7 @@ def _sizing(record: dict, period: dict, held: dict[str, dict[str, int]], session
         if not (0 <= gap < 1):
             failures.append(f"{day} {symbol} target gap {gap!r} shares {shares} close {close!r}")
 
+
 def check_returns(record: dict) -> None:
     """Total and price return, daily return, and dividend cash on the ex-date."""
     periods = record["periods"]
@@ -329,6 +330,8 @@ def check_returns(record: dict) -> None:
     if format_percent(last["price_return"]) != price_phrase:
         failures.append(f"price formats as {format_percent(last['price_return'])} wanted {price_phrase}")
     _fail(failures, "every return identity holds")
+
+
 def _finite(value) -> float | None:
     if value is None:
         return None
@@ -536,6 +539,7 @@ def check_metrics(record: dict) -> None:
         failures.append(f"active days {shown} wanted {active_phrase}")
     _fail(failures, "every metric matches the recomputation")
 
+
 def check_sessions(record: dict) -> None:
     """One stored period per XNYS session in the demo window, and no fill on the first."""
     calendar = run_sessions(record["pod"]["sessions"])
@@ -570,3 +574,89 @@ def check_sessions(record: dict) -> None:
 def _weekday(day: str) -> int:
     """Monday is 0. A Saturday or Sunday is 5 or 6."""
     return date.fromisoformat(day).weekday()
+
+
+def _sign(amount: int) -> int:
+    if amount > 0:
+        return 1
+    if amount < 0:
+        return -1
+    return 0
+
+
+def check_fills(record: dict) -> None:
+    """Fills land on the next session at the bundle close plus slippage.
+
+    An order created on the last session has no next bar. It stays open,
+    with filled 0 and no transaction, and is not a next-session fill.
+    Every earlier order is fully filled by exactly one transaction.
+    """
+    if not record["periods"]:
+        raise_shown("no periods", "one period per session")
+        return
+    sessions = record["pod"]["sessions"]
+    orders = record["pod"]["orders"]
+    transactions = record["pod"]["transactions"]
+    last_session = record["periods"][-1]["date"]
+    failures: list[str] = []
+    by_order: dict[str, list[dict]] = {}
+    for item in transactions:
+        by_order.setdefault(str(item["order_id"]), []).append(item)
+    same_session = []
+    for order in orders:
+        fills = by_order.get(str(order["id"]), [])
+        if order["created"] == last_session:
+            if int(order["filled"]) != 0:
+                failures.append(f"last-session order filled {order['filled']} wanted 0")
+            if fills:
+                failures.append(f"last-session order has {len(fills)} transactions, wanted 0")
+            status = str(order.get("status", "")).casefold()
+            if status != "open":
+                failures.append(f"last-session order status {order.get('status')!r} wanted open")
+            continue
+        if int(order["filled"]) != int(order["amount"]):
+            failures.append(
+                f"order created {order['created']} filled {order['filled']} wanted {order['amount']}"
+            )
+        if len(fills) != 1:
+            failures.append(
+                f"order created {order['created']} has {len(fills)} transactions, wanted 1"
+            )
+            continue
+        nxt = next_session(order["created"], sessions)
+        fill = fills[0]
+        if fill["dt"] == order["created"]:
+            same_session.append(order["id"])
+        if nxt is None or fill["dt"] != nxt:
+            failures.append(f"order {order['id']} filled on {fill['dt']} wanted {nxt}")
+        if fill["dt"] == order["created"]:
+            failures.append(f"order {order['id']} filled on its created session {order['created']}")
+        wanted_commission = COMMISSION_PER_SHARE * abs(int(order["filled"]))
+        if not _abs_close(float(order["commission"]), wanted_commission, COMMISSION_ABS):
+            failures.append(
+                f"order {order['id']} commission {order['commission']!r} wanted {wanted_commission!r}"
+            )
+        bar = _bar(record, fill["symbol"], fill["dt"])
+        if bar is None or bar["close"] is None:
+            failures.append(f"no bundle close for {fill['symbol']} on {fill['dt']}")
+            continue
+        sign = _sign(int(fill["amount"]))
+        wanted_price = float(bar["close"]) * (1.0 + SLIPPAGE * sign)
+        if not _rel_close(float(fill["price"]), wanted_price, PRICE_REL):
+            failures.append(f"{fill['dt']} {fill['symbol']} price {fill['price']!r} wanted {wanted_price!r}")
+    print(f"universe-drop closes: {len(same_session)}")
+    if same_session:
+        failures.append(f"same-session fills {same_session}, and the demo expects none")
+    used: dict[tuple[str, str], int] = {}
+    for item in transactions:
+        key = (item["symbol"], item["dt"])
+        used[key] = used.get(key, 0) + abs(int(item["amount"]))
+    for (symbol, day), amount in sorted(used.items()):
+        bar = _bar(record, symbol, day)
+        if bar is None or bar["volume"] is None:
+            failures.append(f"no bundle volume for {symbol} on {day}")
+            continue
+        cap = int(0.1 * float(bar["volume"]))
+        if amount > cap:
+            failures.append(f"{day} {symbol} traded {amount} and the cap is {cap}")
+    _fail(failures, "every fill is the next close plus slippage")
