@@ -22,6 +22,7 @@ The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `f
 | The demo backtest trades and reports its return | smoke | Creates and runs `demo` once. Later smoke scenarios reuse that run. |
 | The demo run's cash and value add up every session | smoke | Cash, value, dividends and the sizing identity, against the snapshot's End figure. |
 | The demo run's total and price returns follow from its value and dividends | smoke | Total and price return, and dividend cash on the ex-date. |
+| The demo run's metrics match a recomputation from its daily returns | smoke | Volatility, Sharpe, Sortino, drawdown, alpha, beta and the benchmark. |
 | The Grafana dashboards link to the foreverbull web page | smoke | The overview and execution dashboards use the page origin, and the placeholder is gone. |
 | Remote gRPC over TLS through Traefik works | smoke | The broker answers a TLS dial through Traefik. |
 | A stale bundle rebuilds exactly once | smoke | Marks the demo bundle stale, rebuilds on the next run, and does not rebuild on the run after that. |

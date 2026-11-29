@@ -26,6 +26,14 @@ Feature: Demo backtest
     Then the demo run's total and price returns follow from its value and dividends
 
   @smoke
+  Scenario: The demo run's metrics match a recomputation from its daily returns
+    Given foreverbull is running
+    And a project made from the simple template
+    And the demo backtest has been run
+    When I read the demo run's periods, fills and bars
+    Then the demo run's metrics match a recomputation from its daily returns
+
+  @smoke
   Scenario: A stale bundle rebuilds exactly once
     Given foreverbull is running
     And a project made from the simple template

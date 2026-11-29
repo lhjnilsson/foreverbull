@@ -5,11 +5,16 @@ figure is computed here from the periods and the pod JSON. Tolerances
 are the ones named for each identity and are not widened.
 """
 
+import math
 import re
 
 from pathlib import Path
 
+import numpy as np
+
 from foreverbull_cli.bull.summary import EX_DATE_NOTE
+from foreverbull_cli.bull.summary import format_active_days
+from foreverbull_cli.bull.summary import format_drawdown
 from foreverbull_cli.bull.summary import format_percent
 from foreverbull_cli.bull.summary import format_usd
 
@@ -323,3 +328,210 @@ def check_returns(record: dict) -> None:
     if format_percent(last["price_return"]) != price_phrase:
         failures.append(f"price formats as {format_percent(last['price_return'])} wanted {price_phrase}")
     _fail(failures, "every return identity holds")
+def _finite(value) -> float | None:
+    if value is None:
+        return None
+    number = float(value)
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def metrics_at(values: np.ndarray, bench: np.ndarray, bench_price: np.ndarray) -> dict:
+    """Risk metrics over sessions 1..t. One session leaves the ratios unset.
+
+    values are the portfolio values. Daily returns are value over the
+    previous value, starting from CAPITAL, not the stored returns column.
+    """
+    wealth = np.concatenate([[CAPITAL], np.asarray(values, dtype=float)])
+    returns = wealth[1:] / wealth[:-1] - 1.0
+    peak = np.maximum.accumulate(wealth)
+    drawdown = float(np.min(wealth / peak - 1.0))
+    bench_return = float(np.prod(1.0 + bench) - 1.0)
+    bench_price_return = float(np.prod(1.0 + bench_price) - 1.0)
+    sharpe = None
+    sortino = None
+    bench_vol = None
+    algo_volatility = None
+    beta = None
+    alpha = None
+    if len(returns) >= 2:
+        sigma = float(np.std(returns, ddof=1))
+        algo_volatility = _finite(sigma * math.sqrt(252))
+        if sigma != 0.0:
+            sharpe = _finite(float(np.mean(returns) / sigma * np.sqrt(252)))
+        downside = float(np.sqrt(np.mean(np.minimum(returns, 0.0) ** 2)))
+        if downside != 0.0:
+            sortino = _finite(float(252.0 * np.mean(returns) / (downside * np.sqrt(252))))
+        bench_vol = _finite(float(np.std(bench, ddof=1) * np.sqrt(252)))
+        centered_bench = bench - np.mean(bench)
+        denom = float(np.sum(centered_bench**2))
+        if denom != 0.0:
+            beta = _finite(float(np.sum(centered_bench * (returns - np.mean(returns))) / denom))
+        if beta is not None:
+            alpha = _finite(float((1.0 + np.mean(returns - beta * bench)) ** 252 - 1.0))
+    return {
+        "sharpe": sharpe,
+        "sortino": sortino,
+        "algo_volatility": algo_volatility,
+        "max_drawdown": drawdown,
+        "beta": beta,
+        "alpha": alpha,
+        "benchmark_period_return": bench_return,
+        "benchmark_price_return": bench_price_return,
+        "benchmark_volatility": bench_vol,
+    }
+
+
+def benchmark_return(
+    day: str,
+    sessions: list[str],
+    bars: dict[tuple[str, str], dict],
+    dividends: dict[str, float],
+    *,
+    open_to_close: bool,
+) -> tuple[float, float] | None:
+    """One SPY total return and price return, as engine.benchmark_returns does.
+
+    open_to_close is only the first session when the bundle's SPY starts on
+    that session. The return is then close over open, and the dividend is
+    left out. Every other session is (close + dividend) / previous close - 1,
+    and a missing previous close is a missing bar.
+    """
+    current = bars.get(("SPY", day))
+    if current is None or current.get("close") is None:
+        return None
+    close = float(current["close"])
+    if open_to_close:
+        if current.get("open") in (None, 0):
+            return None
+        price = (close - float(current["open"])) / float(current["open"])
+        return price, price
+    prev = previous_session(day, sessions)
+    previous = None if prev is None else bars.get(("SPY", prev))
+    if previous is None or previous.get("close") in (None, 0):
+        return None
+    before = float(previous["close"])
+    paid = dividends.get(day, 0.0)
+    return (close + paid) / before - 1.0, close / before - 1.0
+
+
+def _benchmark(record: dict, failures: list[str]) -> tuple[np.ndarray, np.ndarray] | None:
+    sessions = record["pod"]["sessions"]
+    bars = {
+        (row["symbol"], row["session"]): row
+        for row in record["pod"]["bars"]
+        if row["symbol"] == "SPY"
+    }
+    dividends: dict[str, float] = {}
+    for row in record["pod"]["dividends"]:
+        if row.get("symbol") != "SPY":
+            continue
+        dividends[row["ex_date"]] = dividends.get(row["ex_date"], 0.0) + float(row["amount"])
+    start = record["pod"].get("spy_start_date")
+    if not isinstance(start, str) or not start:
+        failures.append(f"pod JSON SPY start_date {start!r} wanted a session date")
+        return None
+    first_day = record["periods"][0]["date"]
+    # Open-to-close only when the run starts on SPY's first bundle session.
+    open_to_close = start == first_day
+    total = []
+    price = []
+    for index, period in enumerate(record["periods"]):
+        day = period["date"]
+        point = benchmark_return(
+            day,
+            sessions,
+            bars,
+            dividends,
+            open_to_close=open_to_close and index == 0,
+        )
+        if point is None:
+            prev = previous_session(day, sessions)
+            failures.append(f"SPY close missing on {prev} or {day}")
+            return None
+        total.append(point[0])
+        price.append(point[1])
+    return np.array(total, dtype=float), np.array(price, dtype=float)
+
+
+def _period1_benchmark(record: dict) -> None:
+    """Period 1's stored benchmark returns are the first session's close over open."""
+    bar = _bar(record, "SPY", FIRST_SESSION)
+    if bar is None or bar.get("open") in (None, 0) or bar.get("close") is None:
+        raise_shown(
+            f"SPY bundle bar on {FIRST_SESSION}: {bar}",
+            f"an open and a close on {FIRST_SESSION}",
+        )
+        return
+    ratio = float(bar["close"]) / float(bar["open"]) - 1.0
+    first = record["periods"][0]
+    start = record["pod"].get("spy_start_date")
+    print(
+        f"SPY start_date {start} period 1 benchmark_period_return {first['benchmark_period_return']!r} "
+        f"benchmark_price_return {first['benchmark_price_return']!r} C/O-1 {ratio!r}"
+    )
+    failures = []
+    if not _metric_close(first["benchmark_period_return"], ratio):
+        failures.append(
+            f"benchmark_period_return {first['benchmark_period_return']!r} wanted {ratio!r}"
+        )
+    if not _metric_close(first["benchmark_price_return"], ratio):
+        failures.append(f"benchmark_price_return {first['benchmark_price_return']!r} wanted {ratio!r}")
+    _fail(failures, f"period 1 benchmark returns equal the {FIRST_SESSION} close over open minus 1")
+
+
+def check_metrics(record: dict) -> None:
+    """Each period's risk metrics, recomputed from that day's history."""
+    failures: list[str] = []
+    _period1_benchmark(record)
+    built = _benchmark(record, failures)
+    if built is None:
+        _fail(failures, "every metric matches the recomputation")
+        return
+    bench, bench_price = built
+    values = np.array([period["portfolio_value"] for period in record["periods"]], dtype=float)
+    fields = (
+        "sharpe",
+        "sortino",
+        "algo_volatility",
+        "max_drawdown",
+        "beta",
+        "alpha",
+        "benchmark_period_return",
+        "benchmark_price_return",
+        "benchmark_volatility",
+    )
+    for index, period in enumerate(record["periods"]):
+        wanted = metrics_at(values[: index + 1], bench[: index + 1], bench_price[: index + 1])
+        for field in fields:
+            if not _metric_close(period[field], wanted[field]):
+                failures.append(f"{period['date']} {field} {period[field]!r} wanted {wanted[field]!r}")
+    last = record["periods"][-1]
+    sharpe = snapshot_phrase(r"Sharpe (-?[0-9]+\.[0-9]{2})")
+    sortino = snapshot_phrase(r"Sortino (-?[0-9]+\.[0-9]{2})")
+    drawdown = snapshot_phrase(r"Max drawdown (-?[0-9]+\.[0-9]%)")
+    bench_total = snapshot_phrase(r"Benchmark \(SPY\) total ([+-][0-9]+\.[0-9]%)")
+    bench_price_phrase = snapshot_phrase(r"Benchmark \(SPY\) price ([+-][0-9]+\.[0-9]%)")
+    active_phrase = snapshot_phrase(r"Active days ([0-9]+ of [0-9]+)")
+    if last["sharpe"] is None or f"{last['sharpe']:.2f}" != sharpe:
+        failures.append(f"Sharpe formats as {last['sharpe']} wanted {sharpe}")
+    if last["sortino"] is None or f"{last['sortino']:.2f}" != sortino:
+        failures.append(f"Sortino formats as {last['sortino']} wanted {sortino}")
+    if format_drawdown(last["max_drawdown"]) != drawdown:
+        failures.append(f"drawdown formats as {format_drawdown(last['max_drawdown'])} wanted {drawdown}")
+    if format_percent(last["benchmark_period_return"]) != bench_total:
+        failures.append(
+            f"benchmark total formats as {format_percent(last['benchmark_period_return'])} wanted {bench_total}"
+        )
+    if format_percent(last["benchmark_price_return"]) != bench_price_phrase:
+        failures.append(
+            "benchmark price formats as "
+            f"{format_percent(last['benchmark_price_return'])} wanted {bench_price_phrase}"
+        )
+    active = sum(1 for period in record["periods"] if period["longs_count"] or period["shorts_count"])
+    shown = format_active_days(active, len(record["periods"]))
+    if shown != active_phrase:
+        failures.append(f"active days {shown} wanted {active_phrase}")
+    _fail(failures, "every metric matches the recomputation")
+
