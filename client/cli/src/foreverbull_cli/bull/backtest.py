@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+import sys
 
 from datetime import date
 from enum import Enum
@@ -38,10 +39,10 @@ from foreverbull_cli.bull.summary import dividend_lines
 from foreverbull_cli.bull.summary import format_percent
 from foreverbull_cli.bull.summary import print_run_summary
 from foreverbull_cli.bull.summary import return_labels
+from foreverbull_cli.bull.typed_command import typed_command
 from foreverbull_cli.bull.unreachable import backtest_partly_saved_sentence
 from foreverbull_cli.bull.unreachable import is_unavailable
 from foreverbull_cli.bull.unreachable import stderr_exit
-from foreverbull_cli.bull.unreachable import typed_command
 from foreverbull_cli.output import LiveProgress
 from foreverbull_cli.output import console
 from foreverbull_cli.output import execution_link
@@ -914,6 +915,94 @@ def get_backtest_or_fail(name: str, *, suggest_create: bool = True) -> backtest_
         raise
 
 
+def _names_user_file(filename: object, path: str) -> bool:
+    """True when filename is the algorithm file the user passed.
+
+    The loader records an absolute path even when the argument was
+    relative, so a relative path is compared after resolving both. A
+    path that cannot be resolved is not this file.
+    """
+    if not isinstance(filename, str) or filename.startswith("<"):
+        return False
+    if filename == path:
+        return True
+    try:
+        return Path(filename).resolve() == Path(path).resolve()
+    except OSError:
+        return False
+
+
+def _shown_message(exc: BaseException) -> str:
+    """The text after the exception type.
+
+    SyntaxError.msg is the parser's text, so the line is not repeated.
+    One trailing period is removed. The sentence supplies its own period,
+    and an empty result drops the colon.
+    """
+    if isinstance(exc, SyntaxError):
+        text = exc.msg or ""
+    else:
+        text = str(exc)
+    if text.endswith("."):
+        return text[:-1]
+    return text
+
+
+def algorithm_import_failure(path: str, exc: BaseException) -> tuple[int | None, str, str]:
+    """The line in path, or None, the exception type, and the shown message.
+
+    The last traceback frame in the user's file is the line that raised.
+    A syntax error is raised by the parser, so its frame is not in the
+    file; its lineno is that line when the filename matches. There is
+    no line when the failure is outside the file.
+    """
+    line: int | None = None
+    cursor = exc.__traceback__
+    while cursor is not None:
+        if _names_user_file(cursor.tb_frame.f_code.co_filename, path):
+            line = cursor.tb_lineno
+        cursor = cursor.tb_next
+    if line is None:
+        lineno = getattr(exc, "lineno", None)
+        if isinstance(lineno, int) and lineno > 0 and _names_user_file(getattr(exc, "filename", None), path):
+            line = lineno
+    return line, type(exc).__name__, _shown_message(exc)
+
+
+def algorithm_import_sentence(path: str, line: int | None, exception_type: str, message: str, command: str) -> str:
+    """The stderr sentence for an import that raised. message has no trailing period."""
+    if line is None:
+        head = f"Couldn't load the algorithm in {path}: {exception_type}"
+        ending = f"Fix the file, then run `{command}` again."
+    else:
+        head = f"Couldn't load the algorithm in {path}: line {line} raised {exception_type}"
+        ending = f"Fix that line, then run `{command}` again."
+    if message:
+        return f"{head}: {message}. {ending}"
+    return f"{head}. {ending}"
+
+
+def algorithm_load_error(path: str, exc: BaseException, command: str) -> str:
+    """The one stderr sentence for an algorithm file that could not be loaded."""
+    filename = getattr(exc, "filename", None)
+    if isinstance(exc, FileNotFoundError) and _names_user_file(filename, path):
+        return f"Couldn't find the algorithm file {path}. Check the path, then run `{command}` again."
+    line, exception_type, message = algorithm_import_failure(path, exc)
+    return algorithm_import_sentence(path, line, exception_type, message, command)
+
+
+def _load_algorithm(file_path: str) -> models.Algorithm:
+    """Import the algorithm before a session or an execution exists.
+
+    Any exception becomes one stderr sentence and exit 1. Nothing is stored.
+    """
+    try:
+        return models.Algorithm.from_file_path(file_path)
+    except Exception as exc:  # noqa: BLE001 - every exception while importing the file is one sentence
+        print(algorithm_load_error(file_path, exc, typed_command()), file=sys.stderr, flush=True)
+        raise typer.Exit(code=1) from None
+
+
 @backtest.command()
 def run(
     name: Annotated[str, typer.Argument(help="name of the backtest")],
@@ -937,6 +1026,8 @@ def run(
         console.print(table)
         return
 
+    algorithm = _load_algorithm(file_path)
+
     execution_id = None
     rejected: str | None = None
     outcome: str | None = None
@@ -949,7 +1040,7 @@ def run(
                 if backtest_session is not None and backtest_session.port and not has_run:
                     has_run = True
                     try:
-                        with Foreverbull(models.Algorithm.from_file_path(file_path)).backtest_session(
+                        with Foreverbull(algorithm).backtest_session(
                             entity,
                             backtest_session,
                             session_secret=msg.session_secret,

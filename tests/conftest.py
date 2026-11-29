@@ -87,11 +87,6 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 # bug gets its own tag so removing one does not hide the other.
 _XFAIL_REASONS = {
     "xfail": "observed: a registered service stays stuck in CREATED and never starts",
-    "xfail_import_traceback": (
-        "observed: a failing algorithm import prints a rich traceback ending in "
-        "ModuleNotFoundError: No module named 'not_a_real_module_bdd' from exec_module "
-        "instead of a sentence"
-    ),
 }
 
 

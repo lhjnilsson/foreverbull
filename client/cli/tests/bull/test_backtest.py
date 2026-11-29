@@ -2408,6 +2408,7 @@ def test_backtest_run_prints_the_task_outcome_after_the_mark(monkeypatch, senten
     monkeypatch.setenv("TTY_COMPATIBLE", "0")
     with (
         patch("foreverbull.broker.backtest.get") as get,
+        patch("foreverbull.models.Algorithm.from_file_path", return_value=True),
         patch(
             "foreverbull.broker.backtest.create_session",
             side_effect=_BrokenStream(sentence, grpc.StatusCode.INTERNAL),
