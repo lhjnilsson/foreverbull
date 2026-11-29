@@ -11,6 +11,7 @@ from framework.asserting import raise_shown
 from framework.cli_run import describe_import
 from framework.cli_run import import_timeout
 from framework.cli_run import run_fbull
+from framework.demo_checks import check_cash
 from framework.demo_record import load_demo_record
 from framework.cluster import assert_run_traded
 from framework.cluster import bundle_state
@@ -196,6 +197,12 @@ def read_demo_record(demo_backtest):
     if demo_backtest.run is None:
         raise AssertionError("the demo backtest has not been run")
     return load_demo_record(demo_backtest.run.output)
+
+
+@then("the demo run's cash and value add up every session")
+def demo_cash_adds_up(demo_record):
+    """I1 through I5, the opening value, the ending snapshot, and sizing."""
+    check_cash(demo_record)
 
 
 # The import that describe_import runs. The sentence uses that exception.
