@@ -39,6 +39,19 @@ def test_kubectl_returns_stdout_when_the_command_exits_zero(monkeypatch):
     assert cluster.kubectl("get", "pods") == "pod-a\n"
 
 
+def test_zipline_bundle_appends_the_execution_id(monkeypatch):
+    seen = {}
+
+    def run(args, **kwargs):
+        del kwargs
+        seen["args"] = args
+        return _failed(0, "{}\n", "")
+
+    monkeypatch.setattr(cluster.subprocess, "run", run)
+    assert cluster.zipline_bundle("run", "demo", "abc") == "{}\n"
+    assert seen["args"][-3:] == ["run", "demo", "abc"]
+
+
 def test_session_ids_reads_one_id_per_line(monkeypatch):
     seen = {}
 

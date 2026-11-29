@@ -11,6 +11,7 @@ from framework.asserting import raise_shown
 from framework.cli_run import describe_import
 from framework.cli_run import import_timeout
 from framework.cli_run import run_fbull
+from framework.demo_record import load_demo_record
 from framework.cluster import assert_run_traded
 from framework.cluster import bundle_state
 from framework.cluster import execution_ids
@@ -182,6 +183,19 @@ def demo_restart_finishes(restart_run):
 def broker_pods_unchanged(broker_pods_before_restart):
     """The broker pod set is the one recorded before the Zipline rollout."""
     assert pod_names("foreverbull") == broker_pods_before_restart, "the broker restarted during the Zipline rollout"
+
+
+@when("I read the demo run's periods, fills and bars", target_fixture="demo_record")
+def read_demo_record(demo_backtest):
+    """The session's first demo execution, its periods, and the pod JSON.
+
+    The execution id is the short id the run printed, resolved the same
+    way cluster.py resolves it. The pod reads the results object named
+    by that id.
+    """
+    if demo_backtest.run is None:
+        raise AssertionError("the demo backtest has not been run")
+    return load_demo_record(demo_backtest.run.output)
 
 
 # The import that describe_import runs. The sentence uses that exception.

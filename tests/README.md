@@ -62,7 +62,7 @@ Tag a scenario `@smoke` when it runs on the session cluster and a pull request s
 | `scenario_name` | function | The Gherkin scenario title, from `tests/conftest.py`. Shared steps use it as the snapshot key. |
 | `nothing_saved` | function | Capture a stored value before a refused call. See Conventions. |
 
-Helpers that talk to kubectl, Zipline, and the broker live in `tests/framework/cluster.py`. HTTP calls live in `tests/framework/http_api.py`. The redacted run summary lives in `tests/framework/summary.py`. TLS lives in `tests/framework/grpc_tls.py`. Comparisons live in `tests/framework/asserting.py`. `tests/e2e/zipline_bundle.py` is the file piped into the Zipline pod.
+Helpers that talk to kubectl, Zipline, and the broker live in `tests/framework/cluster.py`. HTTP calls live in `tests/framework/http_api.py`. The redacted run summary lives in `tests/framework/summary.py`. TLS lives in `tests/framework/grpc_tls.py`. Comparisons live in `tests/framework/asserting.py`. `tests/e2e/zipline_bundle.py` is the file piped into the Zipline pod. `run` prints the execution's stored result, bundle bars, dividends and XNYS sessions as JSON.
 
 ## Conventions
 
