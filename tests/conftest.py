@@ -92,7 +92,7 @@ def pytest_bdd_apply_tag(tag: str, function):
     if tag != "xfail":
         return None
     marker = pytest.mark.xfail(
-        reason="tagged @xfail in the feature file; remove the tag once this scenario passes",
+        reason="observed: a registered service stays stuck in CREATED and never starts",
         strict=True,
         raises=AssertionError,
     )

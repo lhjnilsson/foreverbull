@@ -126,4 +126,4 @@ jobs:
       - build-docker-zipline
     uses: ./.github/workflows/run_kind_e2e.yaml
     with:
-      pytest_args: ../tests/e2e -vs
+      pytest_args: ../tests/e2e -vs -rxX

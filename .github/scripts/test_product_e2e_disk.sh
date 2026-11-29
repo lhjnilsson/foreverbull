@@ -246,7 +246,7 @@ check_workflow_order() {
     rm -f "${jobfile}"
     return 1
   fi
-  if ! grep -qF 'pytest_args: ../tests/e2e -vs' "${root}/.github/workflows/nightly_e2e.yaml"; then
+  if ! grep -qF 'pytest_args: ../tests/e2e -vs -rxX' "${root}/.github/workflows/nightly_e2e.yaml"; then
     echo "nightly e2e does not run the full suite" >&2
     rm -f "${jobfile}"
     return 1
