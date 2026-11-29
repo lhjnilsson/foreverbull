@@ -1,5 +1,6 @@
 """The demo identities on a made-up book. No cluster and no Zipline."""
 
+import numpy as np
 import pytest
 
 from framework.demo_checks import CAPITAL
@@ -111,3 +112,47 @@ def test_returns_follow_the_value(capsys):
     record["output"] = EX_DATE_NOTE
     check_returns(record)
     assert "ex-date positions: none" in capsys.readouterr().out
+
+
+def test_metrics_match_the_golden_reference():
+    from framework.demo_checks import metrics_at
+
+    values = np.array(
+        [99_000, 99_500, 101_000, 100_200, 102_500, 101_800, 103_000, 102_100, 104_000, 104_200],
+        dtype=float,
+    )
+    bench = np.array([-0.005, 0.003, 0.008, -0.004, 0.012, -0.006, 0.009, -0.007, 0.011, 0.001])
+    bench_price = bench - 0.0001
+    last = metrics_at(values, bench, bench_price)
+    assert last["sharpe"] == pytest.approx(5.375627548227965, rel=1e-9, abs=1e-12)
+    assert last["sortino"] == pytest.approx(12.446972772258556, rel=1e-9, abs=1e-12)
+    assert last["max_drawdown"] == pytest.approx(-0.01, abs=1e-12)
+    assert last["beta"] == pytest.approx(1.6389377962238696, rel=1e-9, abs=1e-12)
+    assert last["alpha"] == pytest.approx(0.15895175228278036, rel=1e-9, abs=1e-12)
+    assert last["benchmark_period_return"] == pytest.approx(0.02196595669641166, rel=1e-9, abs=1e-12)
+    assert last["algo_volatility"] == pytest.approx(0.1964768251542068, rel=1e-9, abs=1e-12)
+    first = metrics_at(values[:1], bench[:1], bench_price[:1])
+    assert first["sharpe"] is None
+    assert first["sortino"] is None
+    assert first["algo_volatility"] is None
+    assert first["benchmark_volatility"] is None
+
+
+def test_first_benchmark_return_uses_the_open_when_the_prior_close_is_absent():
+    from framework.demo_checks import benchmark_return
+
+    bars = {("SPY", "2021-01-04"): {"open": 100.0, "close": 110.0, "session": "2021-01-04", "symbol": "SPY"}}
+    point = benchmark_return("2021-01-04", ["2021-01-04"], bars, {}, open_to_close=True)
+    assert point == (0.1, 0.1)
+    later = {
+        ("SPY", "2021-01-04"): {"open": 100.0, "close": 110.0},
+        ("SPY", "2021-01-05"): {"open": 110.0, "close": 121.0},
+    }
+    point = benchmark_return(
+        "2021-01-05",
+        ["2021-01-04", "2021-01-05"],
+        later,
+        {"2021-01-05": 1.0},
+        open_to_close=False,
+    )
+    assert point == ((121.0 + 1.0) / 110.0 - 1.0, 121.0 / 110.0 - 1.0)
