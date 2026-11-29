@@ -61,8 +61,12 @@ def _kubectl_output(completed: subprocess.CompletedProcess[str]) -> str:
     return completed.stdout
 
 
-def zipline_bundle(action: str, backtest: str) -> str:
-    """Run zipline_bundle.py in the Zipline pod, where the run reads its bundle."""
+def zipline_bundle(action: str, backtest: str, *extra: str) -> str:
+    """Run zipline_bundle.py in the Zipline pod, where the run reads its bundle.
+
+    extra is appended after the backtest name. The run action passes the
+    execution id there.
+    """
     completed = subprocess.run(
         [
             "kubectl",
@@ -78,6 +82,7 @@ def zipline_bundle(action: str, backtest: str) -> str:
             "-",
             action,
             backtest,
+            *extra,
         ],
         input=ZIPLINE_BUNDLE_SCRIPT.read_text(encoding="utf-8"),
         capture_output=True,
