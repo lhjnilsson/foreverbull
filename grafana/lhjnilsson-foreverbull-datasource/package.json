@@ -75,5 +75,23 @@
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
-  "packageManager": "npm@10.9.2"
+  "packageManager": "npm@10.9.2",
+  "overrides": {
+    "minimatch": "11.0.10",
+    "eslint-plugin-react": {
+      "minimatch": "3.1.5"
+    },
+    "@jest/reporters": {
+      "glob": "14.0.7"
+    },
+    "jest-config": {
+      "glob": "14.0.7"
+    },
+    "jest-runtime": {
+      "glob": "14.0.7"
+    },
+    "i18next-pseudo": {
+      "i18next": "26.5.11"
+    }
+  }
 }
