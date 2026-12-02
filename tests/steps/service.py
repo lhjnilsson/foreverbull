@@ -1,15 +1,54 @@
 """Registration steps. The broker starts the image after it stores it."""
 
+import json
+import time
+
+import pytest
+
 from framework.asserting import saw_wanted
+from framework.cluster import kubectl
 from framework.http_api import BAD_SERVICE_IMAGE
 from framework.http_api import SERVICE_IMAGE
 from framework.http_api import ServiceStatusReadError
 from framework.http_api import broker_json
 from framework.http_api import fetch_service
 from framework.http_api import wait_for_service_status
+from framework.service_pod import assert_service_pod
+from framework.service_pod import failed_start_remaining
 from pytest_bdd import parsers
 from pytest_bdd import then
 from pytest_bdd import when
+
+
+# How long a deleted service pod may stay visible after the status is stored.
+_POD_GONE_TIMEOUT_S = 30
+
+
+class _PodNames:
+    before: set[str] | None = None
+
+
+@pytest.fixture
+def service_pod_names() -> _PodNames:
+    return _PodNames()
+
+
+def _service_pod_items() -> list[dict]:
+    raw = kubectl("get", "pods", "-l", "platform=foreverbull,type=service", "-o", "json")
+    parsed = json.loads(raw)
+    items = parsed.get("items")
+    if not isinstance(items, list):
+        raise AssertionError("service pod list has no items")
+    return items
+
+
+def _service_pod_name_set() -> set[str]:
+    names: set[str] = set()
+    for item in _service_pod_items():
+        name = (item.get("metadata") or {}).get("name")
+        if isinstance(name, str):
+            names.add(name)
+    return names
 
 
 @when("I register a service", target_fixture="service_image")
@@ -20,8 +59,13 @@ def register_service():
 
 
 @when("I register a service with a bad image", target_fixture="service_image")
-def register_bad_image():
-    """POST /api/services with an image the cluster cannot pull."""
+def register_bad_image(service_pod_names: _PodNames):
+    """POST /api/services with an image the cluster cannot pull.
+
+    The names already running are kept: a ready service from an earlier
+    scenario shares the label and must not be treated as this failure.
+    """
+    service_pod_names.before = _service_pod_name_set()
     broker_json("POST", "/api/services", {"image": BAD_SERVICE_IMAGE})
     return BAD_SERVICE_IMAGE
 
@@ -62,6 +106,37 @@ def service_reason_is(service_image, expected):
     AssertionError. The sentence in the scenario is the expected copy.
     """
     _show_mismatch(_stored_reason(fetch_service(service_image)), expected)
+
+
+@then("the service pod has the resource limits, the service account, and an owner")
+def service_pod_is_hardened():
+    """The running service pod matches the chart: limits, account, broker owner."""
+    items = [item for item in _service_pod_items() if (item.get("status") or {}).get("phase") == "Running"]
+    if not items:
+        raise AssertionError("no running service pod")
+    raw = kubectl("get", "pods", "-l", "app.kubernetes.io/name=foreverbull", "-o", "json")
+    brokers = [
+        item for item in json.loads(raw).get("items", []) if (item.get("status") or {}).get("phase") == "Running"
+    ]
+    if len(brokers) != 1:
+        raise AssertionError(f"expected one running broker pod, found {len(brokers)}")
+    meta = brokers[0].get("metadata") or {}
+    for pod in items:
+        assert_service_pod(pod, meta.get("name", ""), meta.get("uid", ""))
+
+
+@then("no pod from that failed start remains")
+def no_failed_service_pod(service_pod_names: _PodNames):
+    """Pods this registration added are gone. A pod that was already running stays."""
+    if service_pod_names.before is None:
+        raise AssertionError("the failed start was not registered")
+    deadline = time.monotonic() + _POD_GONE_TIMEOUT_S
+    problems = failed_start_remaining(service_pod_names.before, _service_pod_items(), BAD_SERVICE_IMAGE)
+    while problems and time.monotonic() < deadline:
+        time.sleep(1)
+        problems = failed_start_remaining(service_pod_names.before, _service_pod_items(), BAD_SERVICE_IMAGE)
+    if problems:
+        raise AssertionError(f"service pods from the failed start remain: {problems}")
 
 
 def _show_mismatch(saw: str, wanted: str) -> None:

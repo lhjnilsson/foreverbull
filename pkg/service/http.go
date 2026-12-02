@@ -182,7 +182,7 @@ func (h serviceRoutes) acceptImage(w http.ResponseWriter, image string) bool {
 		return false
 	}
 	if !validImageReference(image) {
-		web.BadRequestSentence(w, usercopy.ServiceImageInvalid(image))
+		web.BadRequestSentence(w, usercopy.ServiceImageInvalid())
 		return false
 	}
 	if !environment.GetServicesStartEnabled() {

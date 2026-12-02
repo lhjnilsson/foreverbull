@@ -81,6 +81,13 @@ checks every setting at startup and exits with one line per bad variable.
 | `SERVER_ADDRESS` | `foreverbull` |
 | `ZIPLINE_CONTAINER_NAME` | `zipline` |
 | `POD_NAMESPACE` | pod namespace (fieldRef) |
+| `POD_NAME` / `POD_UID` | The broker pod's name and uid (fieldRef). Service pods set an ownerReference to that pod. Both empty means no owner; exactly one set stops the broker |
+| `SERVICE_POD_SERVICE_ACCOUNT` | `foreverbull-service` when `serviceAccount.servicePods.create` is true. Empty leaves the service pod's account unset |
+| `SERVICE_POD_CPU_REQUEST` | `100m` (`broker.services.resources.requests.cpu`) |
+| `SERVICE_POD_MEMORY_REQUEST` | `256Mi` |
+| `SERVICE_POD_CPU_LIMIT` | `1` |
+| `SERVICE_POD_MEMORY_LIMIT` | `1Gi` |
+| `SERVICE_POD_EPHEMERAL_STORAGE_LIMIT` | `1Gi` |
 | `GRPC_PORT` | `50055` |
 | `HTTP_PORT` | `8080` |
 | `BACKTEST_PORT_RANGE_START` / `END` | `27000` / `27015` |
@@ -118,9 +125,12 @@ An existing install that downloads from Stooq needs `broker.stooqExchange=US` be
 Deploy mode LIVE is refused. Trading credentials are not chart values: optional Secret `foreverbull-trading` key `profiles.yaml` is mounted at `/etc/foreverbull/profiles.yaml` (`TRADING_PROFILES_FILE`). `fbenv create` and `fbenv update` apply `.foreverbull/trading-profiles.yaml` as that Secret when the file exists, and do not print it. The committed example is `deploy/trading-profiles.example.yaml`.
 
 Zipline is reached by in-cluster Service `zipline:50055`. Service pods get
-`BROKER_HOSTNAME`, `BROKER_PORT` (gRPC `50055`), `STORAGE_ENDPOINT`, and
-`LOGLEVEL` (`internal/container` `Start`). They do not get `DATABASE_URL` or
-the MinIO keys. The broker has no HTTP listener.
+`BROKER_HOSTNAME`, `BROKER_PORT` (gRPC `50055`), and `LOGLEVEL`
+(`internal/container` `Start`). They do not get `DATABASE_URL`,
+`STORAGE_ENDPOINT`, or the MinIO keys. The worker does not read
+`STORAGE_ENDPOINT`; the Zipline deployment sets it for ingest. A quantity
+that is not a Kubernetes quantity, or a limit below its request, stops the
+broker at startup. The broker has no HTTP listener.
 
 A laptop reads a backtest result from the broker (`GetExecutionResult`).
 It does not receive MinIO keys or `STORAGE_*` values. Zipline, inside the
@@ -287,14 +297,18 @@ on the host. A remote broker that still publishes `8080` and `50055` stays
 open until `AUTH_ENABLED=true` and the admin are set. An unset flag is not
 "authentication was configured".
 
-A service image does not receive a database URL or the MinIO root keys.
-Bars arrive on the worker request. NATS authenticates the broker user from
-Secret `foreverbull-nats`. Service pods have no NATS user. Their
-NetworkPolicy allows DNS, the broker (gRPC and the session ports the worker
-dials), and Postgres. It does not allow MinIO or NATS. The Zipline
-deployment is the platform image and still uses the database owner URL. A
-command that names a backtest id is refused when its `owner_id` is not the
-owner stored on that row.
+A service image does not receive a database URL, a storage endpoint, or the
+MinIO root keys. Bars arrive on the worker request. NATS authenticates the
+broker user from Secret `foreverbull-nats`. Service pods have no NATS user.
+Their NetworkPolicy allows DNS (UDP and TCP 53) only to the pods selected by
+`networkPolicy.dns` (default `k8s-app: kube-dns` in the namespace
+`kube-system`) and the broker (gRPC and the session ports the worker dials).
+It does not allow Postgres, MinIO, or NATS. A cluster that runs NodeLocal
+DNSCache does not use those kube-dns pods. Set `networkPolicy.dns.namespace`
+and `networkPolicy.dns.podLabels` to the cache, or service pods and Grafana
+cannot resolve names. The Zipline deployment is the platform image and still
+uses the database owner URL. A command that names a backtest id is refused
+when its `owner_id` is not the owner stored on that row.
 
 Session secrets are kept in the broker process. Run one broker replica. A
 second replica does not have the map and refuses a session it did not mint.
@@ -325,7 +339,9 @@ DNS name fails the install. The rendered objects are Certificate
 `foreverbull-grpc`.
 
 Broker gRPC inside the cluster is plaintext. Grafana dials
-`foreverbull:50055` and its NetworkPolicy allows only DNS and that port.
+`foreverbull:50055` and its NetworkPolicy allows only that port and the same
+DNS pods as service pods (`networkPolicy.dns`). A NodeLocal DNSCache cluster
+needs the override described above.
 `GRAFANA_BROKER_TOKEN` stays unset unless `grafana.brokerToken.existingSecret`
 names a Secret you create. The key is `grafana.brokerToken.key`, default
 `token`. Mint that token out of band from a dedicated editor account that no
@@ -635,6 +651,17 @@ minio:
   command: 'server --console-address ":9001" /data'
 
 broker:
+  services:
+    start:
+      enabled: false      # SERVICES_START_ENABLED
+    resources:
+      requests:
+        cpu: 100m         # SERVICE_POD_CPU_REQUEST
+        memory: 256Mi     # SERVICE_POD_MEMORY_REQUEST
+      limits:
+        cpu: "1"          # SERVICE_POD_CPU_LIMIT
+        memory: 1Gi       # SERVICE_POD_MEMORY_LIMIT
+        ephemeralStorage: 1Gi
   grpcPort: 50055
   backtestPortStart: 27000
   backtestPortEnd: 27015
@@ -694,9 +721,18 @@ grafana:
 serviceAccount:
   create: true
   name: foreverbull
+  servicePods:
+    create: true          # absent on an old release still defaults to true
+    name: foreverbull-service
 
 rbac:
   create: true
+
+networkPolicy:
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns   # NodeLocal DNSCache clusters must override this
 ```
 
 `replicaCount` is `1`. `global.imagePullPolicy` (postgres/nats/minio) is `IfNotPresent`. `global.appImagePullPolicy` (broker/zipline/grafana) is `Always` for the floating `latest` channel (nightlies must re-pull); `fbenv` sets `IfNotPresent` when `VERSION=local`. `resources.*`
@@ -761,18 +797,23 @@ BuildKit SBOM and provenance attestation, on the multi-arch index.
 ## Broker RBAC
 
 The broker ServiceAccount (`serviceAccount.name`) needs a Role in the install
-namespace so `internal/container` can Get/Start/StopAll extra pods. Scope is
-**that namespace only**.
+namespace so `internal/container` can get, list, create, and delete pods.
+Scope is **that namespace only**. The Role does not grant `watch`,
+`pods/log`, `pods/status`, or `services`.
 
 ```yaml
 rules:
   - apiGroups: [""]
-    resources: ["pods", "pods/log", "pods/status"]
-    verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: [""]
-    resources: ["services"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    resources: ["pods"]
+    verbs: ["get", "list", "create", "delete"]
 ```
+
+Service pods use ServiceAccount `serviceAccount.servicePods.name`
+(`foreverbull-service`). `automountServiceAccountToken` is false, and no
+Role or RoleBinding is created for that account. `RestartPolicy` is `Never`.
+Each pod's requests and limits come from `broker.services.resources`. When
+`POD_NAME` and `POD_UID` are both set, the pod's ownerReference is the broker
+pod. `EnableServiceLinks` is false.
 
 Worker pods: labels `platform=foreverbull`, `type=service`,
 `app.kubernetes.io/name=<name>`. No docker.sock volume on the broker pod.

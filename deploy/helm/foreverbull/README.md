@@ -55,6 +55,24 @@ new random credentials on every render.
 Do not pass broker credentials as chart values. `broker.trading.enabled` stays false.
 Optional Secret `foreverbull-trading` key `profiles.yaml` is mounted at `/etc/foreverbull/profiles.yaml`.
 
+## Service pods
+
+The broker creates one pod per registered service. The chart does not list
+those pods. It does set the account, the limits, and the DNS they may use.
+
+`broker.services.resources` is the request and limit (`100m` / `256Mi`
+request, `1` CPU, `1Gi` memory, `1Gi` ephemeral storage). A value that is
+not a Kubernetes quantity, or a limit below its request, fails `helm template`.
+`serviceAccount.servicePods` creates ServiceAccount `foreverbull-service`
+with `automountServiceAccountToken: false` and no Role. An upgrade that
+reuses values from before `servicePods` existed still renders that account.
+
+Service pods and Grafana may resolve DNS only through the pods selected by
+`networkPolicy.dns` (default `k8s-app: kube-dns` in `kube-system`, UDP and
+TCP 53). A cluster that runs NodeLocal DNSCache does not use those pods.
+Set `networkPolicy.dns.namespace` and `networkPolicy.dns.podLabels` to the
+cache, or service pods and Grafana cannot resolve names.
+
 ## 🔒️ Workload user
 
 Broker and Zipline run as uid `10001`. Grafana runs as uid `472`, with

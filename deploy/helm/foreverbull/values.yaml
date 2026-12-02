@@ -88,6 +88,16 @@ broker:
     # Local fbenv and the Kind e2e install set this to true.
     start:
       enabled: false
+    # Requests and limits for every service pod the broker creates.
+    # A value that is not a quantity, or a limit below its request, fails the install.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+        ephemeralStorage: 1Gi
   grpcPort: 50055
   httpPort: 8080
   backtestPortStart: 27000
@@ -160,9 +170,23 @@ grafana:
 serviceAccount:
   create: true
   name: foreverbull
+  # Pods the broker starts for a registered service. No Role is bound to this account.
+  # An install from before servicePods omits the key; the template still uses these defaults.
+  servicePods:
+    create: true
+    name: foreverbull-service
 
 rbac:
   create: true
+
+# DNS egress for service pods and Grafana. Both policies use this selector.
+# A NodeLocal DNSCache cluster does not label the cache k8s-app=kube-dns in
+# kube-system. Override namespace and podLabels, or those pods cannot resolve names.
+networkPolicy:
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
 
 # Modest requests for a local Kind node. Limits omitted so the node can burst.
 resources:

@@ -78,6 +78,27 @@ func TestWaitRunningWhenThePodIsRunning(t *testing.T) {
 	require.NoError(t, eng.WaitRunning(context.Background(), "worker-1"))
 }
 
+func TestWaitRunningReturnsAtOnceWhenThePhaseIsTerminal(t *testing.T) {
+	for _, phase := range []corev1.PodPhase{corev1.PodFailed, corev1.PodSucceeded} {
+		t.Run(string(phase), func(t *testing.T) {
+			eng := testEngine(t)
+			_, err := eng.Start(context.Background(), "ghcr.io/lhjnilsson/zipline:local", "worker-1")
+			require.NoError(t, err)
+			setPodStatus(t, eng, "worker-1", corev1.PodStatus{Phase: phase})
+
+			started := time.Now()
+			err = eng.WaitRunning(context.Background(), "worker-1")
+			require.Less(t, time.Since(started), time.Second)
+
+			var pending *NotRunningError
+			require.ErrorAs(t, err, &pending)
+			require.Equal(t, "worker-1", pending.Name)
+			var pull *ImagePullError
+			require.NotErrorAs(t, err, &pull)
+		})
+	}
+}
+
 func TestWaitRunningStopsWhenThePodStaysPending(t *testing.T) {
 	eng := testEngine(t)
 	_, err := eng.Start(context.Background(), "ghcr.io/lhjnilsson/zipline:local", "worker-1")

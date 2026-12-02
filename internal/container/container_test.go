@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 )
@@ -73,12 +74,19 @@ func TestStartCreatesLabeledPodWithBrokerEnv(t *testing.T) {
 	env := pod.Spec.Containers[0].Env
 	require.Equal(t, environment.GetServerAddress(), envValue(t, env, "BROKER_HOSTNAME"))
 	require.Equal(t, environment.GetGRPCPort(), envValue(t, env, "BROKER_PORT"))
-	require.Equal(t, environment.GetMinioURL(), envValue(t, env, "STORAGE_ENDPOINT"))
 	require.Equal(t, environment.GetLogLevel(), envValue(t, env, "LOGLEVEL"))
+	require.False(t, envSet(env, "STORAGE_ENDPOINT"))
 	require.False(t, envSet(env, OHLCProviderEnv))
 	require.False(t, envSet(env, "DATABASE_URL"))
 	require.False(t, envSet(env, "STORAGE_ACCESS_KEY"))
 	require.False(t, envSet(env, "STORAGE_SECRET_KEY"))
+	require.Equal(t, corev1.RestartPolicyNever, pod.Spec.RestartPolicy)
+	require.NotNil(t, pod.Spec.EnableServiceLinks)
+	require.False(t, *pod.Spec.EnableServiceLinks)
+	require.Empty(t, pod.Spec.ServiceAccountName)
+	require.Empty(t, pod.OwnerReferences)
+	require.Equal(t, corev1.PullIfNotPresent, pod.Spec.Containers[0].ImagePullPolicy)
+	requireServicePodResources(t, pod)
 	for _, item := range env {
 		require.NotContains(t, item.Value, environment.GetPostgresURL())
 		require.NotContains(t, item.Value, environment.GetMinioAccessKey())
@@ -99,6 +107,159 @@ func TestStartSetsOHLCProviderFromContext(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Equal(t, "stooq", envValue(t, pod.Spec.Containers[0].Env, OHLCProviderEnv))
+}
+
+func requireServicePodResources(t *testing.T, pod *corev1.Pod) {
+	t.Helper()
+
+	resources := pod.Spec.Containers[0].Resources
+	require.Equal(t, "100m", resources.Requests.Cpu().String())
+	require.Equal(t, "256Mi", resources.Requests.Memory().String())
+	require.Equal(t, "1", resources.Limits.Cpu().String())
+	require.Equal(t, "1Gi", resources.Limits.Memory().String())
+	ephemeral := resources.Limits[corev1.ResourceEphemeralStorage]
+	require.Equal(t, "1Gi", ephemeral.String())
+}
+
+func TestStartSetsTheServiceAccountAndKeepsAutomountOff(t *testing.T) {
+	t.Setenv(environment.ServicePodServiceAccount, "foreverbull-service")
+	eng := testEngine(t)
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.NoError(t, err)
+
+	pod, err := eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-1", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "foreverbull-service", pod.Spec.ServiceAccountName)
+	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
+	require.False(t, *pod.Spec.AutomountServiceAccountToken)
+}
+
+func TestStartSetsAnOwnerReferenceWhenBothEnvAreSet(t *testing.T) {
+	t.Setenv(environment.PodName, "foreverbull-abc")
+	t.Setenv(environment.PodUID, "11111111-2222-3333-4444-555555555555")
+	eng := testEngine(t)
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.NoError(t, err)
+
+	pod, err := eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-1", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
+	require.Len(t, pod.OwnerReferences, 1)
+	ref := pod.OwnerReferences[0]
+	require.Equal(t, "v1", ref.APIVersion)
+	require.Equal(t, "Pod", ref.Kind)
+	require.Equal(t, "foreverbull-abc", ref.Name)
+	require.Equal(t, types.UID("11111111-2222-3333-4444-555555555555"), ref.UID)
+	require.Nil(t, ref.BlockOwnerDeletion)
+	require.Nil(t, ref.Controller)
+}
+
+func TestNewEngineRejectsOneOwnerEnv(t *testing.T) {
+	t.Setenv(environment.PodName, "foreverbull-abc")
+	t.Setenv(environment.PodUID, "")
+	_, err := NewEngine()
+	require.EqualError(t, err, "POD_NAME is set but POD_UID is empty")
+
+	t.Setenv(environment.PodName, "")
+	t.Setenv(environment.PodUID, "uid-1")
+	_, err = NewEngine()
+	require.EqualError(t, err, "POD_UID is set but POD_NAME is empty")
+}
+
+func TestNewEngineRejectsABadQuantity(t *testing.T) {
+	t.Setenv(environment.ServicePodCPURequest, "nope")
+	_, err := NewEngine()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `SERVICE_POD_CPU_REQUEST="nope"`)
+}
+
+func TestNewEngineRejectsAZeroOrNegativeQuantity(t *testing.T) {
+	for _, value := range []string{"0", "0Mi", "-1"} {
+		t.Run(value, func(t *testing.T) {
+			t.Setenv(environment.ServicePodMemoryLimit, value)
+			_, err := NewEngine()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), environment.ServicePodMemoryLimit+`="`+value+`"`)
+		})
+	}
+}
+
+func TestNewEngineRejectsALimitBelowItsRequest(t *testing.T) {
+	t.Setenv(environment.ServicePodMemoryRequest, "256Mi")
+	t.Setenv(environment.ServicePodMemoryLimit, "128Mi")
+	_, err := NewEngine()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `SERVICE_POD_MEMORY_LIMIT="128Mi"`)
+	require.Contains(t, err.Error(), `SERVICE_POD_MEMORY_REQUEST="256Mi"`)
+}
+
+func TestNewEngineAllowsALimitEqualToItsRequest(t *testing.T) {
+	t.Setenv(environment.ServicePodCPURequest, "100m")
+	t.Setenv(environment.ServicePodCPULimit, "100m")
+	eng, err := NewEngineWithClient(fake.NewSimpleClientset(), testNamespace)
+	require.NoError(t, err)
+	require.NotNil(t, eng)
+}
+
+func TestRemoveDeletesAServicePod(t *testing.T) {
+	eng := testEngine(t)
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.NoError(t, err)
+
+	require.NoError(t, eng.Remove(context.Background(), "worker-1"))
+
+	_, err = eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-1", metav1.GetOptions{},
+	)
+	require.True(t, apierrors.IsNotFound(err))
+}
+
+func TestRemoveMissingPodIsSuccess(t *testing.T) {
+	eng := testEngine(t)
+	require.NoError(t, eng.Remove(context.Background(), "missing"))
+}
+
+func TestRemoveRefusesAPodThatIsNotAService(t *testing.T) {
+	kept := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "zipline-keep",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				LabelPlatform: LabelPlatformValue,
+				LabelAppName:  "zipline",
+			},
+		},
+	}
+	eng := testEngine(t, kept)
+
+	err := eng.Remove(context.Background(), "zipline-keep")
+	require.ErrorContains(t, err, "pod zipline-keep is not a service pod")
+
+	_, err = eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "zipline-keep", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
+}
+
+func TestRemoveDoesNotDeleteAPodFoundOnlyByLabel(t *testing.T) {
+	other := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "other-name",
+			Namespace: testNamespace,
+			Labels:    workerLabels("worker-1"),
+		},
+	}
+	eng := testEngine(t, other)
+
+	require.NoError(t, eng.Remove(context.Background(), "worker-1"))
+
+	_, err := eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "other-name", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
 }
 
 func envSet(env []corev1.EnvVar, name string) bool {

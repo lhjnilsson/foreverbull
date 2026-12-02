@@ -38,8 +38,9 @@ func ServiceStartDisabledAfterRegister(image string) string {
 }
 
 // ServiceImageInvalid is the 400 text when the image string is not a reference.
-func ServiceImageInvalid(ref string) string {
-	return fmt.Sprintf("'%s' isn't a valid image reference, so the service wasn't registered. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then register the service again.", ref)
+// It takes no reference: the submitted string is not repeated.
+func ServiceImageInvalid() string {
+	return "The image reference isn't valid, so the service wasn't registered. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then register the service again."
 }
 
 // ServiceImageHasCredentials is the 400 text when the image string carries
@@ -70,5 +71,4 @@ const (
 	ServiceStatusUnimplemented = "This version of foreverbull can't report a strategy service's status. " + ReportIt
 	InterviewUnimplemented     = "This version of foreverbull can't ask a strategy worker for its setup when it starts. " + ReportIt
 	SanityCheckUnimplemented   = "This version of foreverbull can't check that a strategy worker is ready when it starts. " + ReportIt
-	InstanceStopUnimplemented  = "This version of foreverbull can't stop a strategy worker. " + ReportIt
 )

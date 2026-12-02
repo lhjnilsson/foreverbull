@@ -13,11 +13,7 @@ spec:
   policyTypes:
     - Egress
   egress:
-    - ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
+    {{- include "foreverbull.dnsEgress" . | nindent 4 }}
     - to:
         - podSelector:
             matchLabels:
@@ -44,11 +40,7 @@ spec:
   policyTypes:
     - Egress
   egress:
-    - ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
+    {{- include "foreverbull.dnsEgress" . | nindent 4 }}
     - to:
         - podSelector:
             matchLabels:

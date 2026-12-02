@@ -29,8 +29,8 @@ The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `f
 | Remote gRPC over TLS through Traefik works | smoke | The broker answers a TLS dial through Traefik. |
 | A stale bundle rebuilds exactly once | smoke | Marks the demo bundle stale, rebuilds on the next run, and does not rebuild on the run after that. |
 | The broker keeps working through a Zipline restart | smoke | Restarts Zipline, runs `demo-restart`, and the broker pod set is unchanged. |
-| A registered service becomes ready | nightly | Registers the Zipline image loaded into the cluster and waits until the status is READY. |
-| A service with a bad image goes to ERROR with a clear reason | nightly | Registers an image the cluster cannot pull and waits until the status is ERROR with the pull sentence. |
+| A registered service becomes ready | nightly | Registers the Zipline image loaded into the cluster, waits until the status is READY, and checks the pod's limits, service account, and owner. |
+| A service with a bad image goes to ERROR with a clear reason | nightly | Registers an image the cluster cannot pull, waits until the status is ERROR with the pull sentence, and checks that this start left no service pod. |
 | Signing in when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull login` against a closed port. Exit 1 and one sentence. No second install. |
 | Running a backtest whose algorithm file can't be imported says which line failed | smoke | The file is loaded before a session opens. Exit 1 and one sentence naming the line. The demo run is reused. |
 | Listing backtests when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull backtest list` against a closed port. Exit 1 and one sentence. No second install. |

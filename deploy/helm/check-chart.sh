@@ -951,4 +951,167 @@ do
   fi
 done
 
+# Service-pod hardening: the broker Role, the dedicated ServiceAccount,
+# DNS selectors, and the resource env the broker reads.
+role_doc="$(mktemp)"
+awk '
+  function flush() {
+    if (doc ~ /(^|\n)kind: Role(\n|$)/) {
+      printf "%s", doc
+    }
+  }
+  $0 == "---" { flush(); doc = ""; next }
+  { doc = doc $0 "\n" }
+  END { flush() }
+' "${first_render}" > "${role_doc}"
+if ! grep -q 'resources: \["pods"\]' "${role_doc}"; then
+  echo "broker Role must allow only pods" >&2
+  exit 1
+fi
+if grep -Eq 'pods/log|pods/status|services|watch' "${role_doc}"; then
+  echo "broker Role must not include pods/log, pods/status, services, or watch" >&2
+  exit 1
+fi
+for verb in get list create delete; do
+  if ! grep -q "\"${verb}\"" "${role_doc}"; then
+    echo "broker Role is missing verb ${verb}" >&2
+    exit 1
+  fi
+done
+rm -f "${role_doc}"
+
+service_sa="$(mktemp)"
+awk '
+  function flush() {
+    if (doc ~ /(^|\n)kind: ServiceAccount(\n|$)/ && doc ~ /(^|\n)  name: foreverbull-service(\n|$)/) {
+      printf "%s", doc
+    }
+  }
+  $0 == "---" { flush(); doc = ""; next }
+  { doc = doc $0 "\n" }
+  END { flush() }
+' "${first_render}" > "${service_sa}"
+if [[ ! -s "${service_sa}" ]]; then
+  echo "chart must create ServiceAccount foreverbull-service" >&2
+  exit 1
+fi
+if ! grep -q 'automountServiceAccountToken: false' "${service_sa}"; then
+  echo "foreverbull-service must set automountServiceAccountToken false" >&2
+  exit 1
+fi
+rm -f "${service_sa}"
+bindings="$(mktemp)"
+awk '
+  function flush() {
+    if (doc ~ /(^|\n)kind: RoleBinding(\n|$)/) {
+      printf "%s", doc
+    }
+  }
+  $0 == "---" { flush(); doc = ""; next }
+  { doc = doc $0 "\n" }
+  END { flush() }
+' "${first_render}" > "${bindings}"
+if grep -q 'foreverbull-service' "${bindings}"; then
+  echo "foreverbull-service must not have a RoleBinding" >&2
+  exit 1
+fi
+rm -f "${bindings}"
+
+for env_name in POD_NAME POD_UID SERVICE_POD_SERVICE_ACCOUNT \
+  SERVICE_POD_CPU_REQUEST SERVICE_POD_MEMORY_REQUEST SERVICE_POD_CPU_LIMIT \
+  SERVICE_POD_MEMORY_LIMIT SERVICE_POD_EPHEMERAL_STORAGE_LIMIT; do
+  if ! grep -q "name: ${env_name}" "${first_render}"; then
+    echo "broker must set ${env_name}" >&2
+    exit 1
+  fi
+done
+if ! grep -A1 'name: SERVICE_POD_CPU_REQUEST' "${first_render}" | grep -q 'value: "100m"'; then
+  echo "SERVICE_POD_CPU_REQUEST must default to 100m" >&2
+  exit 1
+fi
+if ! grep -A1 'name: SERVICE_POD_MEMORY_REQUEST' "${first_render}" | grep -q 'value: "256Mi"'; then
+  echo "SERVICE_POD_MEMORY_REQUEST must default to 256Mi" >&2
+  exit 1
+fi
+if ! grep -A1 'name: SERVICE_POD_CPU_LIMIT' "${first_render}" | grep -q 'value: "1"'; then
+  echo "SERVICE_POD_CPU_LIMIT must default to 1" >&2
+  exit 1
+fi
+if ! grep -A1 'name: SERVICE_POD_MEMORY_LIMIT' "${first_render}" | grep -q 'value: "1Gi"'; then
+  echo "SERVICE_POD_MEMORY_LIMIT must default to 1Gi" >&2
+  exit 1
+fi
+if ! grep -A1 'name: SERVICE_POD_EPHEMERAL_STORAGE_LIMIT' "${first_render}" | grep -q 'value: "1Gi"'; then
+  echo "SERVICE_POD_EPHEMERAL_STORAGE_LIMIT must default to 1Gi" >&2
+  exit 1
+fi
+if ! grep -A1 'name: SERVICE_POD_SERVICE_ACCOUNT' "${first_render}" | grep -q 'value: "foreverbull-service"'; then
+  echo "SERVICE_POD_SERVICE_ACCOUNT must default to foreverbull-service" >&2
+  exit 1
+fi
+
+for policy_name in service-pod grafana; do
+  policy_doc="$(mktemp)"
+  awk -v name="${policy_name}" '
+    function flush() {
+      if (doc ~ /(^|\n)kind: NetworkPolicy(\n|$)/ && doc ~ "(^|\n)  name: " name "(\n|$)") {
+        printf "%s", doc
+      }
+    }
+    $0 == "---" { flush(); doc = ""; next }
+    { doc = doc $0 "\n" }
+    END { flush() }
+  ' "${first_render}" > "${policy_doc}"
+  if ! grep -q 'kubernetes.io/metadata.name: "kube-system"' "${policy_doc}" \
+    || ! grep -q 'k8s-app: kube-dns' "${policy_doc}"; then
+    echo "${policy_name} NetworkPolicy must select kube-dns in kube-system" >&2
+    rm -f "${policy_doc}"
+    exit 1
+  fi
+  rm -f "${policy_doc}"
+done
+
+if bad_qty="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.services.resources.requests.cpu=nope 2>&1)"; then
+  echo "broker.services.resources.requests.cpu=nope must fail helm template" >&2
+  exit 1
+fi
+if ! grep -q 'broker.services.resources.requests.cpu' <<<"${bad_qty}" \
+  || ! grep -q 'nope' <<<"${bad_qty}"; then
+  echo "bad quantity failure must name the value: ${bad_qty}" >&2
+  exit 1
+fi
+for zero in 0 0Mi; do
+  if zero_qty="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+    --set "broker.services.resources.requests.memory=${zero}" 2>&1)"; then
+    echo "broker.services.resources.requests.memory=${zero} must fail helm template" >&2
+    exit 1
+  fi
+  if ! grep -q 'broker.services.resources.requests.memory' <<<"${zero_qty}" \
+    || ! grep -q "got \"${zero}\"" <<<"${zero_qty}"; then
+    echo "zero quantity failure must name the value: ${zero_qty}" >&2
+    exit 1
+  fi
+done
+if low_limit="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set broker.services.resources.limits.memory=128Mi 2>&1)"; then
+  echo "a memory limit below its request must fail helm template" >&2
+  exit 1
+fi
+if ! grep -q '128Mi' <<<"${low_limit}" || ! grep -q '256Mi' <<<"${low_limit}"; then
+  echo "limit-below-request failure must name both values: ${low_limit}" >&2
+  exit 1
+fi
+
+absent="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set serviceAccount.servicePods=null \
+  --set networkPolicy.dns=null \
+  --set broker.services.resources=null)"
+if ! grep -q 'name: foreverbull-service' <<<"${absent}" \
+  || ! grep -q 'k8s-app: kube-dns' <<<"${absent}" \
+  || ! grep -q 'value: "100m"' <<<"${absent}"; then
+  echo "absent servicePods, dns, and resources keys must still render the defaults" >&2
+  exit 1
+fi
+
 echo "helm chart checks passed"
