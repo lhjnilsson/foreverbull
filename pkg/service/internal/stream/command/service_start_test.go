@@ -3,6 +3,7 @@ package command_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,8 @@ import (
 	ss "github.com/lhjnilsson/foreverbull/pkg/service/stream"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 func TestServiceStartRecordsReadyWhenThePodIsRunning(t *testing.T) {
@@ -39,6 +42,7 @@ func TestServiceStartRecordsReadyWhenThePodIsRunning(t *testing.T) {
 	require.True(t, conn.insertedInstance())
 	eng.AssertNumberOfCalls(t, "Start", 1)
 	eng.AssertNumberOfCalls(t, "WaitRunning", 1)
+	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
 }
 
 func TestServiceStartRecordsThePullSentence(t *testing.T) {
@@ -51,6 +55,7 @@ func TestServiceStartRecordsThePullSentence(t *testing.T) {
 		Image:  image,
 		Reason: "ErrImagePull",
 	})
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
 
 	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
 	require.ErrorContains(t, err, usercopy.ServiceImagePull(image))
@@ -64,6 +69,7 @@ func TestServiceStartRecordsThePullSentence(t *testing.T) {
 	require.Equal(t, usercopy.ServiceImagePull(image), text)
 	require.False(t, conn.insertedInstance())
 	eng.AssertNumberOfCalls(t, "Start", 1)
+	eng.AssertNumberOfCalls(t, "Remove", 1)
 }
 
 func TestServiceStartDisabledRecordsTheRefusalAndCreatesNoPod(t *testing.T) {
@@ -85,6 +91,7 @@ func TestServiceStartDisabledRecordsTheRefusalAndCreatesNoPod(t *testing.T) {
 	require.Equal(t, usercopy.ServiceStartDisabledAfterRegister(image), text)
 	eng.AssertNotCalled(t, "Start", mock.Anything, mock.Anything, mock.Anything)
 	eng.AssertNotCalled(t, "WaitRunning", mock.Anything, mock.Anything)
+	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
 }
 
 func TestServiceStartRecordsTheWaitSentence(t *testing.T) {
@@ -94,6 +101,7 @@ func TestServiceStartRecordsTheWaitSentence(t *testing.T) {
 	eng := new(container.MockEngine)
 	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
 	eng.On("WaitRunning", mock.Anything, "worker-1").Return(&container.NotRunningError{Name: "worker-1"})
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
 
 	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
 	require.Error(t, err)
@@ -103,6 +111,7 @@ func TestServiceStartRecordsTheWaitSentence(t *testing.T) {
 	require.Equal(t, pb.Service_Status_ERROR, status)
 	require.Equal(t, usercopy.ServiceDidNotRun(image, container.ServiceRunningWait), text)
 	require.False(t, conn.insertedInstance())
+	eng.AssertNumberOfCalls(t, "Remove", 1)
 }
 
 func TestServiceStartRecordsAnInternalFaultWhenThePodIsNotCreated(t *testing.T) {
@@ -120,6 +129,7 @@ func TestServiceStartRecordsAnInternalFaultWhenThePodIsNotCreated(t *testing.T) 
 	require.Equal(t, pb.Service_Status_ERROR, status)
 	require.Equal(t, usercopy.ServiceStartInternal(image), text)
 	eng.AssertNotCalled(t, "WaitRunning", mock.Anything, mock.Anything)
+	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
 }
 
 func TestServiceStartRecordsAnInternalFaultWhenTheInstanceInsertFails(t *testing.T) {
@@ -129,6 +139,7 @@ func TestServiceStartRecordsAnInternalFaultWhenTheInstanceInsertFails(t *testing
 	eng := new(container.MockEngine)
 	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
 	eng.On("WaitRunning", mock.Anything, "worker-1").Return(nil)
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
 
 	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
 	require.Error(t, err)
@@ -137,6 +148,76 @@ func TestServiceStartRecordsAnInternalFaultWhenTheInstanceInsertFails(t *testing
 	require.True(t, ok)
 	require.Equal(t, pb.Service_Status_ERROR, status)
 	require.Equal(t, usercopy.ServiceStartInternal(image), text)
+	eng.AssertNumberOfCalls(t, "Remove", 1)
+}
+
+func TestServiceStartDisabledWithNoRowWritesNothing(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "false")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image, missingService: true}
+	eng := new(container.MockEngine)
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.EqualError(t, err, "service start is disabled")
+	require.Empty(t, conn.execs)
+	eng.AssertNotCalled(t, "Start", mock.Anything, mock.Anything, mock.Anything)
+	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
+}
+
+func TestServiceStartDoesNotRemoveWhenThePodAlreadyExists(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image}
+	eng := new(container.MockEngine)
+	already := apierrors.NewAlreadyExists(schema.GroupResource{Resource: "pods"}, "worker-1")
+	eng.On("Start", mock.Anything, image, "worker-1").Return(nil, fmt.Errorf("error creating pod: %w", already))
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.Error(t, err)
+	require.True(t, apierrors.IsAlreadyExists(err))
+	require.Empty(t, conn.execs)
+	_, _, wroteStatus := conn.statusUpdate()
+	require.False(t, wroteStatus)
+	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
+	eng.AssertNotCalled(t, "WaitRunning", mock.Anything, mock.Anything)
+}
+
+func TestServiceStartRemovesThePodWhenReadyStatusFails(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image, failReady: true}
+	eng := new(container.MockEngine)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(nil)
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.Error(t, err)
+
+	status, text, ok := conn.statusUpdate()
+	require.True(t, ok)
+	require.Equal(t, pb.Service_Status_ERROR, status)
+	require.Equal(t, usercopy.ServiceStartInternal(image), text)
+	eng.AssertNumberOfCalls(t, "Remove", 1)
+}
+
+func TestServiceStartJoinsARemoveErrorAndStillStoresError(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image}
+	eng := new(container.MockEngine)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(&container.NotRunningError{Name: "worker-1"})
+	eng.On("Remove", mock.Anything, "worker-1").Return(errors.New("delete failed"))
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.ErrorContains(t, err, usercopy.ServiceDidNotRun(image, container.ServiceRunningWait))
+	require.ErrorContains(t, err, "delete failed")
+
+	status, text, ok := conn.statusUpdate()
+	require.True(t, ok)
+	require.Equal(t, pb.Service_Status_ERROR, status)
+	require.Equal(t, usercopy.ServiceDidNotRun(image, container.ServiceRunningWait), text)
 }
 
 func startMessage(t *testing.T, conn *recordingConn, eng container.Engine, image, instanceID string) *stream.MockMessage {
@@ -158,14 +239,19 @@ type execCall struct {
 }
 
 type recordingConn struct {
-	image        string
-	execs        []execCall
-	failInstance bool
+	image          string
+	execs          []execCall
+	failInstance   bool
+	failReady      bool
+	missingService bool
 }
 
 func (c *recordingConn) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	if strings.Contains(sql, "service_instance") {
 		return &oneRow{scan: instanceScan(c.image)}, nil
+	}
+	if c.missingService {
+		return &oneRow{empty: true}, nil
 	}
 	return &oneRow{scan: serviceScan(c.image)}, nil
 }
@@ -177,6 +263,9 @@ func (c *recordingConn) QueryRow(context.Context, string, ...any) pgx.Row {
 func (c *recordingConn) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if c.failInstance && strings.Contains(sql, "INSERT INTO service_instance") {
 		return pgconn.CommandTag{}, errors.New("insert failed")
+	}
+	if c.failReady && strings.Contains(sql, "UPDATE service SET status") && !strings.Contains(sql, "error=") {
+		return pgconn.CommandTag{}, errors.New("status update failed")
 	}
 	c.execs = append(c.execs, execCall{sql: sql, args: args})
 	return pgconn.NewCommandTag("UPDATE 1"), nil
@@ -206,8 +295,9 @@ func (c *recordingConn) insertedInstance() bool {
 }
 
 type oneRow struct {
-	used bool
-	scan func(dest ...any) error
+	used  bool
+	empty bool
+	scan  func(dest ...any) error
 }
 
 func (r *oneRow) Close()                                       {}
@@ -215,7 +305,7 @@ func (r *oneRow) Err() error                                   { return nil }
 func (r *oneRow) CommandTag() pgconn.CommandTag                { return pgconn.CommandTag{} }
 func (r *oneRow) FieldDescriptions() []pgconn.FieldDescription { return nil }
 func (r *oneRow) Next() bool {
-	if r.used {
+	if r.empty || r.used {
 		return false
 	}
 	r.used = true

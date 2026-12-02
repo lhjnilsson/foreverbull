@@ -49,10 +49,9 @@ func TestServiceStartDisabledAfterRegisterNamesTheHelmKey(t *testing.T) {
 }
 
 func TestServiceImageInvalid(t *testing.T) {
-	require.Equal(t,
-		"'not an image' isn't a valid image reference, so the service wasn't registered. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then register the service again.",
-		usercopy.ServiceImageInvalid("not an image"),
-	)
+	const want = "The image reference isn't valid, so the service wasn't registered. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then register the service again."
+	require.Equal(t, want, usercopy.ServiceImageInvalid())
+	require.NotContains(t, usercopy.ServiceImageInvalid(), "not an image")
 }
 
 func TestServiceStartNotQueued(t *testing.T) {

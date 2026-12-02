@@ -142,8 +142,8 @@ def test_helm_template_has_rbac_and_no_docker_sock(chart: Path):
     for rule in roles[0].get("rules") or []:
         verbs.update(rule.get("verbs") or [])
         resources.update(rule.get("resources") or [])
-    assert {"get", "list", "watch", "create", "delete"} <= verbs
-    assert "pods" in resources
+    assert verbs == {"get", "list", "create", "delete"}
+    assert resources == {"pods"}
 
     bindings = _docs_of_kind(docs, "RoleBinding")
     assert bindings

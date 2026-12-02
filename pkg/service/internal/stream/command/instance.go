@@ -3,15 +3,20 @@ package command
 import (
 	"context"
 	"fmt"
+	"strings"
 
+	"github.com/lhjnilsson/foreverbull/internal/container"
+	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
+	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
+	"github.com/lhjnilsson/foreverbull/pkg/service/internal/repository"
+	"github.com/lhjnilsson/foreverbull/pkg/service/internal/stream/dependency"
 	st "github.com/lhjnilsson/foreverbull/pkg/service/stream"
 )
 
-// InstanceInterview, InstanceSanityCheck, and InstanceStop have no
-// implementation. Each answers Unimplemented so a caller never reads it as
-// done.
+// InstanceInterview and InstanceSanityCheck have no implementation.
+// Each answers Unimplemented so a caller never reads it as done.
 func InstanceInterview(ctx context.Context, message stream.Message) error {
 	var instance st.InstanceInterviewCommand
 
@@ -105,18 +110,35 @@ func InstanceSanityCheck(ctx context.Context, message stream.Message) error {
 }
 
 func InstanceStop(ctx context.Context, message stream.Message) error {
-	/*
-		instance := st.InstanceStopCommand{}
-		err := message.ParsePayload(&instance)
-		if err != nil {
-			return fmt.Errorf("error unmarshalling InstanceStop payload: %w", err)
-		}
+	instance := st.InstanceStopCommand{}
 
-		container := message.MustGet(dependency.ContainerDep).(container.Container)
-		err = container.Stop(ctx, instance.ID, true)
-		if err != nil {
-			return err
-		}
-	*/
-	return unimplemented(usercopy.InstanceStopUnimplemented)
+	err := message.ParsePayload(&instance)
+	if err != nil {
+		return fmt.Errorf("error unmarshalling InstanceStop payload: %w", err)
+	}
+
+	if strings.TrimSpace(instance.ID) == "" {
+		return fmt.Errorf("instance id is empty")
+	}
+
+	runtime := message.MustGet(dependency.ContainerDep).(container.Engine)
+
+	err = runtime.Remove(ctx, instance.ID)
+	if err != nil {
+		return fmt.Errorf("error removing instance: %w", err)
+	}
+
+	db, isDB := message.MustGet(stream.DBDep).(postgres.Query)
+	if !isDB {
+		return fmt.Errorf("db dependency casting failed")
+	}
+
+	instances := repository.Instance{Conn: db}
+
+	err = instances.UpdateStatus(ctx, instance.ID, pb.Instance_Status_COMPLETED, nil)
+	if err != nil {
+		return fmt.Errorf("error updating instance status: %w", err)
+	}
+
+	return nil
 }

@@ -320,6 +320,8 @@ func TestHTTP(t *testing.T) {
 
 	t.Run("create refuses an invalid image reference", func(t *testing.T) {
 		t.Setenv(environment.ServicesStartEnabled, "true")
+		const submitted = "not an image"
+		logs := captureLog(t)
 		fake := &fakeServices{}
 		mux := http.NewServeMux()
 		service.RegisterHTTP(mux, fake, &recordingPublisher{})
@@ -327,7 +329,9 @@ func TestHTTP(t *testing.T) {
 		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"not an image"}`))
 
 		require.Equal(t, http.StatusBadRequest, rec.Code)
-		require.Equal(t, sentenceBody(t, usercopy.ServiceImageInvalid("not an image")), rec.Body.String())
+		require.Equal(t, sentenceBody(t, usercopy.ServiceImageInvalid()), rec.Body.String())
+		require.NotContains(t, rec.Body.String(), submitted)
+		require.NotContains(t, logs.String(), submitted)
 		require.Empty(t, fake.created)
 		require.Empty(t, fake.deleted)
 	})

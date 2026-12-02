@@ -73,4 +73,29 @@ echo "broker gRPC health"
 kubectl exec --namespace "${NAMESPACE}" deploy/foreverbull -- \
   grpc_health_probe -addr=:50055
 
+echo "broker Role cannot create services or read secrets"
+if kubectl auth can-i create services \
+  --as="system:serviceaccount:${NAMESPACE}:foreverbull" \
+  -n "${NAMESPACE}"; then
+  echo "broker Role must not create services" >&2
+  exit 1
+fi
+if kubectl auth can-i get secrets \
+  --as="system:serviceaccount:${NAMESPACE}:foreverbull" \
+  -n "${NAMESPACE}"; then
+  echo "broker Role must not get secrets" >&2
+  exit 1
+fi
+
+echo "service ServiceAccount"
+automount="$(kubectl get serviceaccount foreverbull-service -n "${NAMESPACE}" -o jsonpath='{.automountServiceAccountToken}')"
+if [[ "${automount}" != "false" ]]; then
+  echo "foreverbull-service automountServiceAccountToken is ${automount}, want false" >&2
+  exit 1
+fi
+if kubectl get rolebinding -n "${NAMESPACE}" -o json | grep -q 'foreverbull-service'; then
+  echo "foreverbull-service must not have a RoleBinding" >&2
+  exit 1
+fi
+
 echo "Kind/Helm e2e: six workloads ready, broker gRPC health SERVING"

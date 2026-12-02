@@ -79,6 +79,28 @@ const (
 	ServicesStartEnabled        = "SERVICES_START_ENABLED"
 	ServicesStartEnabledDefault = "false"
 
+	// PodName and PodUID identify the broker Pod. Service pods take an
+	// ownerReference when both are set. Exactly one set stops NewEngine.
+	PodName = "POD_NAME"
+	PodUID  = "POD_UID"
+
+	// ServicePodServiceAccount is the ServiceAccount name for service pods.
+	// Empty leaves the pod on the namespace default and does not set the name.
+	ServicePodServiceAccount = "SERVICE_POD_SERVICE_ACCOUNT"
+
+	// Service pod resources. Empty uses the default. A value that is not a
+	// quantity, or a limit below its request, stops NewEngine.
+	ServicePodCPURequest                   = "SERVICE_POD_CPU_REQUEST"
+	ServicePodCPURequestDefault            = "100m"
+	ServicePodMemoryRequest                = "SERVICE_POD_MEMORY_REQUEST"
+	ServicePodMemoryRequestDefault         = "256Mi"
+	ServicePodCPULimit                     = "SERVICE_POD_CPU_LIMIT"
+	ServicePodCPULimitDefault              = "1"
+	ServicePodMemoryLimit                  = "SERVICE_POD_MEMORY_LIMIT"
+	ServicePodMemoryLimitDefault           = "1Gi"
+	ServicePodEphemeralStorageLimit        = "SERVICE_POD_EPHEMERAL_STORAGE_LIMIT"
+	ServicePodEphemeralStorageLimitDefault = "1Gi"
+
 	// TradingProfilesFile is the path of the trading profiles YAML.
 	// Credentials live in that file. Empty means the file is not configured.
 	TradingProfilesFile = "TRADING_PROFILES_FILE"
@@ -164,6 +186,11 @@ var envVars = []envVar{ //nolint: gochecknoglobals
 	{FinanceTaskTimeLimit, func() (string, error) { return FinanceTaskTimeLimitDefault, nil }},
 	{TradingEnabled, func() (string, error) { return TradingEnabledDefault, nil }},
 	{ServicesStartEnabled, func() (string, error) { return ServicesStartEnabledDefault, nil }},
+	{ServicePodCPURequest, func() (string, error) { return ServicePodCPURequestDefault, nil }},
+	{ServicePodMemoryRequest, func() (string, error) { return ServicePodMemoryRequestDefault, nil }},
+	{ServicePodCPULimit, func() (string, error) { return ServicePodCPULimitDefault, nil }},
+	{ServicePodMemoryLimit, func() (string, error) { return ServicePodMemoryLimitDefault, nil }},
+	{ServicePodEphemeralStorageLimit, func() (string, error) { return ServicePodEphemeralStorageLimitDefault, nil }},
 	{TradingProfilesFile, func() (string, error) { return "", nil }},
 	{TradingListingsFile, func() (string, error) { return "", nil }},
 	{AuthEnabled, func() (string, error) { return AuthEnabledDefault, nil }},

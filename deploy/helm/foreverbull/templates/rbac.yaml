@@ -7,12 +7,10 @@ metadata:
     {{- include "foreverbull.labels" . | nindent 4 }}
     app.kubernetes.io/name: {{ include "foreverbull.serviceAccountName" . }}
 rules:
+  # The broker only Get, List, Create, and Delete pods.
   - apiGroups: [""]
-    resources: ["pods", "pods/log", "pods/status"]
-    verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: [""]
-    resources: ["services"]
-    verbs: ["get", "list", "watch", "create", "delete"]
+    resources: ["pods"]
+    verbs: ["get", "list", "create", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

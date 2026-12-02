@@ -27,7 +27,6 @@ func TestUnimplementedCommands(t *testing.T) {
 		{"service status", command.UpdateServiceStatus, "This version of foreverbull can't report a strategy service's status. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."},
 		{"instance interview", command.InstanceInterview, "This version of foreverbull can't ask a strategy worker for its setup when it starts. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."},
 		{"instance sanity check", command.InstanceSanityCheck, "This version of foreverbull can't check that a strategy worker is ready when it starts. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."},
-		{"instance stop", command.InstanceStop, "This version of foreverbull can't stop a strategy worker. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

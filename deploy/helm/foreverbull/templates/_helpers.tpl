@@ -62,6 +62,7 @@ host or issuer would render a route that cannot get a certificate. */}}
 {{- end }}
 {{- end }}
 {{- include "foreverbull.validateAuth" . }}
+{{- $_ := include "foreverbull.requireServicePodResources" . }}
 {{- end }}
 
 {{- /* A DNS name with at least two labels, not a numeric address. The same
@@ -544,4 +545,144 @@ capabilities:
     - ALL
 seccompProfile:
   type: RuntimeDefault
+{{- end }}
+
+{{- /* Service-pod quantity. Arguments: root, requests|limits, key, fallback, error label. */ -}}
+{{- define "foreverbull.servicePodQuantity" -}}
+{{- $raw := include "foreverbull.servicePodResource" (list (index . 0) (index . 1) (index . 2) (index . 3)) -}}
+{{- include "foreverbull.mustQuantity" (list (index . 4) $raw) -}}
+{{- end }}
+
+{{- /* Absent keys (helm upgrade --reuse-values) fall back to the chart default. */ -}}
+{{- define "foreverbull.servicePodResource" -}}
+{{- $root := index . 0 -}}
+{{- $side := index . 1 -}}
+{{- $key := index . 2 -}}
+{{- $fallback := index . 3 -}}
+{{- $services := dict -}}
+{{- if and $root.Values.broker $root.Values.broker.services -}}
+{{- $services = $root.Values.broker.services -}}
+{{- end -}}
+{{- $resources := $services.resources | default dict -}}
+{{- $group := index $resources $side | default dict -}}
+{{- if hasKey $group $key -}}
+{{- index $group $key | toString | trim -}}
+{{- else -}}
+{{- $fallback -}}
+{{- end -}}
+{{- end }}
+
+{{- define "foreverbull.mustQuantity" -}}
+{{- $label := index . 0 -}}
+{{- $raw := index . 1 | toString | trim -}}
+{{- if not (regexMatch "^([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][-+]?[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|m|k|M|G|T|P|E)?$" $raw) -}}
+{{- fail (printf "%s must be a Kubernetes quantity, got %q" $label $raw) -}}
+{{- end -}}
+{{- if le (float64 (include "foreverbull.quantityNumber" $raw)) 0.0 -}}
+{{- fail (printf "%s must be a Kubernetes quantity, got %q" $label $raw) -}}
+{{- end -}}
+{{- $raw -}}
+{{- end }}
+
+{{- define "foreverbull.quantityNumber" -}}
+{{- $raw := . | toString | trim -}}
+{{- $suffix := "" -}}
+{{- range $candidate := list "Ki" "Mi" "Gi" "Ti" "Pi" "Ei" "k" "M" "G" "T" "P" "E" "m" -}}
+{{- if and (eq $suffix "") (hasSuffix $candidate $raw) -}}
+{{- $suffix = $candidate -}}
+{{- end -}}
+{{- end -}}
+{{- $number := trimSuffix $suffix $raw -}}
+{{- $scale := 1.0 -}}
+{{- if eq $suffix "m" -}}{{- $scale = 0.001 -}}
+{{- else if eq $suffix "k" -}}{{- $scale = 1000.0 -}}
+{{- else if eq $suffix "M" -}}{{- $scale = 1000000.0 -}}
+{{- else if eq $suffix "G" -}}{{- $scale = 1000000000.0 -}}
+{{- else if eq $suffix "T" -}}{{- $scale = 1000000000000.0 -}}
+{{- else if eq $suffix "P" -}}{{- $scale = 1000000000000000.0 -}}
+{{- else if eq $suffix "E" -}}{{- $scale = 1000000000000000000.0 -}}
+{{- else if eq $suffix "Ki" -}}{{- $scale = 1024.0 -}}
+{{- else if eq $suffix "Mi" -}}{{- $scale = 1048576.0 -}}
+{{- else if eq $suffix "Gi" -}}{{- $scale = 1073741824.0 -}}
+{{- else if eq $suffix "Ti" -}}{{- $scale = 1099511627776.0 -}}
+{{- else if eq $suffix "Pi" -}}{{- $scale = 1125899906842624.0 -}}
+{{- else if eq $suffix "Ei" -}}{{- $scale = 1152921504606846976.0 -}}
+{{- end -}}
+{{- mulf (float64 $number) $scale -}}
+{{- end }}
+
+{{- define "foreverbull.requireQuantityOrder" -}}
+{{- $limitLabel := index . 0 -}}
+{{- $limit := index . 1 -}}
+{{- $requestLabel := index . 2 -}}
+{{- $request := index . 3 -}}
+{{- if lt (float64 (include "foreverbull.quantityNumber" $limit)) (float64 (include "foreverbull.quantityNumber" $request)) -}}
+{{- fail (printf "%s %q is below %s %q" $limitLabel $limit $requestLabel $request) -}}
+{{- end -}}
+{{- end }}
+
+{{- define "foreverbull.servicePodCPURequest" -}}
+{{- include "foreverbull.servicePodQuantity" (list . "requests" "cpu" "100m" "broker.services.resources.requests.cpu") -}}
+{{- end }}
+
+{{- define "foreverbull.servicePodMemoryRequest" -}}
+{{- include "foreverbull.servicePodQuantity" (list . "requests" "memory" "256Mi" "broker.services.resources.requests.memory") -}}
+{{- end }}
+
+{{- define "foreverbull.servicePodCPULimit" -}}
+{{- include "foreverbull.servicePodQuantity" (list . "limits" "cpu" "1" "broker.services.resources.limits.cpu") -}}
+{{- end }}
+
+{{- define "foreverbull.servicePodMemoryLimit" -}}
+{{- include "foreverbull.servicePodQuantity" (list . "limits" "memory" "1Gi" "broker.services.resources.limits.memory") -}}
+{{- end }}
+
+{{- define "foreverbull.servicePodEphemeralStorageLimit" -}}
+{{- include "foreverbull.servicePodQuantity" (list . "limits" "ephemeralStorage" "1Gi" "broker.services.resources.limits.ephemeralStorage") -}}
+{{- end }}
+
+{{- define "foreverbull.requireServicePodResources" -}}
+{{- $cpuRequest := include "foreverbull.servicePodCPURequest" . -}}
+{{- $cpuLimit := include "foreverbull.servicePodCPULimit" . -}}
+{{- $memoryRequest := include "foreverbull.servicePodMemoryRequest" . -}}
+{{- $memoryLimit := include "foreverbull.servicePodMemoryLimit" . -}}
+{{- $ephemeral := include "foreverbull.servicePodEphemeralStorageLimit" . -}}
+{{- $_ := $ephemeral -}}
+{{- include "foreverbull.requireQuantityOrder" (list "broker.services.resources.limits.cpu" $cpuLimit "broker.services.resources.requests.cpu" $cpuRequest) -}}
+{{- include "foreverbull.requireQuantityOrder" (list "broker.services.resources.limits.memory" $memoryLimit "broker.services.resources.requests.memory" $memoryRequest) -}}
+{{- end }}
+
+{{- /* Empty when serviceAccount.servicePods.create is false. A missing key is the default account. */ -}}
+{{- define "foreverbull.servicePodServiceAccountName" -}}
+{{- $sa := .Values.serviceAccount | default dict -}}
+{{- $pods := index $sa "servicePods" | default dict -}}
+{{- $create := true -}}
+{{- if hasKey $pods "create" -}}
+{{- $create = $pods.create -}}
+{{- end -}}
+{{- if $create -}}
+{{- $pods.name | default "foreverbull-service" -}}
+{{- end -}}
+{{- end }}
+
+{{- /* DNS egress shared by the service-pod and grafana NetworkPolicies. */ -}}
+{{- define "foreverbull.dnsEgress" -}}
+{{- $dns := dict -}}
+{{- if .Values.networkPolicy -}}
+{{- $dns = .Values.networkPolicy.dns | default dict -}}
+{{- end -}}
+{{- $namespace := $dns.namespace | default "kube-system" -}}
+{{- $labels := $dns.podLabels | default (dict "k8s-app" "kube-dns") -}}
+- to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: {{ $namespace | quote }}
+      podSelector:
+        matchLabels:
+          {{- toYaml $labels | nindent 10 }}
+  ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
 {{- end }}

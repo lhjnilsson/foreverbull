@@ -12,8 +12,10 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -51,8 +53,12 @@ func ohlcProviderFromContext(ctx context.Context) string {
 var dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 type engine struct {
-	client    kubernetes.Interface
-	namespace string
+	client         kubernetes.Interface
+	namespace      string
+	resources      corev1.ResourceRequirements
+	serviceAccount string
+	ownerName      string
+	ownerUID       types.UID
 }
 
 type container struct {
@@ -67,6 +73,12 @@ type container struct {
 // POD_NAMESPACE or KUBERNETES_NAMESPACE selects the namespace when set.
 // A missing namespace or a missing in-cluster serviceaccount volume stops NewEngine.
 func NewEngine() (Engine, error) {
+	// A bad quantity or half an owner fails here, before the client is built,
+	// so startup names the setting even when kubeconfig is also missing.
+	if _, err := servicePodSettingsFromEnv(); err != nil {
+		return nil, err
+	}
+
 	cfg, ns, err := restConfig()
 	if err != nil {
 		return nil, err
@@ -88,7 +100,19 @@ func NewEngineWithClient(client kubernetes.Interface, namespace string) (Engine,
 		return nil, fmt.Errorf("kubernetes namespace is missing")
 	}
 
-	return &engine{client: client, namespace: namespace}, nil
+	settings, err := servicePodSettingsFromEnv()
+	if err != nil {
+		return nil, err
+	}
+
+	return &engine{
+		client:         client,
+		namespace:      namespace,
+		resources:      settings.resources,
+		serviceAccount: settings.serviceAccount,
+		ownerName:      settings.ownerName,
+		ownerUID:       settings.ownerUID,
+	}, nil
 }
 
 func restConfig() (*rest.Config, string, error) {
@@ -220,12 +244,12 @@ func workerLabels(name string) map[string]string {
 }
 
 func serviceEnv(ohlcProvider string) []corev1.EnvVar {
-	// No database URL and no object-store keys. Bars arrive on the worker
-	// request. The worker does not use MinIO.
+	// No database URL, no storage endpoint, and no object-store keys.
+	// Bars arrive on the worker request. The worker does not read
+	// STORAGE_ENDPOINT. The Zipline deployment sets that for ingest.
 	env := []corev1.EnvVar{
 		{Name: "BROKER_HOSTNAME", Value: environment.GetServerAddress()},
 		{Name: "BROKER_PORT", Value: environment.GetGRPCPort()},
-		{Name: "STORAGE_ENDPOINT", Value: environment.GetMinioURL()},
 		{Name: "LOGLEVEL", Value: environment.GetLogLevel()},
 	}
 	if provider := strings.TrimSpace(ohlcProvider); provider != "" {
@@ -300,6 +324,102 @@ func serviceContainerSecurity() *corev1.SecurityContext {
 	}
 }
 
+type servicePodSettings struct {
+	resources      corev1.ResourceRequirements
+	serviceAccount string
+	ownerName      string
+	ownerUID       types.UID
+}
+
+func servicePodSettingsFromEnv() (servicePodSettings, error) {
+	cpuRequest, cpuRequestRaw, err := parsePodQuantity(environment.ServicePodCPURequest, environment.ServicePodCPURequestDefault)
+	if err != nil {
+		return servicePodSettings{}, err
+	}
+
+	memoryRequest, memoryRequestRaw, err := parsePodQuantity(environment.ServicePodMemoryRequest, environment.ServicePodMemoryRequestDefault)
+	if err != nil {
+		return servicePodSettings{}, err
+	}
+
+	cpuLimit, cpuLimitRaw, err := parsePodQuantity(environment.ServicePodCPULimit, environment.ServicePodCPULimitDefault)
+	if err != nil {
+		return servicePodSettings{}, err
+	}
+
+	memoryLimit, memoryLimitRaw, err := parsePodQuantity(environment.ServicePodMemoryLimit, environment.ServicePodMemoryLimitDefault)
+	if err != nil {
+		return servicePodSettings{}, err
+	}
+
+	ephemeral, _, err := parsePodQuantity(environment.ServicePodEphemeralStorageLimit, environment.ServicePodEphemeralStorageLimitDefault)
+	if err != nil {
+		return servicePodSettings{}, err
+	}
+
+	if cpuLimit.Cmp(cpuRequest) < 0 {
+		return servicePodSettings{}, fmt.Errorf("%s=%q is below %s=%q", environment.ServicePodCPULimit, cpuLimitRaw, environment.ServicePodCPURequest, cpuRequestRaw)
+	}
+
+	if memoryLimit.Cmp(memoryRequest) < 0 {
+		return servicePodSettings{}, fmt.Errorf("%s=%q is below %s=%q", environment.ServicePodMemoryLimit, memoryLimitRaw, environment.ServicePodMemoryRequest, memoryRequestRaw)
+	}
+
+	ownerName, ownerUID, err := podOwnerFromEnv()
+	if err != nil {
+		return servicePodSettings{}, err
+	}
+
+	return servicePodSettings{
+		resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    cpuRequest,
+				corev1.ResourceMemory: memoryRequest,
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:              cpuLimit,
+				corev1.ResourceMemory:           memoryLimit,
+				corev1.ResourceEphemeralStorage: ephemeral,
+			},
+		},
+		serviceAccount: strings.TrimSpace(os.Getenv(environment.ServicePodServiceAccount)),
+		ownerName:      ownerName,
+		ownerUID:       ownerUID,
+	}, nil
+}
+
+func parsePodQuantity(name, fallback string) (resource.Quantity, string, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		raw = fallback
+	}
+
+	quantity, err := resource.ParseQuantity(raw)
+	if err != nil || quantity.Sign() <= 0 {
+		return resource.Quantity{}, raw, fmt.Errorf("%s=%q is not a Kubernetes quantity", name, raw)
+	}
+
+	return quantity, raw, nil
+}
+
+func podOwnerFromEnv() (string, types.UID, error) {
+	name := strings.TrimSpace(os.Getenv(environment.PodName))
+	uid := strings.TrimSpace(os.Getenv(environment.PodUID))
+	if name == "" && uid == "" {
+		return "", "", nil
+	}
+
+	if name == "" {
+		return "", "", fmt.Errorf("%s is set but %s is empty", environment.PodUID, environment.PodName)
+	}
+
+	if uid == "" {
+		return "", "", fmt.Errorf("%s is set but %s is empty", environment.PodName, environment.PodUID)
+	}
+
+	return name, types.UID(uid), nil
+}
+
 func (e *engine) Start(ctx context.Context, image, name string) (Container, error) {
 	if image == "" {
 		return nil, fmt.Errorf("image is empty")
@@ -309,7 +429,22 @@ func (e *engine) Start(ctx context.Context, image, name string) (Container, erro
 		return nil, fmt.Errorf("name is empty")
 	}
 
+	pod := e.newServicePod(image, name, ohlcProviderFromContext(ctx))
+
+	created, err := e.client.CoreV1().Pods(e.namespace).Create(ctx, pod, metav1.CreateOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("error creating pod: %w", err)
+	}
+
+	return e.wrap(created), nil
+}
+
+func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {
+	// A crashed or failed service must stay down. RestartPolicy Always would
+	// hide the failure from the status the start records.
 	autoMount := false
+	// The default injects every Service in the namespace as an env var.
+	links := false
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -317,15 +452,18 @@ func (e *engine) Start(ctx context.Context, image, name string) (Container, erro
 			Labels:    workerLabels(name),
 		},
 		Spec: corev1.PodSpec{
-			RestartPolicy:                corev1.RestartPolicyAlways,
+			RestartPolicy:                corev1.RestartPolicyNever,
 			AutomountServiceAccountToken: &autoMount,
+			EnableServiceLinks:           &links,
 			SecurityContext:              servicePodSecurity(),
 			Containers: []corev1.Container{{
-				Name:            "service",
-				Image:           image,
+				Name:  "service",
+				Image: image,
+				// IfNotPresent: the Kind e2e loads :local images into the node.
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				SecurityContext: serviceContainerSecurity(),
-				Env:             serviceEnv(ohlcProviderFromContext(ctx)),
+				Env:             serviceEnv(provider),
+				Resources:       e.resources,
 				Ports: []corev1.ContainerPort{{
 					Name:          "grpc",
 					ContainerPort: grpcPort,
@@ -335,16 +473,63 @@ func (e *engine) Start(ctx context.Context, image, name string) (Container, erro
 		},
 	}
 
+	if e.serviceAccount != "" {
+		pod.Spec.ServiceAccountName = e.serviceAccount
+	}
+
+	// Both empty means the broker is not running as a Pod (tests, kubeconfig).
+	// BlockOwnerDeletion stays unset so a delete of the broker is not blocked.
+	if e.ownerName != "" {
+		pod.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: "v1",
+			Kind:       "Pod",
+			Name:       e.ownerName,
+			UID:        e.ownerUID,
+		}}
+	}
+
 	if dns1123Label.MatchString(name) {
 		pod.Spec.Hostname = name
 	}
 
-	created, err := e.client.CoreV1().Pods(e.namespace).Create(ctx, pod, metav1.CreateOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("error creating pod: %w", err)
+	return pod
+}
+
+func (e *engine) Remove(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("name is empty")
 	}
 
-	return e.wrap(created), nil
+	pods := e.client.CoreV1().Pods(e.namespace)
+
+	pod, err := pods.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("error getting pod %s: %w", name, err)
+	}
+
+	if !isServicePod(pod) {
+		return fmt.Errorf("pod %s is not a service pod", name)
+	}
+
+	err = pods.Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("error deleting pod %s: %w", name, err)
+	}
+
+	return nil
+}
+
+func isServicePod(pod *corev1.Pod) bool {
+	if pod == nil || pod.Labels == nil {
+		return false
+	}
+
+	return pod.Labels[LabelPlatform] == LabelPlatformValue && pod.Labels[LabelType] == LabelTypeService
 }
 
 const (
@@ -431,6 +616,12 @@ func (e *engine) observePod(ctx context.Context, name string) error {
 
 	if pod.Status.Phase == corev1.PodRunning {
 		return nil
+	}
+
+	// RestartPolicy Never leaves a crash or a finished process in a terminal
+	// phase. Waiting out the timeout would report the same failure later.
+	if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+		return &NotRunningError{Name: name}
 	}
 
 	return errPodPending
