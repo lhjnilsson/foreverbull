@@ -16,7 +16,7 @@ Go and Python follow [style.md](style.md). The order there is safety, then perfo
 - **Pin on the server side.** When a dependency needs a version constraint, put it in the image that runs the server-side component: `client/zipline/base.Dockerfile` (or `client/zipline/Dockerfile`) for Zipline, and the broker's Go modules or `docker/Dockerfile` for the broker.
 - **Client code must work across versions.** If client code depends on version-specific library behaviour, make it explicit in code (for example, naming the database driver in a URL) rather than constraining the version.
 
-Lockfiles (`client/uv.lock`, `requirements*.lock`) are for development and CI only. They are not a constraint on users.
+Lockfiles (`client/uv.lock`) are for development and CI only. They are not a constraint on users.
 
 ## Fail, don't recover
 

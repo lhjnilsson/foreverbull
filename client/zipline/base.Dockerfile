@@ -32,6 +32,9 @@ RUN pip install -U .
 
 
 RUN pip install zipline-reloaded --upgrade
+# PyTables unpickles HDF5 attributes and has no patched release. The daily-bar
+# bundle does not import it. h5py remains, so the libhdf5 packages stay.
+RUN pip uninstall -y tables
 # SQLAlchemy 2.1 maps postgresql:// to psycopg 3. The zipline package depends
 # on SQLAlchemy and psycopg. This base image installs the driver for ingest.
 RUN pip install "psycopg[binary]" --upgrade
