@@ -7,19 +7,19 @@
     "build": "vite build"
   },
   "dependencies": {
-    "lucide-react": "^0.575.0",
+    "lucide-react": "^1.84.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.6.0"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.2.1",
-    "@types/react": "^19.1.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.4.0",
+    "@vitejs/plugin-react": "^6.3.0",
     "tailwindcss": "^4.2.1",
     "tw-animate-css": "^1.3.4",
-    "typescript": "^5.8.0",
-    "vite": "^6.4.5"
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
   }
 }
