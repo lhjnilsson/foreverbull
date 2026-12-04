@@ -113,6 +113,8 @@ updates:
     ignore:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
+      - dependency-name: "glob"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 2
 
   - package-ecosystem: npm
@@ -129,4 +131,8 @@ updates:
       security-updates:
         applies-to: security-updates
         patterns: ["*"]
+    # the npm group would bundle several majors into one PR; hold majors for separate review
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 2
