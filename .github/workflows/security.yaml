@@ -6,6 +6,8 @@ name: security scans
 # finding. Lockfile CVEs and Helm/Dockerfile misconfig stay report-only:
 # that baseline is untriaged, and the non-root image work is internal #21.
 # CodeQL analyze does not fail on alerts; a pull-request ruleset is separate.
+# zizmor lints these workflows and stays report-only: a finding does not
+# fail the run, and the zizmor job does not upload SARIF.
 on:
   push:
     branches:
@@ -349,3 +351,20 @@ jobs:
         with:
           sarif_file: trivy-image.sarif
           category: trivy-image-${{ matrix.name }}
+
+  # Report only. continue-on-error keeps a finding from failing the
+  # workflow. Nothing here uploads SARIF or adds a required check.
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Lint workflows
+        continue-on-error: true
+        run: uvx zizmor==1.33.1 --format plain --persona regular .github/workflows
