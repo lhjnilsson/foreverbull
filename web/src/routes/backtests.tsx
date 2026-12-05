@@ -33,6 +33,7 @@ import {
   type ResultCard,
   resultCard,
   runDetailsLine,
+  runSummary,
 } from "../result-card";
 import type { Backtest, Execution, ExecutionResult, GetExecution } from "../types";
 import { postJson, useJson, type Load } from "../useJson";
@@ -99,10 +100,6 @@ export function BacktestIndex() {
     </Detail>
   );
 }
-
-const num = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
-
-const pct = (n: number) => `${(n * 100).toFixed(2)}%`;
 
 // List rows always include result. A year-1 date and zero metrics are the empty join, not a stored period.
 function listHasResult(e: Execution): boolean {
@@ -291,9 +288,7 @@ function ExecutionRow({
   const settled = fromList || detail.state === "ready" || detail.state === "error";
   const status = stored ? "stored" : settled ? "no result" : "";
   const source: ExecutionResult | undefined = fromGet ? lastStoredPeriod(periods) : fromList ? execution.result : undefined;
-  const sharpe = source?.sharpe;
-  const drawdown = source?.maxDrawdown;
-  const endValue = source?.endingValue;
+  const summary = runSummary(source);
   const [open, setOpen] = useState(false);
 
   return (
@@ -313,11 +308,11 @@ function ExecutionRow({
           </span>
         ) : null}
       </div>
-      {stored && (typeof sharpe === "number" || typeof drawdown === "number" || typeof endValue === "number") ? (
-        <div className="mt-1 flex gap-5 text-muted-foreground">
-          {typeof sharpe === "number" ? <span>sharpe {sharpe.toFixed(2)}</span> : null}
-          {typeof drawdown === "number" ? <span>max drawdown {pct(drawdown)}</span> : null}
-          {typeof endValue === "number" ? <span>end value {num(endValue)}</span> : null}
+      {stored ? (
+        <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-muted-foreground">
+          <span>{summary.sharpe}</span>
+          <span>{summary.maxDrawdown}</span>
+          <span>{summary.endValue}</span>
         </div>
       ) : null}
       <Modal open={open} onClose={() => setOpen(false)} title={id ? `Run ${id}` : "Run"} wide>
