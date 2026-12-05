@@ -84,6 +84,12 @@ def demo_backtest(tmp_path_factory, kind_cluster):
     return _DemoBacktest(tmp_path_factory.mktemp("demo-backtest"))
 
 
+@pytest.fixture
+def simple_paths(simple_algorithm):
+    """The simple project when the template step is not in the scenario."""
+    return simple_algorithm
+
+
 @given("a project made from the simple template", target_fixture="simple_paths")
 def simple_crossover(simple_algorithm):
     """The cookiecutter simple project for this scenario."""
