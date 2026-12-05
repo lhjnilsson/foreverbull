@@ -1,7 +1,7 @@
 {
   "uid": "fb-backtest-overview",
   "title": "Backtest overview",
-  "description": "Leaderboard of executions whose start_date..end_date overlaps the time picker. Saved time is the last two years, so older runs stay hidden until the range is widened. Date columns are Start and End. Portfolio columns are Start value and End value (currencyUSD): Start value is the earliest session's starting cash plus starting positions value, End value is the last period's portfolio_value. Total return, Max drawdown, Sharpe, and Sortino are that last period and are not rescaled. Return basis says what Total return measures: Total return (dividends paid on the ex-date) for yahoo and alpaca, whose dividends are credited as cash at the ex-date open, Adjusted-close return (dividends inside prices) for stooq, or a run stored before dividends were counted. Price return is shown for a total-return run only. Benchmark is not set, not available, or the signed percent, on the same basis as Total return. Active days is N of M. A missing ratio stays empty. A row opens /d/ee9ep4jxtwkcgf?var-execution={uuid} and adds var-backtest when the name is known. That execution page still works with only var-execution.",
+  "description": "Leaderboard of executions whose start_date..end_date overlaps the time picker. Saved time is the last two years, so older runs stay hidden until the range is widened. Date columns are Start and End. Portfolio columns are Start value and End value (currencyUSD): Start value is the earliest session's starting cash plus starting positions value, End value is the last period's portfolio_value. Total return, Max drawdown, Sharpe, and Sortino are that last period and are not rescaled. Return basis says what Total return measures: Total return (dividends paid on the ex-date) for yahoo and alpaca, whose dividends are credited as cash at the ex-date open, Adjusted-close return (dividends inside prices) for stooq, or a run stored before dividends were counted. Price return is shown for a total-return run only. Benchmark is not set, not available, or the signed percent, on the same basis as Total return. Active days is N of M. A missing Sharpe or Sortino shows -. No trades is empty when a session held a position, and otherwise the two lines from the run summary. A row opens /d/ee9ep4jxtwkcgf?var-execution={uuid} and adds var-backtest when the name is known. That execution page still works with only var-execution.",
   "tags": ["foreverbull", "backtest"],
   "schemaVersion": 40,
   "refresh": "",
@@ -121,12 +121,13 @@
       "id": 2,
       "type": "stat",
       "title": "Best Sharpe",
-      "description": "Highest Sharpe in the window, from the last stored period of each run. Unit none. Not rescaled.",
+      "description": "Highest Sharpe in the window, from the last stored period of each run. Unit none. Not rescaled. An unset Sharpe shows -.",
       "gridPos": { "h": 4, "w": 8, "x": 8, "y": 0 },
       "datasource": { "type": "lhjnilsson-foreverbull-datasource", "uid": "foreverbull" },
       "fieldConfig": {
         "defaults": {
           "decimals": 2,
+          "noValue": "-",
           "unit": "none",
           "color": { "mode": "fixed", "fixedColor": "green" },
           "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] }
@@ -189,7 +190,7 @@
       "id": 4,
       "type": "table",
       "title": "Executions",
-      "description": "One row per execution that overlaps the picker. Date columns are Start and End. Portfolio columns are Start value and End value (currencyUSD). Return and Max drawdown are percentunit. Sharpe and Sortino are none; a missing ratio stays empty. Benchmark is not set, not available, or a signed percent. Active days is N of M. The row links to /d/ee9ep4jxtwkcgf?var-execution={uuid}&var-backtest={name}.",
+      "description": "One row per backtest run in the selected time range. Sharpe and Sortino show - when the run didn't produce them. When a run held no position, the No trades column says so. Select a row to open that run.",
       "gridPos": { "h": 16, "w": 24, "x": 0, "y": 4 },
       "datasource": { "type": "lhjnilsson-foreverbull-datasource", "uid": "foreverbull" },
       "fieldConfig": {
@@ -313,7 +314,8 @@
             "properties": [
               { "id": "displayName", "value": "Sharpe" },
               { "id": "unit", "value": "none" },
-              { "id": "decimals", "value": 2 }
+              { "id": "decimals", "value": 2 },
+              { "id": "noValue", "value": "-" }
             ]
           },
           {
@@ -321,7 +323,8 @@
             "properties": [
               { "id": "displayName", "value": "Sortino" },
               { "id": "unit", "value": "none" },
-              { "id": "decimals", "value": 2 }
+              { "id": "decimals", "value": 2 },
+              { "id": "noValue", "value": "-" }
             ]
           },
           {
@@ -339,6 +342,14 @@
           {
             "matcher": { "id": "byName", "options": "active_days" },
             "properties": [{ "id": "displayName", "value": "Active days" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "no_trades" },
+            "properties": [
+              { "id": "displayName", "value": "No trades" },
+              { "id": "custom.wrapText", "value": true },
+              { "id": "custom.width", "value": 640 }
+            ]
           },
           {
             "matcher": { "id": "byName", "options": "execution" },

@@ -41,6 +41,7 @@ type overviewRow struct {
 	benchmark              string
 	closeOnUniverseDrop    string
 	activeDays             string
+	noTrades               string
 }
 
 func (d *Datasource) HandleListExecutionOverview(ctx context.Context, req *grafana.QueryDataRequest) (*grafana.QueryDataResponse, error) {
@@ -201,8 +202,17 @@ func startingPortfolioValue(period *backtestpb.Period) float64 {
 // of the stored sessions. Zipline fills a daily order on the next bar, so a
 // fill shows up in those counts. Nil periods are not sessions.
 func activityLabel(periods []*backtestpb.Period) string {
-	total := 0
-	active := 0
+	total, active := sessionCounts(periods)
+	if total == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d of %d", active, total)
+}
+
+// sessionCounts is the Active days pair. total is the trading-day count the
+// No trades line uses, the same count the CLI and the Web result card pass
+// in. A nil period is not a session on either number.
+func sessionCounts(periods []*backtestpb.Period) (total, active int) {
 	for _, period := range periods {
 		if period == nil {
 			continue
@@ -212,10 +222,28 @@ func activityLabel(periods []*backtestpb.Period) string {
 			active++
 		}
 	}
-	if total == 0 {
-		return ""
+	return total, active
+}
+
+// noTradesDetail is the second line under a tradeless run summary.
+const noTradesDetail = "Return and drawdown stay at 0 and Sharpe and Sortino are not defined."
+
+// noTradesNotice is those two lines when no stored session held a position.
+// The day count is sessionCounts' total. One session uses the singular line.
+// A run that held a position, or stored no session, leaves the cell empty.
+func noTradesNotice(periods []*backtestpb.Period) string {
+	total, active := sessionCounts(periods)
+	if total > 0 && active == 0 {
+		return noTradesLine(total) + "\n" + noTradesDetail
 	}
-	return fmt.Sprintf("%d of %d", active, total)
+	return ""
+}
+
+func noTradesLine(dayCount int) string {
+	if dayCount == 1 {
+		return "No trades: the strategy held no position on its 1 trading day."
+	}
+	return fmt.Sprintf("No trades: the strategy held no position on any of the %d trading days.", dayCount)
 }
 
 type backtestRunInfo struct {
@@ -268,6 +296,7 @@ func overviewRowFrom(execution *backtestpb.Execution, periods []*backtestpb.Peri
 	}
 	// Return, drawdown, ratios, and ending value stay on the last stored period.
 	// A nil Sharpe or Sortino is not replaced with 0 or with an earlier day.
+	// The cell shows "-" through noValue; the number stays nil.
 	last := lastStoredPeriod(periods)
 	if last != nil {
 		row.algorithmPeriodReturn = newFloat(last.GetAlgorithmPeriodReturn())
@@ -281,6 +310,7 @@ func overviewRowFrom(execution *backtestpb.Execution, periods []*backtestpb.Peri
 		row.startingPortfolioValue = newFloat(startingPortfolioValue(first))
 	}
 	row.activeDays = activityLabel(periods)
+	row.noTrades = noTradesNotice(periods)
 	return row
 }
 
@@ -367,6 +397,7 @@ func overviewFrame(refID string, rows []overviewRow) *data.Frame {
 	benchmarkCells := make([]string, n)
 	closeOnDrop := make([]string, n)
 	activeDays := make([]string, n)
+	noTrades := make([]string, n)
 	for i, row := range rows {
 		backtests[i] = row.backtest
 		starts[i] = row.start
@@ -384,6 +415,7 @@ func overviewFrame(refID string, rows []overviewRow) *data.Frame {
 		benchmarkCells[i] = row.benchmark
 		closeOnDrop[i] = row.closeOnUniverseDrop
 		activeDays[i] = row.activeDays
+		noTrades[i] = row.noTrades
 	}
 
 	// Dates keep Start and End. Portfolio columns are Start value and End
@@ -393,17 +425,20 @@ func overviewFrame(refID string, rows []overviewRow) *data.Frame {
 		overviewTextField("start", "Start", starts, true),
 		overviewTextField("end", "End", ends, true),
 		overviewTextField("id", "ID", ids, true),
-		overviewNumberField("starting_portfolio_value", "Start value", "currencyUSD", startingValues),
-		overviewNumberField("portfolio_value", "End value", "currencyUSD", values),
-		overviewNumberField("algorithm_period_return", "Total return", "percentunit", returns),
+		overviewNumberField("starting_portfolio_value", "Start value", "currencyUSD", "", startingValues),
+		overviewNumberField("portfolio_value", "End value", "currencyUSD", "", values),
+		overviewNumberField("algorithm_period_return", "Total return", "percentunit", "", returns),
 		overviewTextField("return_basis", "Return basis", returnBases, false),
-		overviewNumberField("price_return", "Price return", "percentunit", priceReturns),
+		overviewNumberField("price_return", "Price return", "percentunit", "", priceReturns),
 		overviewTextField("benchmark", "Benchmark", benchmarkCells, false),
 		overviewTextField("close_on_universe_drop", "Close on universe drop", closeOnDrop, false),
-		overviewNumberField("sharpe", "Sharpe", "none", sharpes),
-		overviewNumberField("sortino", "Sortino", "none", sortinos),
-		overviewNumberField("max_drawdown", "Max drawdown", "percentunit", drawdowns),
+		// unsetRatio is Grafana noValue. Nil stays nil, so Best Sharpe's max
+		// skips it and a stored 0 still sorts and displays as 0.
+		overviewNumberField("sharpe", "Sharpe", "none", unsetRatio, sharpes),
+		overviewNumberField("sortino", "Sortino", "none", unsetRatio, sortinos),
+		overviewNumberField("max_drawdown", "Max drawdown", "percentunit", "", drawdowns),
 		overviewTextField("active_days", "Active days", activeDays, false),
+		overviewTextField("no_trades", "No trades", noTrades, false),
 		overviewHiddenText("execution", "Execution", executions),
 	)
 	frame.RefID = refID
@@ -437,11 +472,16 @@ func overviewHiddenText(name, display string, values []string) *data.Field {
 	return field
 }
 
-func overviewNumberField(name, display, unit string, values []*float64) *data.Field {
+// unsetRatio is the overview cell for a Sharpe or Sortino the last period
+// left unset. It is not a number, so it is not stored in the column.
+const unsetRatio = "-"
+
+func overviewNumberField(name, display, unit, noValue string, values []*float64) *data.Field {
 	field := data.NewField(name, nil, values)
 	field.SetConfig(&data.FieldConfig{
 		DisplayNameFromDS: display,
 		Unit:              unit,
+		NoValue:           noValue,
 	})
 	return field
 }
