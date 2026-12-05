@@ -51,10 +51,26 @@ def _service_pod_name_set() -> set[str]:
     return names
 
 
+def _image_is_stored(image: str) -> bool:
+    """True when GET finds the image. A 404 is not stored. Any other read error is raised."""
+    try:
+        fetch_service(image)
+    except ServiceStatusReadError as exc:
+        if "returned 404" in str(exc):
+            return False
+        raise
+    return True
+
+
 @when("I register a service", target_fixture="service_image")
 def register_service():
-    """POST /api/services. The broker stores the image and starts it."""
-    broker_json("POST", "/api/services", {"image": SERVICE_IMAGE})
+    """POST /api/services when the image is not stored yet.
+
+    The image is the primary key. A later scenario that needs the same
+    READY service does not register it a second time.
+    """
+    if not _image_is_stored(SERVICE_IMAGE):
+        broker_json("POST", "/api/services", {"image": SERVICE_IMAGE})
     return SERVICE_IMAGE
 
 

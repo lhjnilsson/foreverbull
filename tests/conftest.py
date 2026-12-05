@@ -23,6 +23,7 @@ pytest_plugins = [
     "steps.cluster",
     "steps.grafana",
     "steps.service",
+    "steps.strategy",
     "steps.tls",
 ]
 
@@ -83,8 +84,22 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     items[:] = selected
 
 
-# No scenario is tagged as an expected failure right now.
-_XFAIL_REASONS = {}
+# Observed in nightly runs 47572468366 and 47576940603, job product-e2e.
+_XFAIL_REASONS = {
+    "xfail_strategy_create_unimplemented": (
+        "Observed exit 1, gRPC UNIMPLEMENTED "
+        '"method CreateStrategy not implemented", '
+        "from nightly run 47572468366."
+    ),
+    "xfail_strategy_version_add_unimplemented": (
+        "fbull strategy version add bdd-dry-run exited 1. "
+        "status = StatusCode.UNIMPLEMENTED, "
+        'details = "method CreateVersion not implemented". '
+        "Nightly run 47576940603."
+    ),
+}
+
+
 
 
 def pytest_bdd_apply_tag(tag: str, function):
