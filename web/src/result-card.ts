@@ -18,6 +18,11 @@ export type ResultCard = {
   noTrades?: string[];
   // Same dividend notes the CLI prints under the metrics table.
   notes?: string[];
+  // Stored run notices, each with the CLI's warning mark. The CLI folds
+  // three or more dates only when it prints; these stay the stored lines.
+  notices?: string[];
+  // The CLI's Details command for this execution.
+  details?: string;
 };
 
 export type ResultCardLoad = { ok: true; card: ResultCard } | { ok: false; message: string };
@@ -32,6 +37,10 @@ export type ResultCardInput = {
   // What the run's return measures. Missing means a legacy run.
   returnBasis?: ReturnBasis;
   foreignDividendsGross?: number;
+  // Execution.notices, as the broker stored them.
+  notices?: readonly string[];
+  // Full execution id. The Details line prints the same eight-character prefix as the CLI.
+  executionId?: string;
 };
 
 // Zipline reports returns as fractions, so 0.042 prints as +4.2%.
@@ -160,6 +169,31 @@ export function missingFieldsMessage(fields: readonly RequiredField[]): string {
   );
 }
 
+// The mark `fbull backtest run` prints in front of a stored notice.
+export const NOTICE_MARK = "⚠ ";
+
+// The CLI's short id. `fbull backtest execution` accepts this prefix.
+export const SHORT_EXECUTION_ID_LENGTH = 8;
+
+// One line per stored notice. A blank line is not a notice. The CLI folds
+// three or more dates only when it prints; the card shows the stored lines,
+// because "Run with --verbose" names a flag this page does not have.
+export function noticeLines(notices: readonly string[] | undefined): string[] {
+  if (!notices) return [];
+  const lines: string[] = [];
+  for (const notice of notices) {
+    if (notice.trim() === "") continue;
+    lines.push(`${NOTICE_MARK}${notice}`);
+  }
+  return lines;
+}
+
+export function runDetailsLine(executionId: string | undefined): string | undefined {
+  const id = executionId?.trim() ?? "";
+  if (id === "") return undefined;
+  return `Details: uv run fbull backtest execution ${id.slice(0, SHORT_EXECUTION_ID_LENGTH)}`;
+}
+
 export function noTradesLine(dayCount: number): string {
   if (dayCount === 1) return "No trades: the strategy held no position on its 1 trading day.";
   return `No trades: the strategy held no position on any of the ${dayCount} trading days.`;
@@ -202,6 +236,8 @@ export function resultCard({
   closeOnUniverseDrop,
   returnBasis,
   foreignDividendsGross,
+  notices,
+  executionId,
 }: ResultCardInput): ResultCardLoad | undefined {
   const first = stored[0];
   const last = stored[stored.length - 1];
@@ -235,6 +271,10 @@ export function resultCard({
   };
   const notes = cardNotes(returnBasis, foreignDividendsGross);
   if (notes.length > 0) card.notes = notes;
+  const shownNotices = noticeLines(notices);
+  if (shownNotices.length > 0) card.notices = shownNotices;
+  const details = runDetailsLine(executionId);
+  if (details) card.details = details;
   if (activeDays === 0) {
     // Without this a tradeless run reads as a broken one: zeros and dashes, no reason.
     card.noTrades = [

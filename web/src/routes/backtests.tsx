@@ -21,10 +21,19 @@ import {
   rowClass,
 } from "../components/fb";
 import { hasStoredDate, lastStoredPeriod, portfolioSeries } from "../equity";
+import { NoticeBlock } from "../notice-block";
 import { openRunInGrafana, rankRunsInGrafana } from "../grafana";
 import { DividendList } from "../dividend-list.ts";
 import type { StoredDividend } from "../dividends";
-import { CLOSE_ON_DROP_CREATE_HELP, CLOSE_ON_DROP_LABEL, closeOnDropValue, type ResultCard, resultCard } from "../result-card";
+import {
+  CLOSE_ON_DROP_CREATE_HELP,
+  CLOSE_ON_DROP_LABEL,
+  closeOnDropValue,
+  noticeLines,
+  type ResultCard,
+  resultCard,
+  runDetailsLine,
+} from "../result-card";
 import type { Backtest, Execution, ExecutionResult, GetExecution } from "../types";
 import { postJson, useJson, type Load } from "../useJson";
 
@@ -359,13 +368,16 @@ function RunReport({
   const storedExecution = detail.state === "ready" ? detail.data.execution : undefined;
   // Only the GET periods carry the first open and every session's positions,
   // so the list row's last result never stands in for the card.
+  const storedPeriods = periods.filter(hasStoredDate);
   const card = resultCard({
-    stored: periods.filter(hasStoredDate),
+    stored: storedPeriods,
     benchmark,
     provider,
     closeOnUniverseDrop: universe ? closeOnDrop : undefined,
     returnBasis: storedExecution?.returnBasis,
     foreignDividendsGross: storedExecution?.foreignDividendsGross,
+    notices: storedExecution?.notices,
+    executionId: execution.id,
   });
   return (
     <div className="grid gap-8">
@@ -386,6 +398,12 @@ function RunReport({
       {card?.ok ? <ResultCardView card={card.card} /> : null}
       {card && !card.ok ? <p className="text-muted-foreground">{card.message}</p> : null}
       {!card && detail.state === "ready" ? <p className="text-muted-foreground">No result stored for this run.</p> : null}
+      {!card?.ok && detail.state === "ready" ? (
+        <NoticeBlock
+          lines={noticeLines(storedExecution?.notices)}
+          details={storedPeriods.length > 0 ? runDetailsLine(execution.id) : undefined}
+        />
+      ) : null}
       <div>
         <h3 className="mb-5 font-medium">Dividends stored for this backtest</h3>
         <DividendList load={dividends} />
@@ -431,6 +449,7 @@ function ResultCardView({ card }: { card: ResultCard }) {
           ))}
         </div>
       ) : null}
+      <NoticeBlock lines={card.notices} details={card.details} />
     </div>
   );
 }
