@@ -16,10 +16,12 @@ pytest module.
                                            result, bundle bars, dividends
                                            and XNYS sessions as JSON
     python - compare <execution> <execution>
-                                           load both result pickles and
+                                           load both stored results and
                                            print "pass", or the first
                                            field that is not equal.
-                                           Floats are not sent through JSON.
+                                           Positions are compared per
+                                           session. Floats are not sent
+                                           through JSON.
 """
 
 import json
@@ -538,11 +540,79 @@ def _bundle_mismatch(label: str, left_rows: list, right_rows: list, skip: set[st
     return None
 
 
+def _position_items(value) -> list:
+    if isinstance(value, dict):
+        return list(value.values())
+    return _cell_list(value)
+
+
+def _position_view(item) -> dict:
+    """sid, symbol, amount, cost basis and last sale price, compared with ==."""
+    asset = _asset(item)
+    if _has(asset, "symbol"):
+        sid = _sid(asset)
+        symbol = _symbol(asset)
+    else:
+        sid = int(asset)
+        symbol = str(_get(item, "symbol"))
+    return {
+        "sid": sid,
+        "symbol": symbol,
+        "amount": _get(item, "amount"),
+        "cost_basis": _get(item, "cost_basis"),
+        "last_sale_price": _get(item, "last_sale_price"),
+    }
+
+
+def _positions_mismatch(left: pd.DataFrame, right: pd.DataFrame) -> str | None:
+    """Per session, positions sorted by symbol. A missing column is an assertion."""
+    assert "positions" in left.columns, "stored positions column is missing"
+    assert "positions" in right.columns, "stored positions column is missing"
+    left = _ordered_frame(left)
+    right = _ordered_frame(right)
+    if len(left) != len(right):
+        return f"result rows {len(left)} and {len(right)}"
+    fields = ("sid", "symbol", "amount", "cost_basis", "last_sale_price")
+    nonempty = 0
+    for index in range(len(left)):
+        got = sorted(
+            (_position_view(item) for item in _position_items(left["positions"].iloc[index])),
+            key=lambda row: row["symbol"],
+        )
+        expect = sorted(
+            (_position_view(item) for item in _position_items(right["positions"].iloc[index])),
+            key=lambda row: row["symbol"],
+        )
+        if got:
+            nonempty += 1
+        if len(got) != len(expect):
+            return f"session {index} positions {len(got)} and {len(expect)}"
+        for number, (left_row, right_row) in enumerate(zip(got, expect, strict=True)):
+            for field in fields:
+                if left_row[field] != right_row[field]:
+                    return (
+                        f"session {index} positions[{number}] {field} "
+                        f"left={left_row[field]!r} right={right_row[field]!r}"
+                    )
+    # The demo holds shares after the 2021-01-05 fills. Empty on both
+    # sides would match and hide a result that stored no positions.
+    assert nonempty > 0, "stored positions are empty in every session"
+    print(f"positions: {nonempty} non-empty sessions")
+    return None
+
+
 def compare_results(left_id: str, right_id: str) -> None:
-    """Print pass, or the first pickle field that is not equal. Exit stays 0 either way."""
+    """Print pass, or the first stored field that is not equal.
+
+    A field mismatch still exits 0. A missing positions column asserts.
+    """
     left = _result_frame(left_id)
     right = _result_frame(right_id)
+    assert "positions" in left.columns, "stored positions column is missing"
+    assert "positions" in right.columns, "stored positions column is missing"
     mismatch = _clock_mismatch(left, right)
+    if mismatch is None:
+        mismatch = _positions_mismatch(left, right)
     if mismatch is None:
         mismatch = _bundle_mismatch(
             "transactions",
