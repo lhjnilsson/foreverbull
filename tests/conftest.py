@@ -22,6 +22,7 @@ pytest_plugins = [
     "steps.broker",
     "steps.cluster",
     "steps.grafana",
+    "steps.environment",
     "steps.service",
     "steps.strategy",
     "steps.tls",
@@ -68,8 +69,54 @@ def pytest_configure(config: pytest.Config) -> None:
         )
 
 
+# Stopping the environment scales every workload to zero. This scenario
+# stays last so that stop cannot cut off a scenario collected after it.
+_RESTART_LAST = "test_stopping_and_starting_foreverbull_keeps_the_demo_backtest_and_its_result"
+
+
+# Registering the service image before the TLS helm upgrade leaves that
+# pod owned by the broker pod TLS then replaces. The dry-run scenario
+# runs after the service checks, which run after that upgrade.
+_DRY_RUN_AFTER_SERVICE = (
+    "test_a_dryrun_paper_deployment_starts_without_a_trading_profile_and_sends_no_orders"
+)
+_SERVICE_ANCHORS = (
+    "test_a_registered_service_becomes_ready",
+    "test_a_service_with_a_bad_image_goes_to_error_with_a_clear_reason",
+)
+
+
+def _named(item: pytest.Item, name: str) -> bool:
+    return item.name == name or item.nodeid.endswith(name)
+
+
+def _move_dry_run_after_service(items: list[pytest.Item]) -> None:
+    dry = [item for item in items if _named(item, _DRY_RUN_AFTER_SERVICE)]
+    if not dry:
+        return
+    rest = [item for item in items if item not in dry]
+    last = -1
+    for index, item in enumerate(rest):
+        if any(_named(item, name) for name in _SERVICE_ANCHORS):
+            last = index
+    if last < 0:
+        items[:] = [*rest, *dry]
+        return
+    items[:] = [*rest[: last + 1], *dry, *rest[last + 1 :]]
+
+
+def _move_restart_last(items: list[pytest.Item]) -> None:
+    restart = [item for item in items if _named(item, _RESTART_LAST)]
+    if not restart:
+        return
+    rest = [item for item in items if item not in restart]
+    items[:] = [*rest, *restart]
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """--smoke keeps marked tests and drops the rest from the run."""
+    _move_dry_run_after_service(items)
+    _move_restart_last(items)
     if not config.getoption("--smoke"):
         return
     selected = []
@@ -98,8 +145,6 @@ _XFAIL_REASONS = {
         "Nightly run 47576940603."
     ),
 }
-
-
 
 
 def pytest_bdd_apply_tag(tag: str, function):
