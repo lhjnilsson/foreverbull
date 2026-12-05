@@ -1,4 +1,7 @@
-"""Period equality on protobuf values, and pickle fields beside them. No cluster."""
+"""Period equality on protobuf values, and stored result fields beside them. No cluster."""
+
+import pandas as pd
+import pytest
 
 import e2e.zipline_bundle as bundle
 
@@ -94,6 +97,37 @@ def test_pickle_transactions_drop_only_the_order_id():
     message = bundle._bundle_mismatch("transactions", [left], [right], bundle._TRANSACTION_SKIP)
     assert message is not None
     assert "price" in message
+
+
+def test_stored_positions_match_by_symbol():
+    def frame(rows):
+        return pd.DataFrame({"period_close": [pd.Timestamp("2021-01-04")], "positions": [rows]})
+
+    aapl = {"sid": _Asset(1, "AAPL"), "amount": 10, "cost_basis": 1.0, "last_sale_price": 1.5}
+    msft = {"sid": _Asset(2, "MSFT"), "amount": 4, "cost_basis": 2.0, "last_sale_price": 3.0}
+    assert bundle._positions_mismatch(frame([msft, aapl]), frame([aapl, msft])) is None
+    changed = dict(aapl)
+    changed["cost_basis"] = 1.0 + 1e-15
+    message = bundle._positions_mismatch(frame([changed]), frame([aapl]))
+    assert message is not None
+    assert "cost_basis" in message
+
+
+def test_stored_positions_fail_when_every_session_is_empty():
+    frame = pd.DataFrame(
+        {
+            "period_close": [pd.Timestamp("2021-01-04"), pd.Timestamp("2021-01-05")],
+            "positions": [[], []],
+        }
+    )
+    with pytest.raises(AssertionError, match="empty"):
+        bundle._positions_mismatch(frame, frame)
+
+
+def test_stored_positions_column_is_required():
+    frame = pd.DataFrame({"period_close": [pd.Timestamp("2021-01-04")]})
+    with pytest.raises(AssertionError, match="positions"):
+        bundle._positions_mismatch(frame, frame)
 
 
 def test_positions_align_by_symbol():

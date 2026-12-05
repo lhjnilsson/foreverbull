@@ -198,8 +198,13 @@ def demo_runs_match(demo_backtest):
     output = zipline_bundle("compare", first_id, second_id)
     last = ""
     for line in output.splitlines():
-        if line.strip():
-            last = line.strip()
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # The count is printed before "pass". The last line stays the verdict.
+        if stripped.startswith("positions:"):
+            print(stripped)
+        last = stripped
     if last != "pass":
         raise_shown(output, "pass")
 
