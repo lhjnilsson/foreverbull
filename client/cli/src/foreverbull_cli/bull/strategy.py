@@ -151,8 +151,8 @@ def _print_experiments(experiments: list[strategy_pb.Experiment], title: str = "
     table.add_column("Status")
     table.add_column("Execution")
     table.add_column("Sharpe")
-    table.add_column("Max Drawdown")
-    table.add_column("End Value")
+    table.add_column("Max drawdown")
+    table.add_column("End value")
     table.add_column("Benchmark")
     for experiment in experiments:
         table.add_row(

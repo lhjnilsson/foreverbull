@@ -21,10 +21,20 @@ import {
   rowClass,
 } from "../components/fb";
 import { hasStoredDate, lastStoredPeriod, portfolioSeries } from "../equity";
+import { NoticeBlock } from "../notice-block";
 import { openRunInGrafana, rankRunsInGrafana } from "../grafana";
 import { DividendList } from "../dividend-list.ts";
 import type { StoredDividend } from "../dividends";
-import { CLOSE_ON_DROP_CREATE_HELP, CLOSE_ON_DROP_LABEL, closeOnDropValue, type ResultCard, resultCard } from "../result-card";
+import {
+  CLOSE_ON_DROP_CREATE_HELP,
+  CLOSE_ON_DROP_LABEL,
+  closeOnDropValue,
+  noticeLines,
+  type ResultCard,
+  resultCard,
+  runDetailsLine,
+  runSummary,
+} from "../result-card";
 import type { Backtest, Execution, ExecutionResult, GetExecution } from "../types";
 import { postJson, useJson, type Load } from "../useJson";
 
@@ -90,10 +100,6 @@ export function BacktestIndex() {
     </Detail>
   );
 }
-
-const num = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 2 });
-
-const pct = (n: number) => `${(n * 100).toFixed(2)}%`;
 
 // List rows always include result. A year-1 date and zero metrics are the empty join, not a stored period.
 function listHasResult(e: Execution): boolean {
@@ -282,9 +288,7 @@ function ExecutionRow({
   const settled = fromList || detail.state === "ready" || detail.state === "error";
   const status = stored ? "stored" : settled ? "no result" : "";
   const source: ExecutionResult | undefined = fromGet ? lastStoredPeriod(periods) : fromList ? execution.result : undefined;
-  const sharpe = source?.sharpe;
-  const drawdown = source?.maxDrawdown;
-  const endValue = source?.endingValue;
+  const summary = runSummary(source);
   const [open, setOpen] = useState(false);
 
   return (
@@ -304,11 +308,11 @@ function ExecutionRow({
           </span>
         ) : null}
       </div>
-      {stored && (typeof sharpe === "number" || typeof drawdown === "number" || typeof endValue === "number") ? (
-        <div className="mt-1 flex gap-5 text-muted-foreground">
-          {typeof sharpe === "number" ? <span>sharpe {sharpe.toFixed(2)}</span> : null}
-          {typeof drawdown === "number" ? <span>max drawdown {pct(drawdown)}</span> : null}
-          {typeof endValue === "number" ? <span>end value {num(endValue)}</span> : null}
+      {stored ? (
+        <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1 text-muted-foreground">
+          <span>{summary.sharpe}</span>
+          <span>{summary.maxDrawdown}</span>
+          <span>{summary.endValue}</span>
         </div>
       ) : null}
       <Modal open={open} onClose={() => setOpen(false)} title={id ? `Run ${id}` : "Run"} wide>
@@ -359,13 +363,16 @@ function RunReport({
   const storedExecution = detail.state === "ready" ? detail.data.execution : undefined;
   // Only the GET periods carry the first open and every session's positions,
   // so the list row's last result never stands in for the card.
+  const storedPeriods = periods.filter(hasStoredDate);
   const card = resultCard({
-    stored: periods.filter(hasStoredDate),
+    stored: storedPeriods,
     benchmark,
     provider,
     closeOnUniverseDrop: universe ? closeOnDrop : undefined,
     returnBasis: storedExecution?.returnBasis,
     foreignDividendsGross: storedExecution?.foreignDividendsGross,
+    notices: storedExecution?.notices,
+    executionId: execution.id,
   });
   return (
     <div className="grid gap-8">
@@ -386,6 +393,12 @@ function RunReport({
       {card?.ok ? <ResultCardView card={card.card} /> : null}
       {card && !card.ok ? <p className="text-muted-foreground">{card.message}</p> : null}
       {!card && detail.state === "ready" ? <p className="text-muted-foreground">No result stored for this run.</p> : null}
+      {!card?.ok && detail.state === "ready" ? (
+        <NoticeBlock
+          lines={noticeLines(storedExecution?.notices)}
+          details={storedPeriods.length > 0 ? runDetailsLine(execution.id) : undefined}
+        />
+      ) : null}
       <div>
         <h3 className="mb-5 font-medium">Dividends stored for this backtest</h3>
         <DividendList load={dividends} />
@@ -431,6 +444,7 @@ function ResultCardView({ card }: { card: ResultCard }) {
           ))}
         </div>
       ) : null}
+      <NoticeBlock lines={card.notices} details={card.details} />
     </div>
   );
 }

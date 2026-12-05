@@ -9,9 +9,14 @@ import {
   formatDrawdown,
   formatPercent,
   formatUsd,
+  runSummary,
   missingFieldsMessage,
+  NOTICE_MARK,
+  noticeLines,
   noTradesLine,
   resultCard,
+  runDetailsLine,
+  SHORT_EXECUTION_ID_LENGTH,
 } from "./result-card.ts";
 import type { ExecutionResult } from "./types.ts";
 
@@ -173,6 +178,29 @@ test("the data source names the execution's provider and never guesses one", () 
   assert.equal(dataSourceValue("polygon"), "polygon");
 });
 
+test("the runs list uses the card formatters and a dash for an unset figure", () => {
+  assert.deepEqual(runSummary({ sharpe: 1.35, maxDrawdown: -0.068, portfolioValue: 104_200 }), {
+    sharpe: "Sharpe 1.35",
+    maxDrawdown: "Max drawdown -6.8%",
+    endValue: "End value $104,200.00",
+  });
+  assert.deepEqual(runSummary({ sharpe: 0, maxDrawdown: 0, portfolioValue: 0 }), {
+    sharpe: "Sharpe 0.00",
+    maxDrawdown: "Max drawdown 0.0%",
+    endValue: "End value $0.00",
+  });
+  assert.deepEqual(runSummary({ maxDrawdown: Number.NaN }), {
+    sharpe: "Sharpe -",
+    maxDrawdown: "Max drawdown -",
+    endValue: "End value -",
+  });
+  assert.deepEqual(runSummary(undefined), {
+    sharpe: "Sharpe -",
+    maxDrawdown: "Max drawdown -",
+    endValue: "End value -",
+  });
+});
+
 test("formatting matches the CLI helpers", () => {
   assert.equal(formatPercent(0.042), "+4.2%");
   assert.equal(formatPercent(-0.01), "-1.0%");
@@ -293,6 +321,44 @@ test("a legacy run keeps the plain return and has no dividend notes", () => {
   assert.deepEqual(cells(load)[1], ["Return=+5.0%", "Benchmark (SPY)=not available"]);
   assert.ok(load?.ok);
   assert.equal(load.card.notes, undefined);
+});
+
+const LEFT_OUT = "1 symbol was delisted after its last price on 2026-03-31 and was left out: ABC.";
+const LEFT_OUT_XYZ = "2 symbols were delisted after their last price on 2026-04-30 and were left out: DEF, GHI.";
+const LEFT_OUT_THIRD = "1 symbol was delisted after its last price on 2026-05-29 and was left out: JKL.";
+const EXECUTION_ID = "01234567-89ab-cdef-0123-456789abcdef";
+
+test("a finished run shows the stored notices and the CLI details line", () => {
+  const stored = [period(2, { startingCash: 1_000, longsCount: 1 })];
+  const load = resultCard({
+    stored,
+    benchmark: "",
+    provider: "yahoo",
+    notices: [LEFT_OUT, "  ", LEFT_OUT_XYZ],
+    executionId: EXECUTION_ID,
+  });
+  assert.ok(load?.ok);
+  assert.equal(NOTICE_MARK, "⚠ ");
+  assert.equal(SHORT_EXECUTION_ID_LENGTH, 8);
+  assert.deepEqual(load.card.notices, [`⚠ ${LEFT_OUT}`, `⚠ ${LEFT_OUT_XYZ}`]);
+  assert.equal(load.card.details, "Details: uv run fbull backtest execution 01234567");
+});
+
+test("three notice dates stay the stored lines, and a blank id prints no details line", () => {
+  assert.deepEqual(noticeLines([LEFT_OUT, LEFT_OUT_XYZ, LEFT_OUT_THIRD, ""]), [
+    `⚠ ${LEFT_OUT}`,
+    `⚠ ${LEFT_OUT_XYZ}`,
+    `⚠ ${LEFT_OUT_THIRD}`,
+  ]);
+  assert.deepEqual(noticeLines(undefined), []);
+  assert.equal(runDetailsLine(undefined), undefined);
+  assert.equal(runDetailsLine("   "), undefined);
+  assert.equal(runDetailsLine("abc"), "Details: uv run fbull backtest execution abc");
+  const stored = [period(2, { startingCash: 1_000, longsCount: 1 })];
+  const load = resultCard({ stored, benchmark: "", provider: "yahoo", notices: ["", "   "] });
+  assert.ok(load?.ok);
+  assert.equal(load.card.notices, undefined);
+  assert.equal(load.card.details, undefined);
 });
 
 test("an ETF run shows close on universe drop as on or off", () => {
