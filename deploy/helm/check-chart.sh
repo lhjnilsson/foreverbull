@@ -274,6 +274,76 @@ done
 helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
   --set 'postgres.password=S3cure.pass_word-1~x' --set 'minio.secretKey=S3cure.pass_word-1~x' >/dev/null
 
+# credentials.existingSecret: pods read that Secret, the chart does not
+# render foreverbull-credentials, and it does not generate values.
+# A missing Secret is left for the pod (no lookup at render time).
+existing_name="platform-credentials"
+existing_render="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set "credentials.existingSecret=${existing_name}" > "${existing_render}"
+if grep -q 'name: foreverbull-credentials' "${existing_render}"; then
+  echo "existingSecret must not render or reference Secret foreverbull-credentials" >&2
+  exit 1
+fi
+if awk '
+  function flush() {
+    if (doc ~ /(^|\n)kind: Secret(\n|$)/ && doc ~ /(^|\n)  name: platform-credentials(\n|$)/) {
+      found = 1
+    }
+  }
+  $0 == "---" { flush(); doc = ""; next }
+  { doc = doc $0 "\n" }
+  END { flush(); if (found) exit 0; exit 1 }
+' "${existing_render}"; then
+  echo "existingSecret must not render a Secret; the operator creates it" >&2
+  exit 1
+fi
+awk -v secret="${existing_name}" '
+  {
+    if ($1 == "key:" && ($2 == "postgres-password" || $2 == "minio-accessKey" || $2 == "minio-secretKey")) {
+      if (prev !~ "^[[:space:]]*name: " secret "$") {
+        print "credential key is not bound to " secret ": " prev " / " $0 > "/dev/stderr"
+        exit 1
+      }
+      n++
+    }
+    prev = $0
+  }
+  END {
+    if (n != 9) {
+      print "expected 9 credential secretKeyRefs pointing at " secret ", got " n > "/dev/stderr"
+      exit 1
+    }
+  }
+' "${existing_render}"
+rm -f "${existing_render}"
+
+ambiguous="credentials.existingSecret is set, so postgres.password, minio.accessKey, and minio.secretKey must be empty: the Secret is the only source of credentials. Unset them, or leave credentials.existingSecret empty so the chart manages foreverbull-credentials."
+for setting in postgres.password=s3cret-value minio.accessKey=s3cret-value minio.secretKey=s3cret-value; do
+  if output="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+    --set "credentials.existingSecret=${existing_name}" --set "${setting}" 2>&1)"; then
+    echo "existingSecret plus ${setting%%=*} must fail" >&2
+    exit 1
+  fi
+  if ! grep -Fq "${ambiguous}" <<< "${output}"; then
+    echo "existingSecret plus ${setting%%=*} must say: ${ambiguous}" >&2
+    echo "got: ${output}" >&2
+    exit 1
+  fi
+done
+
+if output="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" \
+  --set-string credentials.existingSecret=Bad_Name 2>&1)"; then
+  echo "chart must refuse an invalid credentials.existingSecret name" >&2
+  exit 1
+fi
+invalid_name="credentials.existingSecret must be a Kubernetes Secret name (lowercase letters, digits, '-' and '.'), got \"Bad_Name\""
+if ! grep -Fq "${invalid_name}" <<< "${output}"; then
+  echo "invalid credentials.existingSecret must say: ${invalid_name}" >&2
+  echo "got: ${output}" >&2
+  exit 1
+fi
+
 # Empty credentials with hostPort alone must generate, not fall back
 # to the public defaults; only allowDefaults selects the defaults.
 hostport_render="$(mktemp)"

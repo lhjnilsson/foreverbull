@@ -76,7 +76,7 @@ checks every setting at startup and exits with one line per bad variable.
 | `NATS_URL` | `nats://nats:4222`. The password is not in this URL |
 | `NATS_USER` / `NATS_PASSWORD` | User `broker`. The password is Secret `foreverbull-nats` key `password` |
 | `MINIO_URL` | `minio:9000` |
-| `MINIO_ACCESS_KEY` / `MINIO_SECRET` | From Secret `foreverbull-credentials`. Local Kind: `minioadmin` / `minioadmin` |
+| `MINIO_ACCESS_KEY` / `MINIO_SECRET` | From Secret `foreverbull-credentials`, or from the Secret named in `credentials.existingSecret` when that's set. Local Kind: `minioadmin` / `minioadmin` |
 | `MINIO_SECURE` | `false`. The in-cluster MinIO serves plain HTTP. Set `true` for a MinIO behind TLS |
 | `SERVER_ADDRESS` | `foreverbull` |
 | `ZIPLINE_CONTAINER_NAME` | `zipline` |
@@ -117,7 +117,7 @@ checks every setting at startup and exits with one line per bad variable.
 | Grafana `GRAFANA_BROKER_TOKEN` | unset unless `grafana.brokerToken.existingSecret` is set. The key is `grafana.brokerToken.key` (default `token`). A `read` token minted out of band. The chart does not create the Secret or mint the token |
 | Zipline `DATABASE_URL` | `postgres://foreverbull:$(POSTGRES_PASSWORD)@postgres:5432/foreverbull` |
 | Zipline `STORAGE_ENDPOINT` | `minio:9000` |
-| Zipline `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | From Secret `foreverbull-credentials`, the same keys as the broker's MinIO keys |
+| Zipline `STORAGE_ACCESS_KEY` / `STORAGE_SECRET_KEY` | From Secret `foreverbull-credentials`, or from the Secret named in `credentials.existingSecret` when that's set. Same keys as the broker |
 | Zipline `STORAGE_SECURE` | `false` |
 
 An existing install that downloads from Stooq needs `broker.stooqExchange=US` before its next Stooq download or `fbull trading run`. Add `--set broker.stooqExchange=US` to your `helm upgrade`. The symbols stay the same, such as `aapl.us`. Installs made with `fbenv` get this on the next `fbenv update`. An older `fbull` sends no price provider, so upgrade `fbull` before running `fbull trading run` against this broker.
@@ -196,6 +196,31 @@ password it was initialised with. Likewise, deleting Secret
 `foreverbull-credentials` while the PVCs survive breaks auth: the next
 upgrade generates fresh values that the already-initialised Postgres
 does not know.
+
+Set `credentials.existingSecret` to use a Secret you created instead
+of `foreverbull-credentials`. The chart does not create it and does
+not generate passwords. Leave `postgres.password`, `minio.accessKey`,
+and `minio.secretKey` empty. If you set them too, the install stops.
+
+```bash
+kubectl create secret generic platform-credentials \
+  --namespace <namespace> \
+  --from-literal=postgres-password='<url-safe-password>' \
+  --from-literal=minio-accessKey='<url-safe-access-key>' \
+  --from-literal=minio-secretKey='<url-safe-secret-key>'
+```
+
+Keys are `postgres-password`, `minio-accessKey`, and `minio-secretKey`.
+Every value must be URL-safe (letters, digits, and `-._~`), because the
+Postgres password goes into `POSTGRES_URL` as it is, and the chart can't
+check a Secret you created. The chart doesn't read the Secret during
+install either, so a missing Secret or key shows up only when the pods
+start, as `CreateContainerConfigError`. If this namespace already has a
+Postgres database, `postgres-password` must be the password that
+database was created with. Postgres ignores a new password after its
+first start, so a different one locks the broker and Zipline out, and
+the chart doesn't check it. Install or upgrade with
+`--set credentials.existingSecret=platform-credentials`.
 
 🔒️ With or without `expose.hostPort`, a set `postgres.password=foreverbull`
 or `minio.secretKey=minioadmin` stops the install unless
@@ -631,6 +656,7 @@ persistence:
 
 credentials:
   allowDefaults: false      # fbenv sets true for local Kind; else throwaway only
+  existingSecret: ""        # empty: the chart creates foreverbull-credentials
 
 postgres:
   user: foreverbull

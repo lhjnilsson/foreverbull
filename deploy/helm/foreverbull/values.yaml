@@ -61,8 +61,15 @@ persistence:
 # must be URL-safe (letters, digits and -._~): the Postgres password is
 # expanded raw into POSTGRES_URL, and a non-URL-safe set value fails the
 # install. A set public default also fails unless allowDefaults is true.
+# existingSecret names a Secret you created, with keys
+# postgres-password, minio-accessKey and minio-secretKey. The chart
+# doesn't create it or generate values, and setting password,
+# accessKey or secretKey as well stops the install. Each value must be
+# URL-safe (letters, digits and -._~): the chart can't check a Secret
+# you created.
 credentials:
   allowDefaults: false      # true only for local Kind or a throwaway cluster
+  existingSecret: ""        # empty: the chart creates foreverbull-credentials
 
 postgres:
   user: foreverbull
