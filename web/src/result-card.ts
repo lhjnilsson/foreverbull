@@ -65,9 +65,38 @@ export function formatUsd(amount: number): string {
 }
 
 // A missing ratio stays a dash. A stored 0 is a real ratio and prints as 0.00.
-function formatRatio(ratio: number | undefined): string {
-  if (typeof ratio !== "number") return "-";
+export function formatRatio(ratio: number | undefined): string {
+  if (typeof ratio !== "number" || !Number.isFinite(ratio)) return "-";
   return ratio.toFixed(2);
+}
+
+// Unset drawdown and end value stay dashes. A stored 0 is a real figure.
+export function formatOptionalDrawdown(fraction: number | undefined): string {
+  if (typeof fraction !== "number" || !Number.isFinite(fraction)) return "-";
+  return formatDrawdown(fraction);
+}
+
+export function formatOptionalUsd(amount: number | undefined): string {
+  if (typeof amount !== "number" || !Number.isFinite(amount)) return "-";
+  return formatUsd(amount);
+}
+
+export type RunSummary = {
+  sharpe: string;
+  maxDrawdown: string;
+  endValue: string;
+};
+
+// The runs list's one line, in the card's case. End value is the last
+// period's portfolio value, the same figure the card labels End.
+export function runSummary(
+  result: Pick<ExecutionResult, "sharpe" | "maxDrawdown" | "portfolioValue"> | undefined,
+): RunSummary {
+  return {
+    sharpe: `Sharpe ${formatRatio(result?.sharpe)}`,
+    maxDrawdown: `Max drawdown ${formatOptionalDrawdown(result?.maxDrawdown)}`,
+    endValue: `End value ${formatOptionalUsd(result?.portfolioValue)}`,
+  };
 }
 
 function benchmarkLabel(benchmark: string): string {

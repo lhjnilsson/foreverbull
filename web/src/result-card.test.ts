@@ -9,6 +9,7 @@ import {
   formatDrawdown,
   formatPercent,
   formatUsd,
+  runSummary,
   missingFieldsMessage,
   NOTICE_MARK,
   noticeLines,
@@ -175,6 +176,29 @@ test("the data source names the execution's provider and never guesses one", () 
   assert.equal(dataSourceValue("alpaca"), "alpaca");
   assert.equal(dataSourceValue(""), "not recorded");
   assert.equal(dataSourceValue("polygon"), "polygon");
+});
+
+test("the runs list uses the card formatters and a dash for an unset figure", () => {
+  assert.deepEqual(runSummary({ sharpe: 1.35, maxDrawdown: -0.068, portfolioValue: 104_200 }), {
+    sharpe: "Sharpe 1.35",
+    maxDrawdown: "Max drawdown -6.8%",
+    endValue: "End value $104,200.00",
+  });
+  assert.deepEqual(runSummary({ sharpe: 0, maxDrawdown: 0, portfolioValue: 0 }), {
+    sharpe: "Sharpe 0.00",
+    maxDrawdown: "Max drawdown 0.0%",
+    endValue: "End value $0.00",
+  });
+  assert.deepEqual(runSummary({ maxDrawdown: Number.NaN }), {
+    sharpe: "Sharpe -",
+    maxDrawdown: "Max drawdown -",
+    endValue: "End value -",
+  });
+  assert.deepEqual(runSummary(undefined), {
+    sharpe: "Sharpe -",
+    maxDrawdown: "Max drawdown -",
+    endValue: "End value -",
+  });
 });
 
 test("formatting matches the CLI helpers", () => {
