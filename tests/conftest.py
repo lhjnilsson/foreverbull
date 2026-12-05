@@ -134,14 +134,13 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 # Observed in nightly runs 47572468366 and 47576940603, job product-e2e.
 _XFAIL_REASONS = {
     "xfail_strategy_create_unimplemented": (
-        "Observed exit 1, gRPC UNIMPLEMENTED "
-        '"method CreateStrategy not implemented", '
-        "from nightly run 47572468366."
+        "Observed: `fbull strategy create bdd-cli-create` exited 1 with "
+        'UNIMPLEMENTED "method CreateStrategy not implemented". '
+        "Nightly run 47572468366."
     ),
     "xfail_strategy_version_add_unimplemented": (
-        "fbull strategy version add bdd-dry-run exited 1. "
-        "status = StatusCode.UNIMPLEMENTED, "
-        'details = "method CreateVersion not implemented". '
+        "Observed: `fbull strategy version add bdd-dry-run` exited 1 with "
+        'UNIMPLEMENTED "method CreateVersion not implemented". '
         "Nightly run 47576940603."
     ),
 }

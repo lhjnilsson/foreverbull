@@ -120,11 +120,21 @@ def status_has_no_warning(runner):
         raise_shown("\n".join(warned), "no line starting with a warning mark")
 
 
-@when("I run fbull strategy create bdd-cli-create")
-def cli_create_exits_zero(runner):
-    """fbull strategy create must exit 0. The name is not bdd-dry-run."""
-    created = runner(strategy_cli, f"create {CLI_CREATE}")
-    assert created.exit_code == 0, created.output
+@when("I run fbull strategy create bdd-cli-create", target_fixture="cli_create_result")
+def run_cli_create(runner):
+    """Run create. The Then reads the exit code and the Created Strategy table."""
+    with wide_console():
+        return runner(strategy_cli, f"create {CLI_CREATE}")
+
+
+@then("the command exits 0 and shows the Created Strategy table for bdd-cli-create")
+def cli_create_shows_table(cli_create_result):
+    """Exit 0, and the Name cell is bdd-cli-create."""
+    assert cli_create_result.exit_code == 0, cli_create_result.output
+    row = _one_row(cli_create_result.stdout, ("Name",))
+    failures = cell_failures(row, {"Name": CLI_CREATE})
+    if failures:
+        raise_shown("\n".join(failures) + "\n" + cli_create_result.stdout, "Created Strategy")
 
 
 @then("the bdd-dry-run deployment is stopped")

@@ -17,7 +17,7 @@ _RERUN = "e2e/test_features.py::test_two_runs_of_the_demo_backtest_are_identical
 _DRY_RUN = (
     "e2e/test_features.py::test_a_dryrun_paper_deployment_starts_without_a_trading_profile_and_sends_no_orders"
 )
-_CLI_CREATE = "e2e/test_features.py::test_fbull_strategy_create_exits_0"
+_CLI_CREATE = "e2e/test_features.py::test_creating_a_strategy_with_fbull_strategy_create_works"
 _RESTART = (
     "e2e/test_features.py::test_stopping_and_starting_foreverbull_keeps_the_demo_backtest_and_its_result"
 )

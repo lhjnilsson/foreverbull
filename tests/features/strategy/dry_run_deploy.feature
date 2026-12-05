@@ -5,6 +5,8 @@ Feature: Dry-run paper deployment
   # waits for the next exchange close, which the suite cannot advance.
   # Nightly run 47576940603: fbull strategy version add bdd-dry-run
   # exited 1. gRPC UNIMPLEMENTED, method CreateVersion not implemented.
+  # bdd-dry-run is created through POST /api/strategies because
+  # `fbull strategy create` is unimplemented; see the scenario below.
   @xfail_strategy_version_add_unimplemented
   Scenario: A dry-run paper deployment starts without a trading profile and sends no orders
     Given foreverbull is running
@@ -21,6 +23,7 @@ Feature: Dry-run paper deployment
   # Nightly run 47572468366: fbull strategy create exited 1.
   # gRPC UNIMPLEMENTED, method CreateStrategy not implemented.
   @xfail_strategy_create_unimplemented
-  Scenario: fbull strategy create exits 0
+  Scenario: Creating a strategy with `fbull strategy create` works
     Given foreverbull is running
     When I run fbull strategy create bdd-cli-create
+    Then the command exits 0 and shows the Created Strategy table for bdd-cli-create
