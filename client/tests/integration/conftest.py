@@ -201,10 +201,9 @@ def baseline_performance(foreverbull_bundle, backtest_entity: backtest_pb.Backte
         benchmark_symbol=None,
         benchmark_file=None,
     )
-    if os.path.exists("baseline_performance.pickle"):
-        os.remove("baseline_performance.pickle")
-
-    _run(
+    # _run pickles a path passed as output. os.devnull skips that write, and
+    # the performance frame is the return value.
+    perf = _run(
         initialize=baseline_performance_initialize,
         handle_data=partial(baseline_performance_handle_data, backtest=backtest_entity),
         before_trading_start=None,
@@ -218,7 +217,7 @@ def baseline_performance(foreverbull_bundle, backtest_entity: backtest_pb.Backte
         bundle_timestamp=pd.Timestamp.utcnow(),
         start=pb_utils.from_proto_date_to_pandas_timestamp(backtest_entity.periods[0].start_date),
         end=pb_utils.from_proto_date_to_pandas_timestamp(backtest_entity.periods[-1].end_date),
-        output="baseline_performance.pickle",
+        output=os.devnull,
         trading_calendar=get_calendar("XNYS"),
         print_algo=False,
         metrics_set="default",
@@ -229,4 +228,4 @@ def baseline_performance(foreverbull_bundle, backtest_entity: backtest_pb.Backte
         custom_loader=None,
     )
 
-    return pd.read_pickle("baseline_performance.pickle").reset_index(drop=True)
+    return perf.reset_index(drop=True)

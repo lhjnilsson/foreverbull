@@ -14,6 +14,7 @@ dependencies = [
     "psycopg2-binary",
     "testcontainers",
     "yfinance",
+    "pyarrow>=26",
 ]
 
 [project.entry-points.pytest11]
