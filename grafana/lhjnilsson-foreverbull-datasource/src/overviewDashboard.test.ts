@@ -14,10 +14,22 @@ interface DashboardTarget {
   metrics?: Array<{ name?: string }>;
 }
 
+interface OverrideProperty {
+  id?: string;
+  value?: unknown;
+}
+
+interface FieldOverride {
+  matcher?: { id?: string; options?: string };
+  properties?: OverrideProperty[];
+}
+
 interface DashboardPanel {
   title?: string;
   type?: string;
+  description?: string;
   targets?: DashboardTarget[];
+  fieldConfig?: { defaults?: { noValue?: string }; overrides?: FieldOverride[] };
 }
 
 interface DashboardFile {
@@ -70,6 +82,7 @@ describe('backtest overview dashboard', () => {
     expect(overview.raw).toContain('"value": "Max drawdown"');
     expect(overview.raw).toContain('active_days');
     expect(overview.raw).toContain('"value": "Active days"');
+    expect(overview.raw).toContain('"value": "No trades"');
     expect(overview.raw).not.toContain('Starting portfolio value');
     expect(overview.raw).not.toContain('Ending portfolio value');
     expect(overview.raw).not.toContain('Start date');
@@ -115,5 +128,29 @@ describe('backtest overview dashboard', () => {
     expect(metrics('Benchmark total return · price return')).toEqual(['benchmark', 'benchmark_price_return']);
     expect(execution.raw).toContain('dividends paid on the ex-date');
     expect(execution.raw).toContain('adjusted-close return (dividends inside prices)');
+  });
+
+  it('shows the No trades column and dashes an unset ratio', () => {
+    const table = (overview.json.panels ?? []).find((panel) => panel.type === 'table');
+    const override = (name: string) =>
+      table?.fieldConfig?.overrides?.find((item) => item.matcher?.options === name);
+    const property = (name: string, id: string) => override(name)?.properties?.find((item) => item.id === id)?.value;
+
+    expect(property('no_trades', 'displayName')).toBe('No trades');
+    expect(property('no_trades', 'custom.wrapText')).toBe(true);
+    expect(property('sharpe', 'noValue')).toBe('-');
+    expect(property('sortino', 'noValue')).toBe('-');
+    expect(property('max_drawdown', 'noValue')).toBeUndefined();
+    expect(property('price_return', 'noValue')).toBeUndefined();
+    expect(property('algorithm_period_return', 'noValue')).toBeUndefined();
+
+    expect(table?.description).toBe(
+      "One row per backtest run in the selected time range. Sharpe and Sortino show - when the run didn't produce them. When a run held no position, the No trades column says so. Select a row to open that run."
+    );
+
+    const best = (overview.json.panels ?? []).find((panel) => panel.title === 'Best Sharpe');
+    expect(best?.fieldConfig?.defaults?.noValue).toBe('-');
+    expect(overview.raw).not.toContain('A missing ratio stays empty');
+    expect(overview.raw).not.toContain('a missing ratio stays empty');
   });
 });

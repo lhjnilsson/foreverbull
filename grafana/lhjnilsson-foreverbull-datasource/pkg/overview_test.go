@@ -147,6 +147,9 @@ func TestOverviewRowUsesFirstOpenAndLastClose(t *testing.T) {
 	if row.activeDays != "1 of 2" {
 		t.Fatalf("activity = %q", row.activeDays)
 	}
+	if row.noTrades != "" {
+		t.Fatalf("held position notice = %q", row.noTrades)
+	}
 	if row.benchmark != "not available" {
 		t.Fatalf("benchmark = %q", row.benchmark)
 	}
@@ -180,8 +183,74 @@ func TestOverviewRowTradelessKeepsZeroReturnAndAbsentRatios(t *testing.T) {
 	if row.activeDays != "0 of 2" {
 		t.Fatalf("activity = %q", row.activeDays)
 	}
+	if row.noTrades != "No trades: the strategy held no position on any of the 2 trading days.\nReturn and drawdown stay at 0 and Sharpe and Sortino are not defined." {
+		t.Fatalf("notice = %q", row.noTrades)
+	}
 	if row.benchmark != "not set" {
 		t.Fatalf("benchmark = %q", row.benchmark)
+	}
+}
+
+func TestNoTradesNoticeMatchesRunSummary(t *testing.T) {
+	one := &backtestpb.Period{Date: protoYMD(2024, 1, 2)}
+	two := &backtestpb.Period{Date: protoYMD(2024, 1, 3)}
+	held := &backtestpb.Period{Date: protoYMD(2024, 1, 4), LongsCount: 1}
+
+	if got := noTradesNotice([]*backtestpb.Period{one}); got != "No trades: the strategy held no position on its 1 trading day.\n"+noTradesDetail {
+		t.Fatalf("one day = %q", got)
+	}
+	// A nil period is not a trading day, same as Active days' denominator.
+	if got := noTradesNotice([]*backtestpb.Period{one, nil, two}); got != "No trades: the strategy held no position on any of the 2 trading days.\n"+noTradesDetail {
+		t.Fatalf("two days = %q", got)
+	}
+	if got := noTradesLine(250); got != "No trades: the strategy held no position on any of the 250 trading days." {
+		t.Fatalf("250 = %q", got)
+	}
+	if got := noTradesNotice([]*backtestpb.Period{one, held}); got != "" {
+		t.Fatalf("held position = %q", got)
+	}
+	if got := noTradesNotice(nil); got != "" {
+		t.Fatalf("no sessions = %q", got)
+	}
+}
+
+func TestOverviewFrameDashesUnsetRatios(t *testing.T) {
+	zero := 0.0
+	frame := overviewFrame("A", []overviewRow{
+		{
+			noTrades: noTradesLine(2) + "\n" + noTradesDetail,
+		},
+		{
+			sharpe:  &zero,
+			sortino: &zero,
+		},
+	})
+	sharpe := overviewField(frame, "sharpe")
+	sortino := overviewField(frame, "sortino")
+	if sharpe == nil || sharpe.Config == nil || sharpe.Config.NoValue != unsetRatio {
+		t.Fatalf("sharpe noValue = %#v", sharpe)
+	}
+	if sortino == nil || sortino.Config == nil || sortino.Config.NoValue != unsetRatio {
+		t.Fatalf("sortino noValue = %#v", sortino)
+	}
+	if got := sharpe.At(1).(*float64); got == nil || *got != 0 {
+		t.Fatalf("stored zero sharpe = %v", got)
+	}
+	if got := sharpe.At(0); got != (*float64)(nil) {
+		t.Fatalf("unset sharpe = %#v", got)
+	}
+	for _, name := range []string{"max_drawdown", "algorithm_period_return", "price_return", "portfolio_value"} {
+		field := overviewField(frame, name)
+		if field == nil || field.Config == nil || field.Config.NoValue != "" {
+			t.Fatalf("%s noValue = %#v", name, field)
+		}
+	}
+	notice := overviewField(frame, "no_trades")
+	if notice == nil || notice.Config == nil || notice.Config.DisplayNameFromDS != "No trades" {
+		t.Fatalf("no trades field = %#v", notice)
+	}
+	if notice.At(0).(string) == "" || notice.At(1).(string) != "" {
+		t.Fatalf("notices = %q / %q", notice.At(0), notice.At(1))
 	}
 }
 
@@ -335,7 +404,10 @@ func (test *DatasouceTest) TestOverviewExcludesExecutionEndingBeforePicker() {
 	test.InDelta(1120, test.overviewFloat(frame, "portfolio_value", 0), 1e-9)
 	test.InDelta(1050, test.overviewFloat(frame, "starting_portfolio_value", 0), 1e-9)
 	test.Equal("1 of 2", test.overviewString(frame, "active_days", 0))
+	test.Equal("", test.overviewString(frame, "no_trades", 0))
 	test.Equal("+3.1%", test.overviewString(frame, "benchmark", 0))
+	test.Equal(unsetRatio, overviewField(frame, "sharpe").Config.NoValue)
+	test.Equal(unsetRatio, overviewField(frame, "sortino").Config.NoValue)
 
 	test.Equal("percentunit", overviewUnit(frame, "algorithm_period_return"))
 	test.Equal("percentunit", overviewUnit(frame, "max_drawdown"))
@@ -358,6 +430,7 @@ func (test *DatasouceTest) TestOverviewExcludesExecutionEndingBeforePicker() {
 	test.Equal("Sortino", overviewField(frame, "sortino").Config.DisplayNameFromDS)
 	test.Equal("Max drawdown", overviewField(frame, "max_drawdown").Config.DisplayNameFromDS)
 	test.Equal("Active days", overviewField(frame, "active_days").Config.DisplayNameFromDS)
+	test.Equal("No trades", overviewField(frame, "no_trades").Config.DisplayNameFromDS)
 	test.Equal(executionLinkURL, overviewField(frame, "backtest").Config.Links[0].URL)
 	test.Contains(executionLinkURL, "/d/ee9ep4jxtwkcgf?var-execution=")
 	test.Contains(executionLinkURL, "var-backtest=")
