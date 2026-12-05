@@ -2,8 +2,6 @@
 
 import pytest
 
-from foreverbull_cli.bull.summary import EX_DATE_NOTE
-
 from framework.demo_checks import CAPITAL
 from framework.hold_checks import check_cash_identities
 from framework.hold_checks import check_cited_dividends
@@ -38,7 +36,7 @@ def _record() -> dict:
     gap = _AAPL_DIVIDEND / CAPITAL
     return {
         "basis": "TOTAL",
-        "output": f"  {EX_DATE_NOTE}\n",
+        "output": "  Dividends paid on the ex-date: the cash lands then, not on the pay date.\n",
         "periods": [
             _period("2021-01-04"),
             _period(
