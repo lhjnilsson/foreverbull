@@ -110,12 +110,16 @@ def period_rows(periods: list[execution_pb.Period]) -> list[dict]:
     return rows
 
 
-def load_demo_record(output: str) -> dict:
-    """Periods from the broker and the pod JSON for the run's first execution."""
-    ids = [item.id for item in broker.backtest.list_executions("demo")]
+def load_backtest_record(name: str, output: str) -> dict:
+    """Periods from the broker and the pod JSON for the run printed in output.
+
+    The execution is the one whose id starts with the short id in that
+    output. A later run of the same backtest does not change which one.
+    """
+    ids = [item.id for item in broker.backtest.list_executions(name)]
     execution_id = resolve_execution_id(output, ids)
     _execution, periods, _functions, _provider = broker.backtest.get_execution(execution_id)
-    pod_output = zipline_bundle("run", "demo", execution_id)
+    pod_output = zipline_bundle("run", name, execution_id)
     pod = parse_pod_json(pod_output)
     print(f"results object read through {pod['results_object']}")
     if pod["worker_closes_error"]:
@@ -130,3 +134,8 @@ def load_demo_record(output: str) -> dict:
         "pod": pod,
         "output": output,
     }
+
+
+def load_demo_record(output: str) -> dict:
+    """Periods from the broker and the pod JSON for the run's first execution."""
+    return load_backtest_record("demo", output)

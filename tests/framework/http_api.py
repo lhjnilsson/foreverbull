@@ -22,6 +22,32 @@ SERVICE_IMAGE = "ghcr.io/lhjnilsson/zipline:local"
 BAD_SERVICE_IMAGE = "bdd/not-an-image:missing"
 
 
+# A stored execution's JSON stays under this. A larger body is refused.
+_MAX_BODY_BYTES = 8 * 1024 * 1024
+
+
+def broker_call(method: str, path: str) -> tuple[int, str]:
+    """Status and body text of one broker HTTP call.
+
+    A non-200 status is returned with its body. The caller decides whether
+    that status is the failure. The read stops at the body cap.
+    """
+    url = resolve_broker_url() + path
+    request = urllib.request.Request(url, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_S) as response:
+            status = response.status
+            raw = response.read(_MAX_BODY_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        raw = exc.read(_MAX_BODY_BYTES + 1)
+        if len(raw) > _MAX_BODY_BYTES:
+            raise AssertionError(f"{method} {path} body exceeds {_MAX_BODY_BYTES} bytes")
+        return exc.code, raw.decode("utf-8")
+    if len(raw) > _MAX_BODY_BYTES:
+        raise AssertionError(f"{method} {path} body exceeds {_MAX_BODY_BYTES} bytes")
+    return status, raw.decode("utf-8")
+
+
 def broker_json(method: str, path: str, body: dict | None = None) -> dict:
     """One broker HTTP call. A non-200 response or a non-object body fails the step."""
     url = resolve_broker_url() + path
