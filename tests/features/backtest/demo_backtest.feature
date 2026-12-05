@@ -49,6 +49,15 @@ Feature: Demo backtest
     When I read the demo run's periods, fills and bars
     Then the demo run's fills come on the next session at the close with slippage
 
+  # After the correctness smokes and before the stale-bundle scenario.
+  # The two executions are the session's first demo run and the run below.
+  Scenario: Two runs of the demo backtest are identical
+    Given foreverbull is running
+    And a project made from the simple template
+    And the demo backtest has been run
+    When I run the demo backtest again
+    Then the two demo runs have identical periods and transactions
+
   @smoke
   Scenario: A stale bundle rebuilds exactly once
     Given foreverbull is running

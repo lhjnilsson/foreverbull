@@ -12,6 +12,15 @@ E2E = ROOT / "tests" / "e2e"
 
 # The scenario function names are the collected ids. The module path is
 # e2e/test_features.py because that is where test_features.py lives.
+_DIVIDENDS = "e2e/test_features.py::test_dividends_are_credited_on_the_exdate"
+_RERUN = "e2e/test_features.py::test_two_runs_of_the_demo_backtest_are_identical"
+_DRY_RUN = (
+    "e2e/test_features.py::test_a_dryrun_paper_deployment_starts_without_a_trading_profile_and_sends_no_orders"
+)
+_CLI_CREATE = "e2e/test_features.py::test_creating_a_strategy_with_fbull_strategy_create_works"
+_RESTART = (
+    "e2e/test_features.py::test_stopping_and_starting_foreverbull_keeps_the_demo_backtest_and_its_result"
+)
 _SMOKE = (
     "e2e/test_features.py::test_the_broker_reports_that_it_is_healthy",
     "e2e/test_features.py::test_the_demo_backtest_trades_and_reports_its_return",
@@ -75,7 +84,22 @@ def test_smoke_collects_the_marked_scenarios():
 def test_full_collection_includes_the_strict_xfails():
     completed = _collect()
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert _node_ids(completed) == [_IMPORT, *_SMOKE, _READY, _BAD_IMAGE, _UNREACHABLE, _LIST]
+    assert _node_ids(completed) == [
+        _IMPORT,
+        _SMOKE[0],
+        _DIVIDENDS,
+        *_SMOKE[1:7],
+        _RERUN,
+        *_SMOKE[7:9],
+        _CLI_CREATE,
+        *_SMOKE[9:],
+        _READY,
+        _BAD_IMAGE,
+        _DRY_RUN,
+        _UNREACHABLE,
+        _LIST,
+        _RESTART,
+    ]
 
 
 def test_retired_service_tag_falls_through():
@@ -85,6 +109,12 @@ def test_retired_service_tag_falls_through():
         raise RuntimeError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
+    assert len(module._XFAIL_REASONS) == 2
+    assert set(module._XFAIL_REASONS) == {
+        "xfail_strategy_create_unimplemented",
+        "xfail_strategy_version_add_unimplemented",
+    }
 
     def scenario():
         return None

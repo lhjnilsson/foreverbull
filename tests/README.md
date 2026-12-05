@@ -34,6 +34,11 @@ The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `f
 | Signing in when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull login` against a closed port. Exit 1 and one sentence. No second install. |
 | Running a backtest whose algorithm file can't be imported says which line failed | smoke | The file is loaded before a session opens. Exit 1 and one sentence naming the line. The demo run is reused. |
 | Listing backtests when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull backtest list` against a closed port. Exit 1 and one sentence. No second install. |
+| Dividends are credited on the ex-date | nightly | Creates and runs its own buy-and-hold backtest, and checks the ex-date cash, the cash identities and the summary's dividend note. |
+| Two runs of the demo backtest are identical | nightly | Runs `demo` a second time and compares its periods, positions and transactions with the first run. |
+| A dry-run paper deployment starts without a trading profile and sends no orders | nightly | Starts a service pod, runs an experiment, deploys rev 1 as a dry run with no profile, checks the Deployment table and status, then stops it. |
+| Creating a strategy with `fbull strategy create` works | nightly | `fbull strategy create bdd-cli-create` exits 0 and shows the Created Strategy table. |
+| Stopping and starting foreverbull keeps the demo backtest and its result | nightly | `fbenv stop` then `fbenv start`, then the demo list row, execution output and HTTP body match the saved copies. Collected last. |
 
 Tag a scenario `@smoke` when it runs on the session cluster and a pull request should catch it breaking. Leave it untagged for the nightly run when it needs a second `fbenv` install or is an expected failure. There is no `@nightly` marker.
 
@@ -52,6 +57,9 @@ Tag a scenario `@smoke` when it runs on the session cluster and a pull request s
 | `service/service_ready.feature` | `steps/service.py` |
 | `broker/broker_unreachable.feature` | `steps/broker.py` |
 | `backtest/algorithm_import.feature` | `steps/backtest.py` |
+| `backtest/dividends.feature` | `steps/backtest.py` |
+| `environment/restart.feature` | `steps/environment.py` |
+| `strategy/dry_run_deploy.feature` | `steps/strategy.py` |
 
 4. A new sentence needs a new step in the matching module, with a docstring that says what the step checks. Decorate it with `@given`, `@when` or `@then` from `pytest_bdd`, and use the sentence from the feature file without the keyword. To pass a value to a later step, set `target_fixture="name"`; the later step takes `name` as an argument. For a value in the sentence, use `parsers.parse('the service status is "{expected}"')`, as `steps/service.py` does. If you add a module, add it to `pytest_plugins` in `tests/conftest.py`.
 5. Give the scenario a `@smoke` tag or leave it for the nightly run.

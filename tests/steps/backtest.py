@@ -1,9 +1,11 @@
 """Steps for the simple-template demo backtest, its bundle, and a Zipline restart."""
 
+import json
 import re
 
 import pytest
 
+from foreverbull import broker
 from foreverbull_cli.bull.backtest import backtest as backtest_cli
 from framework.asserting import assert_equal
 from framework.asserting import cli_text
@@ -11,6 +13,7 @@ from framework.asserting import raise_shown
 from framework.cli_run import describe_import
 from framework.cli_run import import_timeout
 from framework.cli_run import run_fbull
+from framework.cluster import REPO_ROOT
 from framework.cluster import assert_run_traded
 from framework.cluster import bundle_state
 from framework.cluster import execution_ids
@@ -23,7 +26,17 @@ from framework.demo_checks import check_fills
 from framework.demo_checks import check_metrics
 from framework.demo_checks import check_returns
 from framework.demo_checks import check_sessions
+from framework.demo_record import load_backtest_record
 from framework.demo_record import load_demo_record
+from framework.demo_record import resolve_execution_id
+from framework.execution_compare import period_mismatches
+from framework.execution_compare import position_count
+from framework.hold_checks import check_cash_identities
+from framework.hold_checks import check_cited_dividends
+from framework.hold_checks import check_dividend_credit
+from framework.hold_checks import check_ex_date_note
+from framework.hold_checks import check_return_gap
+from framework.http_api import broker_call
 from framework.messages import algorithm_import_sentence
 from framework.summary import stable_run_summary
 from inline_snapshot import external
@@ -69,6 +82,12 @@ def demo_backtest(tmp_path_factory, kind_cluster):
     """Session holder for the single demo backtest run."""
     del kind_cluster
     return _DemoBacktest(tmp_path_factory.mktemp("demo-backtest"))
+
+
+@pytest.fixture
+def simple_paths(simple_algorithm):
+    """The simple project when the template step is not in the scenario."""
+    return simple_algorithm
 
 
 @given("a project made from the simple template", target_fixture="simple_paths")
@@ -135,10 +154,59 @@ def mark_bundle_stale(demo_backtest):
 @when("I run the demo backtest again")
 def run_demo_again(runner, demo_backtest):
     """Run the existing demo backtest. Create is not called again."""
+    demo_backtest.executions_before_rerun = execution_ids(DEMO_NAME)
     result = runner(backtest_cli, f"run {DEMO_NAME} {demo_backtest.crossover}")
     assert result.exit_code == 0, result.output
     assert FINISHED in result.output, result.output
     assert_run_traded(result.output)
+    demo_backtest.rerun = result
+    demo_backtest.executions_after_rerun = execution_ids(DEMO_NAME)
+
+
+@then("the two demo runs have identical periods and transactions")
+def demo_runs_match(demo_backtest):
+    """The session's first demo execution and this When's execution, field for field.
+
+    The ids recorded around the When are what show create was not called:
+    the rerun adds one execution of demo and does not print a create line.
+    """
+    before = tuple(demo_backtest.executions_before_rerun)
+    after = tuple(demo_backtest.executions_after_rerun)
+    added = [item for item in after if item not in before]
+    if demo_backtest.run is None or demo_backtest.rerun is None:
+        raise AssertionError("the demo backtest has not been run twice")
+    if "Using provider:" in demo_backtest.rerun.output:
+        raise AssertionError(demo_backtest.rerun.output)
+    if len(added) != 1 or len(after) != len(before) + 1:
+        raise_shown(f"{before} -> {after}", "one new demo execution")
+        return
+    first_id = resolve_execution_id(demo_backtest.run.output, list(before))
+    second_id = resolve_execution_id(demo_backtest.rerun.output, list(after))
+    if second_id != added[0] or first_id == second_id or first_id not in before:
+        raise_shown(f"first {first_id} second {second_id} added {added}", "the first run and this rerun")
+        return
+    print(f"compared {first_id} with rerun {second_id}; create was not called")
+    _execution, left_periods, _functions, _provider = broker.backtest.get_execution(first_id)
+    _execution, right_periods, _functions, _provider = broker.backtest.get_execution(second_id)
+    print(
+        f"GetExecution positions stored: {position_count(left_periods)} and {position_count(right_periods)}"
+    )
+    mismatch = period_mismatches(list(left_periods), list(right_periods))
+    if mismatch is not None:
+        raise_shown(mismatch, "identical periods")
+        return
+    output = zipline_bundle("compare", first_id, second_id)
+    last = ""
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        # The count is printed before "pass". The last line stays the verdict.
+        if stripped.startswith("positions:"):
+            print(stripped)
+        last = stripped
+    if last != "pass":
+        raise_shown(output, "pass")
 
 
 @then("the bundle is rebuilt once")
@@ -231,6 +299,97 @@ def demo_sessions_match(demo_record):
 def demo_fills_match(demo_record):
     """Each order fills on the next close at the bundle close plus slippage."""
     check_fills(demo_record)
+
+
+# Buy and hold over the same dates as the simple template. Its own backtest,
+# so it does not reuse the demo execution.
+HOLD_NAME = "hold"
+_HOLD_DIR = REPO_ROOT / "tests" / "e2e" / "algorithms"
+HOLD_ALGO = _HOLD_DIR / "buy_and_hold.py"
+HOLD_YAML = _HOLD_DIR / "hold.yaml"
+HOLD_FINISHED = "Backtest finished: hold · 2021-01-01 → 2021-03-31 · provider: yahoo"
+
+
+class _HoldBacktest:
+    """The one hold create and run."""
+
+    def __init__(self):
+        self.run = None
+
+    def ensure(self, runner):
+        """Create and run `hold` on the first call. Later calls return that run."""
+        if self.run is not None:
+            return self.run
+        created = runner(backtest_cli, f"create --file {HOLD_YAML}")
+        assert created.exit_code == 0, created.output
+        assert "Using provider: yahoo (from hold.yaml)" in created.output, created.output
+        run = runner(backtest_cli, f"run {HOLD_NAME} {HOLD_ALGO}")
+        assert run.exit_code == 0, run.output
+        assert HOLD_FINISHED in run.output, run.output
+        self.run = run
+        return run
+
+
+@pytest.fixture(scope="session")
+def hold_backtest(kind_cluster):
+    """Session holder for the single hold backtest run."""
+    del kind_cluster
+    return _HoldBacktest()
+
+
+@given("a buy-and-hold project over the demo dates")
+def buy_and_hold_project():
+    """The hold algorithm and the YAML with the demo dates and universe."""
+    if not HOLD_ALGO.is_file() or not HOLD_YAML.is_file():
+        raise AssertionError("the buy-and-hold algorithm or its YAML is missing")
+
+
+@when("I create and run the hold backtest", target_fixture="hold_record")
+def create_and_run_hold(runner, hold_backtest):
+    """Create `hold` from its YAML and run the one-shot buy-and-hold once."""
+    run = hold_backtest.ensure(runner)
+    return load_backtest_record(HOLD_NAME, run.output)
+
+
+@then("the stored AAPL and MSFT dividends match the cited Q1 2021 values")
+def stored_dividends_match_cited(hold_record):
+    """Bundle payouts and the dividends API equal the cited ex-dates and amounts."""
+    status, body = broker_call("GET", f"/api/backtests/{HOLD_NAME}/dividends")
+    if status != 200:
+        raise_shown(f"{status}\n{body}", "200 and the cited dividends")
+        return
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise AssertionError(f"the dividends response is not JSON: {exc}") from exc
+    if not isinstance(parsed, list):
+        raise_shown(type(parsed).__name__, "a list of dividends")
+        return
+    check_cited_dividends(hold_record["pod"]["dividends"], parsed)
+
+
+@then("dividends are credited on each ex-date from the shares held at the previous close")
+def dividends_credited_from_previous_close(hold_record):
+    """The ex-date cash uses the shares from the run's own fills."""
+    check_dividend_credit(hold_record)
+
+
+@then("the hold run's cash identities include the dividend cash")
+def hold_cash_identities(hold_record):
+    """I1, I2, and I3, with the dividend change in capital used and starting cash."""
+    check_cash_identities(hold_record)
+
+
+@then("the hold run's total return exceeds its price return by the dividend cash")
+def hold_return_gap(hold_record):
+    """Total minus price is the dividend cash over the starting capital."""
+    check_return_gap(hold_record)
+
+
+@then("the backtest summary shows the ex-date dividend note")
+def hold_summary_notes_the_ex_date(hold_record):
+    """The run output contains the ex-date sentence."""
+    check_ex_date_note(hold_record["output"])
 
 
 # The import that describe_import runs. The sentence uses that exception.
