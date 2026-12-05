@@ -12,6 +12,7 @@ E2E = ROOT / "tests" / "e2e"
 
 # The scenario function names are the collected ids. The module path is
 # e2e/test_features.py because that is where test_features.py lives.
+_DIVIDENDS = "e2e/test_features.py::test_dividends_are_credited_on_the_exdate"
 _SMOKE = (
     "e2e/test_features.py::test_the_broker_reports_that_it_is_healthy",
     "e2e/test_features.py::test_the_demo_backtest_trades_and_reports_its_return",
@@ -75,7 +76,16 @@ def test_smoke_collects_the_marked_scenarios():
 def test_full_collection_includes_the_strict_xfails():
     completed = _collect()
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert _node_ids(completed) == [_IMPORT, *_SMOKE, _READY, _BAD_IMAGE, _UNREACHABLE, _LIST]
+    assert _node_ids(completed) == [
+        _IMPORT,
+        _SMOKE[0],
+        _DIVIDENDS,
+        *_SMOKE[1:],
+        _READY,
+        _BAD_IMAGE,
+        _UNREACHABLE,
+        _LIST,
+    ]
 
 
 def test_retired_service_tag_falls_through():
