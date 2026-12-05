@@ -103,6 +103,8 @@ export type Execution = {
   result?: ExecutionResult;
   returnBasis?: ReturnBasis;
   foreignDividendsGross?: number;
+  // Lines the broker stored when the run ended. Empty when it had nothing to say.
+  notices?: string[];
 };
 
 // GET /api/executions/{id} is GetExecutionResponse, not the execution alone.
