@@ -447,6 +447,10 @@ def test_strategy_experiments(runner):
 
     assert result.exit_code == 0
     mock_list.assert_called_once_with(strategy_name="mean-rev", version_id=None, backtest_name=None)
+    assert "Max drawdown" in result.stdout
+    assert "Max Drawdown" not in result.stdout
+    assert "End value" in result.stdout
+    assert "End Value" not in result.stdout
     assert "Strategy" in result.stdout
     assert "mean-rev" in result.stdout
     assert "1 (ver-1)" in result.stdout
