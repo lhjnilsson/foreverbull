@@ -169,7 +169,7 @@ Without `VERSION`, `fbenv create` pulls the published images `ghcr.io/lhjnilsson
 
 `fbenv create` (cluster `local`, the default) creates the Kind cluster if needed, loads images, and `helm upgrade --install`s `deploy/helm/foreverbull` at `replicaCount=0`. Workloads: Postgres, NATS JetStream, Minio, Zipline, the Foreverbull broker, and Grafana.
 
-Host ports (Kind `extraPortMappings`): Postgres `5432`, NATS `4222`, Minio `9000`, broker gRPC `50055`, broker HTTP `8080`, backtest NNG `27000`–`27015`, Grafana `3000`. Python `fbull` talks to `localhost:50055`. Override with `FOREVERBULL_BROKER_ADDRESS`. After `fbenv start`, the page is [http://localhost:8080](http://localhost:8080). With authentication off it opens on Overview. With authentication on, sign-in comes first.
+Host ports (Kind `extraPortMappings`): Postgres `5432`, NATS `4222`, Minio `9000`, broker gRPC `50055`, broker HTTP `8080`, backtest NNG `27000`–`27015`, Grafana `3000`. Python `fbull` talks to `localhost:50055`. Override with `FOREVERBULL_BROKER_ADDRESS`. After `fbenv start`, the page is [http://localhost:8080](http://localhost:8080). With authentication off it opens on Overview. With authentication on, sign-in comes first. Those ports listen on `127.0.0.1` only, so only this machine can reach them. A cluster created before this change still listens on every network interface until you recreate it, which deletes its backtests and bars ([Recreate the Kind cluster](#recreate-the-kind-cluster)).
 
 Remote cluster (writes `.foreverbull/config.yaml`, then installs the same chart):
 
@@ -361,7 +361,7 @@ kubectl --context kind-foreverbull -n foreverbull logs deploy/<workload>
 
 ### Recreate the Kind cluster
 
-Recreate the cluster when it is in a state that `fbenv update` does not fix, or to change the published ports. It also deletes the `.foreverbull` directory except `config.yaml`.
+Recreate the cluster when it is in a state that `fbenv update` does not fix, or to change the published ports or the address they listen on. It also deletes the `.foreverbull` directory except `config.yaml`.
 
 > **Warning:** Purging deletes the Kind cluster and its volumes, so every stored backtest, bar, and result is gone.
 
