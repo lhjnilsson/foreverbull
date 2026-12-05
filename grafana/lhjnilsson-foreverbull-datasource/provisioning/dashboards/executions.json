@@ -177,7 +177,8 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "-"
         },
         "overrides": []
       },
@@ -188,7 +189,7 @@
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "fields": "",
           "values": false
@@ -250,7 +251,8 @@
               }
             ]
           },
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "noValue": "-"
         },
         "overrides": []
       },
@@ -261,7 +263,7 @@
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "fields": "",
           "values": false
@@ -295,7 +297,7 @@
       "id": 22,
       "type": "stat",
       "title": "Max drawdown",
-      "description": "Latest max drawdown. A fraction: 0.01 is 1%. Red when below zero.",
+      "description": "Latest max drawdown. A fraction: 0.01 is 1%. Red when below zero. An unset last period shows -.",
       "gridPos": {
         "h": 5,
         "w": 6,
@@ -326,7 +328,8 @@
               }
             ]
           },
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "noValue": "-"
         },
         "overrides": []
       },
@@ -337,7 +340,7 @@
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "fields": "",
           "values": false
@@ -368,7 +371,7 @@
       "id": 23,
       "type": "stat",
       "title": "Sharpe",
-      "description": "Latest Sharpe ratio. A ratio, not a percent.",
+      "description": "Latest Sharpe ratio. A ratio, not a percent. An unset last period shows -.",
       "gridPos": {
         "h": 5,
         "w": 6,
@@ -399,7 +402,8 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "-"
         },
         "overrides": []
       },
@@ -410,7 +414,7 @@
         "orientation": "auto",
         "reduceOptions": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "fields": "",
           "values": false
@@ -502,14 +506,15 @@
               }
             ]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "displayMode": "table",
           "placement": "bottom",
@@ -609,14 +614,15 @@
               }
             ]
           },
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "displayMode": "list",
           "placement": "bottom",
@@ -815,14 +821,15 @@
               }
             ]
           },
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "displayMode": "list",
           "placement": "bottom",
@@ -924,14 +931,15 @@
               }
             ]
           },
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "displayMode": "list",
           "placement": "bottom",
@@ -1579,14 +1587,15 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "displayMode": "list",
           "placement": "bottom",
@@ -1685,14 +1694,15 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "displayMode": "list",
           "placement": "bottom",
@@ -1787,14 +1797,15 @@
               }
             ]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "calcs": [
-            "lastNotNull"
+            "last"
           ],
           "displayMode": "list",
           "placement": "bottom",

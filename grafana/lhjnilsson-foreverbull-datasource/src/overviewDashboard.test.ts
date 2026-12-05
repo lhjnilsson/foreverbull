@@ -30,6 +30,8 @@ interface DashboardPanel {
   description?: string;
   targets?: DashboardTarget[];
   fieldConfig?: { defaults?: { noValue?: string }; overrides?: FieldOverride[] };
+  options?: { reduceOptions?: { calcs?: string[] }; legend?: { calcs?: string[] } };
+  transformations?: Array<{ id?: string; options?: { reducers?: string[] } }>;
 }
 
 interface DashboardFile {
@@ -132,8 +134,7 @@ describe('backtest overview dashboard', () => {
 
   it('shows the No trades column and dashes an unset ratio', () => {
     const table = (overview.json.panels ?? []).find((panel) => panel.type === 'table');
-    const override = (name: string) =>
-      table?.fieldConfig?.overrides?.find((item) => item.matcher?.options === name);
+    const override = (name: string) => table?.fieldConfig?.overrides?.find((item) => item.matcher?.options === name);
     const property = (name: string, id: string) => override(name)?.properties?.find((item) => item.id === id)?.value;
 
     expect(property('no_trades', 'displayName')).toBe('No trades');
@@ -152,5 +153,61 @@ describe('backtest overview dashboard', () => {
     expect(best?.fieldConfig?.defaults?.noValue).toBe('-');
     expect(overview.raw).not.toContain('A missing ratio stays empty');
     expect(overview.raw).not.toContain('a missing ratio stays empty');
+  });
+
+  it('reduces end-of-run panels with last and leaves session series on lastNotNull', () => {
+    const named = (panels: DashboardPanel[] | undefined, type: string, title: string) =>
+      (panels ?? []).find((panel) => panel.type === type && panel.title === title);
+
+    for (const title of ['Portfolio value', 'Total return · Price return', 'Max drawdown', 'Sharpe']) {
+      const panel = named(execution.json.panels, 'stat', title);
+      expect(panel?.options?.reduceOptions?.calcs).toEqual(['last']);
+      expect(panel?.fieldConfig?.defaults?.noValue).toBe('-');
+      expect(JSON.stringify(panel)).not.toContain('lastNotNull');
+    }
+
+    for (const title of [
+      'Portfolio value',
+      'Drawdown',
+      'Benchmark total return · price return',
+      'Alpha',
+      'Sharpe',
+      'Sortino',
+      'Beta',
+    ]) {
+      const panel = named(execution.json.panels, 'timeseries', title);
+      expect(panel?.options?.legend?.calcs).toEqual(['last']);
+      expect(panel?.fieldConfig?.defaults?.noValue).toBe('-');
+      expect(JSON.stringify(panel)).not.toContain('lastNotNull');
+    }
+
+    for (const title of [
+      'Daily returns',
+      'Cash',
+      'PnL',
+      'Capital used',
+      'Long / short value',
+      'Exposure',
+      'Leverage',
+    ]) {
+      const panel = (execution.json.panels ?? []).find((item) => item.title === title);
+      expect(panel?.options?.legend?.calcs).toEqual(['lastNotNull']);
+      expect(panel?.fieldConfig?.defaults?.noValue).toBeUndefined();
+    }
+
+    for (const title of ['Portfolio value', 'Drawdown', 'Sharpe']) {
+      const panel = named(compare.json.panels, 'timeseries', title);
+      expect(panel?.options?.legend?.calcs).toEqual(['last']);
+      expect(panel?.fieldConfig?.defaults?.noValue).toBe('-');
+      expect(JSON.stringify(panel)).not.toContain('lastNotNull');
+    }
+
+    const table = (compare.json.panels ?? []).find((panel) => panel.type === 'table');
+    expect(table?.transformations?.find((item) => item.id === 'reduce')?.options?.reducers).toEqual(['last']);
+    expect(table?.fieldConfig?.defaults?.noValue).toBe('-');
+    expect(JSON.stringify(table)).not.toContain('lastNotNull');
+
+    expect(named(overview.json.panels, 'stat', 'Best Sharpe')?.options?.reduceOptions?.calcs).toEqual(['max']);
+    expect(named(overview.json.panels, 'stat', 'Worst drawdown')?.options?.reduceOptions?.calcs).toEqual(['min']);
   });
 });

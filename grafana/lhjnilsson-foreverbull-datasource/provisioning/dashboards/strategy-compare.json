@@ -194,13 +194,14 @@
             "mode": "absolute",
             "steps": [{ "color": "green", "value": null }]
           },
-          "unit": "currencyUSD"
+          "unit": "currencyUSD",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "calcs": ["lastNotNull"],
+          "calcs": ["last"],
           "displayMode": "table",
           "placement": "bottom",
           "showLegend": true
@@ -234,7 +235,7 @@
       "id": 2,
       "type": "table",
       "title": "Last Sharpe / drawdown",
-      "description": "Last non-null sharpe (ratio), max_drawdown (fraction), and portfolio_value (dollars). Each series keeps its own unit.",
+      "description": "Last sharpe (ratio), max_drawdown (fraction), and portfolio_value (dollars). An earlier period is not used when the last point is unset, and an unset value shows -. Each series keeps its own unit.",
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 12 },
       "datasource": {
         "type": "lhjnilsson-foreverbull-datasource",
@@ -249,6 +250,7 @@
             "inspect": false
           },
           "decimals": 2,
+          "noValue": "-",
           "mappings": [],
           "thresholds": {
             "mode": "absolute",
@@ -294,7 +296,7 @@
           "id": "reduce",
           "options": {
             "mode": "reduceFields",
-            "reducers": ["lastNotNull"]
+            "reducers": ["last"]
           }
         }
       ],
@@ -374,13 +376,14 @@
               { "color": "rgba(204, 204, 220, 0.65)", "value": 0 }
             ]
           },
-          "unit": "percentunit"
+          "unit": "percentunit",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "calcs": ["lastNotNull"],
+          "calcs": ["last"],
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": true
@@ -451,13 +454,14 @@
             "mode": "absolute",
             "steps": [{ "color": "green", "value": null }]
           },
-          "unit": "none"
+          "unit": "none",
+          "noValue": "-"
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "calcs": ["lastNotNull"],
+          "calcs": ["last"],
           "displayMode": "list",
           "placement": "bottom",
           "showLegend": true
