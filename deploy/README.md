@@ -492,7 +492,11 @@ Required keys (see the example file):
 Local default is a Kind cluster named `foreverbull`. The node image is **not**
 pinned; Kind uses its default Kubernetes version. `extraPortMappings` in
 `deploy/kind/cluster.yaml` are 1:1 with the host ports above and are fixed at
-create time — delete and recreate the cluster to change them.
+create time — delete and recreate the cluster to change them. Each mapping
+listens on `127.0.0.1` only, so only this machine can reach those ports.
+A cluster created before this change still listens on every network
+interface until you recreate it, which deletes its backtests and bars
+([Recreate the Kind cluster](../README.md#recreate-the-kind-cluster)).
 
 Create, image load, and Helm install are idempotent (safe to re-run). Taskfile
 wrappers: `task kind:create`, `task kind:load`, `task helm:install`.

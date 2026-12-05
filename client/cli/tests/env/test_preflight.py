@@ -3,6 +3,7 @@ import socket
 from pathlib import Path
 
 import pytest
+import yaml
 
 from foreverbull_cli.env.preflight import DOCKER_MIN_MEMORY_BYTES
 from foreverbull_cli.env.preflight import CheckState
@@ -95,6 +96,12 @@ class TestHostPorts:
         ports = kind_host_ports(REPO_KIND_CONFIG)
         assert ports[:6] == [5432, 4222, 9000, 50055, 8080, 3000]
         assert ports[6:] == list(range(27000, 27016))
+
+    def test_kind_config_listens_on_loopback_only(self):
+        loaded = yaml.safe_load(REPO_KIND_CONFIG.read_text())
+        mappings = [mapping for node in loaded["nodes"] for mapping in node["extraPortMappings"]]
+        assert mappings
+        assert [mapping.get("listenAddress") for mapping in mappings] == ["127.0.0.1"] * len(mappings)
 
     def test_kind_config_without_nodes_has_no_ports(self, tmp_path: Path):
         path = tmp_path / "cluster.yaml"
