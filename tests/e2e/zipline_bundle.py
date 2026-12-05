@@ -15,6 +15,11 @@ pytest module.
     python - run <backtest> <execution>    print the execution's stored
                                            result, bundle bars, dividends
                                            and XNYS sessions as JSON
+    python - compare <execution> <execution>
+                                           load both result pickles and
+                                           print "pass", or the first
+                                           field that is not equal.
+                                           Floats are not sent through JSON.
 """
 
 import json
@@ -395,9 +400,172 @@ def print_run(backtest: str, execution_id: str) -> None:
     print(json.dumps(payload))
 
 
+# order_id and id are new on every run. Every other stored field is compared.
+_TRANSACTION_SKIP = {"order_id"}
+_ORDER_SKIP = {"id"}
+
+
+def _nan(value) -> bool:
+    try:
+        return bool(math.isnan(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _asset_identity(value):
+    """(sid, symbol) for a Zipline asset. An order's sid property is the asset, not an int."""
+    symbol = getattr(value, "symbol", None)
+    sid = getattr(value, "sid", None)
+    if not isinstance(symbol, str) or sid is None or hasattr(sid, "symbol"):
+        return None
+    try:
+        return int(sid), symbol
+    except (TypeError, ValueError):
+        return None
+
+
+def _same(left, right) -> bool:
+    left_asset = _asset_identity(left)
+    right_asset = _asset_identity(right)
+    if left_asset is not None or right_asset is not None:
+        return left_asset == right_asset
+    if _nan(left) and _nan(right):
+        return True
+    return left == right
+
+
+def _fields(obj, skip: set[str]) -> dict:
+    if isinstance(obj, dict):
+        return {key: value for key, value in obj.items() if key not in skip}
+    slots = getattr(obj, "__slots__", None)
+    if slots:
+        return {name: getattr(obj, name) for name in slots if name not in skip}
+    if hasattr(obj, "__dict__"):
+        return {key: value for key, value in vars(obj).items() if key not in skip}
+    sys.exit(f"cannot read fields on {type(obj).__name__}")
+
+
+def _field_symbol(fields: dict) -> str:
+    for name in ("asset", "sid"):
+        if name not in fields:
+            continue
+        identity = _asset_identity(fields[name])
+        if identity is not None:
+            return identity[1]
+        if isinstance(fields[name], str):
+            return fields[name]
+    return ""
+
+
+def _sort_token(value) -> tuple:
+    identity = _asset_identity(value)
+    if identity is not None:
+        return ("asset", identity[0], identity[1])
+    if value is None:
+        return ("none",)
+    return ("value", str(value))
+
+
+def _map_mismatch(label: str, left: dict, right: dict) -> str | None:
+    if set(left) != set(right):
+        missing = sorted(set(left) ^ set(right))
+        return f"{label} fields differ: {missing}"
+    for key in sorted(left, key=str):
+        if not _same(left[key], right[key]):
+            return f"{label} {key} left={left[key]!r} right={right[key]!r}"
+    return None
+
+
+def _ordered_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    if "period_close" not in frame.columns:
+        sys.exit("result has no period_close column")
+    return frame.sort_values("period_close", kind="mergesort")
+
+
+def _clock_mismatch(left: pd.DataFrame, right: pd.DataFrame) -> str | None:
+    left = _ordered_frame(left)
+    right = _ordered_frame(right)
+    if len(left) != len(right):
+        return f"result rows {len(left)} and {len(right)}"
+    for name in ("period_open", "period_close"):
+        if name not in left.columns or name not in right.columns:
+            return f"{name} column missing"
+        for index in range(len(left)):
+            got = left[name].iloc[index]
+            expect = right[name].iloc[index]
+            if not _same(got, expect):
+                return f"row {index} {name} left={got!r} right={expect!r}"
+    return None
+
+
+def _column_items(frame: pd.DataFrame, column: str) -> list:
+    if column not in frame.columns:
+        sys.exit(f"result has no {column} column")
+    rows = []
+    for row_index in frame.index:
+        rows.extend(_cell_list(frame.at[row_index, column]))
+    return rows
+
+
+def _row_key(fields: dict, *, orders: bool) -> tuple:
+    """Session, then symbol. Orders also put created and amount first, as the alignment key."""
+    amount = fields.get("amount")
+    try:
+        amount_key = int(amount)
+    except (TypeError, ValueError):
+        amount_key = 0
+    body = tuple(_sort_token(fields[key]) for key in sorted(fields, key=str))
+    if orders:
+        created = fields.get("created", fields.get("dt"))
+        return (_sort_token(created), _field_symbol(fields), amount_key, body)
+    return (_sort_token(fields.get("dt")), _field_symbol(fields), amount_key, body)
+
+
+def _bundle_mismatch(label: str, left_rows: list, right_rows: list, skip: set[str]) -> str | None:
+    if len(left_rows) != len(right_rows):
+        return f"{label} {len(left_rows)} rows and {len(right_rows)} rows"
+    orders = label == "orders"
+
+    def row_key(fields: dict) -> tuple:
+        return _row_key(fields, orders=orders)
+
+    left_fields = sorted((_fields(item, skip) for item in left_rows), key=row_key)
+    right_fields = sorted((_fields(item, skip) for item in right_rows), key=row_key)
+    for index, (got, expect) in enumerate(zip(left_fields, right_fields, strict=True)):
+        message = _map_mismatch(f"{label}[{index}]", got, expect)
+        if message:
+            return message
+    return None
+
+
+def compare_results(left_id: str, right_id: str) -> None:
+    """Print pass, or the first pickle field that is not equal. Exit stays 0 either way."""
+    left = _result_frame(left_id)
+    right = _result_frame(right_id)
+    mismatch = _clock_mismatch(left, right)
+    if mismatch is None:
+        mismatch = _bundle_mismatch(
+            "transactions",
+            _column_items(left, "transactions"),
+            _column_items(right, "transactions"),
+            _TRANSACTION_SKIP,
+        )
+    if mismatch is None:
+        mismatch = _bundle_mismatch(
+            "orders",
+            _column_items(left, "orders"),
+            _column_items(right, "orders"),
+            _ORDER_SKIP,
+        )
+    print("pass" if mismatch is None else mismatch)
+
+
 def main(argv: list[str]) -> None:
     if len(argv) < 3:
-        sys.exit("usage: python - stale|state <backtest> | python - run <backtest> <execution>")
+        sys.exit(
+            "usage: python - stale|state <backtest> | python - run <backtest> <execution> "
+            "| python - compare <execution> <execution>"
+        )
     action = argv[1]
     if action == "stale":
         if len(argv) != 3:
@@ -411,8 +579,13 @@ def main(argv: list[str]) -> None:
         if len(argv) != 4:
             sys.exit("usage: python - run <backtest> <execution>")
         print_run(argv[2], argv[3])
+    elif action == "compare":
+        if len(argv) != 4:
+            sys.exit("usage: python - compare <execution> <execution>")
+        compare_results(argv[2], argv[3])
     else:
-        sys.exit(f"unknown action {action!r}: use stale, state or run")
+        sys.exit(f"unknown action {action!r}: use stale, state, run or compare")
 
 
-main(sys.argv)
+if __name__ == "__main__":
+    main(sys.argv)
