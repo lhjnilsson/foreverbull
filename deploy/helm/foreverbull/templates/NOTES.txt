@@ -10,12 +10,17 @@ Workloads (ClusterIP DNS):
 
 Broker image: {{ include "foreverbull.appImage" (list .Values.images.broker.repository .Values.images.broker.tag .Values.global.imageTag .Values.global.imageRepository) }}
 Trading enabled: {{ .Values.broker.trading.enabled }}
+{{- if include "foreverbull.existingCredentialsSecret" . }}
+
+Credentials: Secret {{ include "foreverbull.credentialsSecretName" . }} in namespace {{ .Release.Namespace }}. You create it; the chart does not. Keys: postgres-password, minio-accessKey, minio-secretKey. Each value must be URL-safe (letters, digits, and -._~), because the Postgres password is expanded raw into POSTGRES_URL and the chart cannot check a pre-created Secret. If this namespace already had a Postgres database, postgres-password must be the password it was created with, or the broker and Zipline can't connect.
+{{- else }}
 
 Warning: if this release was installed before Secret foreverbull-credentials existed, migrate the old Postgres/MinIO credentials first (see deploy/README.md, Upgrading an existing remote install); a fresh generated password will not match an already-initialised Postgres. Never apply offline helm template output over a live release, and do not delete the Secret while its PVCs survive.
 Credentials (Secret foreverbull-credentials, namespace {{ .Release.Namespace }}); read generated values back with:
   kubectl get secret foreverbull-credentials -n {{ .Release.Namespace }} -o jsonpath='{.data.postgres-password}' | base64 -d; echo
   kubectl get secret foreverbull-credentials -n {{ .Release.Namespace }} -o jsonpath='{.data.minio-accessKey}' | base64 -d; echo
   kubectl get secret foreverbull-credentials -n {{ .Release.Namespace }} -o jsonpath='{.data.minio-secretKey}' | base64 -d; echo
+{{- end }}
 Docker socket: not mounted. Worker pods use ServiceAccount {{ include "foreverbull.serviceAccountName" . }}.
 
 {{- if .Values.ingress.tls }}

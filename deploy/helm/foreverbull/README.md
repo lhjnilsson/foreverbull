@@ -45,6 +45,31 @@ kubectl get secret foreverbull-credentials -n <namespace> -o jsonpath='{.data.mi
 kubectl get secret foreverbull-credentials -n <namespace> -o jsonpath='{.data.minio-secretKey}' | base64 -d; echo
 ```
 
+To use a Secret you created, set `credentials.existingSecret` to its
+name. The chart does not create that Secret and does not generate
+passwords. Leave `postgres.password`, `minio.accessKey`, and
+`minio.secretKey` empty. If you set them too, the install stops.
+
+```bash
+kubectl create secret generic platform-credentials \
+  --namespace <namespace> \
+  --from-literal=postgres-password='<url-safe-password>' \
+  --from-literal=minio-accessKey='<url-safe-access-key>' \
+  --from-literal=minio-secretKey='<url-safe-secret-key>'
+```
+
+Keys are `postgres-password`, `minio-accessKey`, and `minio-secretKey`.
+Every value must be URL-safe (letters, digits, and `-._~`), because the
+Postgres password goes into `POSTGRES_URL` as it is, and the chart can't
+check a Secret you created. The chart doesn't read the Secret during
+install either, so a missing Secret or key shows up only when the pods
+start, as `CreateContainerConfigError`. If this namespace already has a
+Postgres database, `postgres-password` must be the password that
+database was created with. Postgres ignores a new password after its
+first start, so a different one locks the broker and Zipline out, and
+the chart doesn't check it. Install or upgrade with
+`--set credentials.existingSecret=platform-credentials`.
+
 Upgrading a release installed before Secret `foreverbull-credentials`
 existed: follow
 [Upgrading an existing remote install](../../README.md#upgrading-an-existing-remote-install)

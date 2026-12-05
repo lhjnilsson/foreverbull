@@ -23,6 +23,23 @@ URL-encode it, so a set value with reserved characters breaks the DSN.
 Generated (randAlphaNum) and local default values are already safe.
 The MinIO secret key gets the same rule, so both set credentials obey
 one URL-safe contract. */}}
+{{- /* credentials.existingSecret is an operator Secret. The chart does
+not generate values and does not look the Secret up: helm template
+and dry-run return an empty lookup, and a missing Secret should
+surface as CreateContainerConfigError. The operator owns matching
+the password Postgres was initialised with, so the pre-Secret
+migration check below must not run. Chart values set at the same
+time would be a second source. */}}
+{{- $existingCredentials := include "foreverbull.existingCredentialsSecret" . }}
+{{- if $existingCredentials }}
+{{- $nameErr := include "foreverbull.secretNameError" (list "credentials.existingSecret" $existingCredentials) }}
+{{- if $nameErr }}
+{{- fail $nameErr }}
+{{- end }}
+{{- if or .Values.postgres.password .Values.minio.accessKey .Values.minio.secretKey }}
+{{- fail "credentials.existingSecret is set, so postgres.password, minio.accessKey, and minio.secretKey must be empty: the Secret is the only source of credentials. Unset them, or leave credentials.existingSecret empty so the chart manages foreverbull-credentials." }}
+{{- end }}
+{{- end }}
 {{- if and .Values.postgres.password (not (regexMatch "^[-A-Za-z0-9._~]+$" (.Values.postgres.password | toString))) }}
 {{- fail "postgres.password must be URL-safe (letters, digits and -._~ are safe)" }}
 {{- end }}
@@ -36,7 +53,10 @@ password, which Postgres ignores after first init, locking every
 client out. lookup is live-cluster only; under helm template all
 lookups are empty, so this stays a fresh-install render offline.
 Explicit migration is setting all three old values, or opting into
-the public defaults with credentials.allowDefaults=true. */}}
+the public defaults with credentials.allowDefaults=true.
+Skipped when credentials.existingSecret is set: the chart is not
+generating a password, and the operator owns the match. */}}
+{{- if not $existingCredentials }}
 {{- $credentialsSecret := lookup "v1" "Secret" .Release.Namespace (include "foreverbull.credentialsSecretName" .) }}
 {{- $postgresPVC := lookup "v1" "PersistentVolumeClaim" .Release.Namespace "postgres" }}
 {{- $postgresWorkload := lookup "apps/v1" "Deployment" .Release.Namespace "postgres" }}
@@ -45,6 +65,7 @@ the public defaults with credentials.allowDefaults=true. */}}
 {{- $allMigrated := and .Values.postgres.password .Values.minio.accessKey .Values.minio.secretKey }}
 {{- $migrated := or $allMigrated $allowDefaults }}
 {{- include "foreverbull.requireCredentialMigration" (list (not (empty $existingPostgres)) (not (empty $credentialsSecret)) (not (empty $migrated))) }}
+{{- end }}
 {{- /* Remote gRPC TLS reuses the cluster's cert-manager issuer. A missing
 host or issuer would render a route that cannot get a certificate. */}}
 {{- if .Values.ingress.tls }}
@@ -440,8 +461,27 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 postgres://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@postgres:{{ .Values.postgres.port }}/{{ .Values.postgres.database }}
 {{- end }}
 
+{{- /* Trimmed credentials.existingSecret, or empty when the chart
+should create Secret foreverbull-credentials. */ -}}
+{{- define "foreverbull.existingCredentialsSecret" -}}
+{{- if .Values.credentials -}}
+{{- .Values.credentials.existingSecret | default "" | toString | trim -}}
+{{- end -}}
+{{- end }}
+
+{{- /* Secret the workloads read. An operator name is checked with
+secretNameError; empty keeps the chart-managed Secret. */ -}}
 {{- define "foreverbull.credentialsSecretName" -}}
+{{- $existing := include "foreverbull.existingCredentialsSecret" . -}}
+{{- if $existing -}}
+{{- $err := include "foreverbull.secretNameError" (list "credentials.existingSecret" $existing) -}}
+{{- if $err -}}
+{{- fail $err -}}
+{{- end -}}
+{{- $existing -}}
+{{- else -}}
 foreverbull-credentials
+{{- end -}}
 {{- end }}
 
 {{- /*
@@ -469,9 +509,14 @@ a set public default, and an empty value resolving to the public
 default, both require credentials.allowDefaults=true explicitly
 (fbenv passes it for local Kind). Otherwise an empty value is the
 value already in the Secret, else generated.
+credentials.existingSecret must not reach this helper: the chart
+does not generate those values.
 */ -}}
 {{- define "foreverbull.credential" -}}
 {{- $root := index . 0 }}
+{{- if include "foreverbull.existingCredentialsSecret" $root }}
+{{- fail "credentials.existingSecret is set, so the chart must not generate Postgres or MinIO credentials. This is a bug in the foreverbull chart. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message." }}
+{{- end }}
 {{- $key := index . 1 }}
 {{- $value := index . 2 | default "" | toString }}
 {{- $localDefault := index . 3 }}
