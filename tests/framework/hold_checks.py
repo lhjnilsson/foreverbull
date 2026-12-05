@@ -9,11 +9,10 @@ dividend (ex-dividend 2021-02-17, payable 2021-03-11).
 https://query1.finance.yahoo.com/v8/finance/chart/AAPL?events=div
 https://query1.finance.yahoo.com/v8/finance/chart/MSFT?events=div
 
-Share counts come from the run's transactions. Money is 1e-6 USD and
-returns are 1e-12. Those tolerances are not widened.
+Share counts come from the run's transactions. The cited dividend
+amounts use ==. Cash identities stay within 1e-6 USD and returns
+within 1e-12. Those tolerances are not widened.
 """
-
-from foreverbull_cli.bull.summary import EX_DATE_NOTE
 
 from framework.asserting import raise_shown
 from framework.demo_checks import CAPITAL
@@ -72,7 +71,7 @@ def _same_rows(saw: list[tuple[str, str, float]], wanted: list[tuple[str, str, f
         return [f"{len(saw)} rows {saw} wanted {len(wanted)} rows {wanted}"]
     failures = []
     for got, expect in zip(saw, wanted, strict=True):
-        if got[0] != expect[0] or got[1] != expect[1] or not _money(got[2], expect[2]):
+        if got[0] != expect[0] or got[1] != expect[1] or got[2] != expect[2]:
             failures.append(f"{got} wanted {expect}")
     return failures
 
@@ -214,5 +213,5 @@ def check_return_gap(record: dict) -> None:
 
 def check_ex_date_note(output: str) -> None:
     """The summary says the cash lands on the ex-date."""
-    if EX_DATE_NOTE not in output:
-        raise_shown(output, EX_DATE_NOTE)
+    sentence = "Dividends paid on the ex-date: the cash lands then, not on the pay date."
+    assert sentence in output, output
