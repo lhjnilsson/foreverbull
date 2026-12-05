@@ -32,6 +32,7 @@ import pandas as pd
 
 from sqlalchemy import text
 from zipline.data import bundles
+from zipline.finance.order import ORDER_STATUS
 from zipline.utils.calendar_utils import get_calendar
 from zipline.utils.paths import data_path
 
@@ -41,11 +42,18 @@ from zipline.utils.paths import data_path
 sys.path.insert(0, "/app")
 
 from foreverbull.broker.storage import Storage
+from foreverbull.exceptions import ResultError
+from foreverbull.exceptions import StoredResultFormatError
 from foreverbull_zipline.data_bundles.bundle_alignment import BUNDLE_VERSION_MARKER
 from foreverbull_zipline.data_bundles.bundle_alignment import bundle_dates_misaligned
 from foreverbull_zipline.data_bundles.bundle_alignment import bundle_version
 from foreverbull_zipline.data_bundles.bundle_alignment import latest_ingest_dir
 from foreverbull_zipline.database import get_engine
+from foreverbull_zipline.result_frame import frame_from_parquet
+
+
+# The stored order status is the enum's int. The checks want the name.
+_ORDER_STATUS_NAMES = {int(status): status.name for status in ORDER_STATUS}
 
 
 # internal/storage: storage.IngestionsBucket. A run downloads the object
@@ -166,22 +174,22 @@ def _get(obj, name: str):
     return getattr(obj, name)
 
 
-def _asset(obj):
-    if _has(obj, "asset"):
-        return _get(obj, "asset")
-    return _get(obj, "sid")
+def _record_sid(item: dict) -> int:
+    if not isinstance(item, dict) or "sid" not in item:
+        sys.exit("result record has no sid")
+    sid = item["sid"]
+    if isinstance(sid, bool) or not isinstance(sid, int):
+        sys.exit(f"result sid is {type(sid).__name__}, want an int")
+    return sid
 
 
-def _symbol(asset) -> str:
-    if _has(asset, "symbol"):
-        return str(_get(asset, "symbol"))
-    sys.exit(f"{type(asset).__name__} has no symbol")
-
-
-def _sid(asset) -> int:
-    if _has(asset, "sid"):
-        return int(_get(asset, "sid"))
-    sys.exit(f"{type(asset).__name__} has no sid")
+def _record_symbol(item: dict) -> str:
+    if not isinstance(item, dict) or "symbol" not in item:
+        sys.exit("result record has no symbol")
+    symbol = item["symbol"]
+    if not isinstance(symbol, str) or not symbol:
+        sys.exit(f"result symbol is {type(symbol).__name__}, want a str")
+    return symbol
 
 
 def _cell_list(value) -> list:
@@ -191,10 +199,7 @@ def _cell_list(value) -> list:
         return []
     if isinstance(value, list):
         return value
-    try:
-        return list(value)
-    except TypeError:
-        sys.exit(f"result cell is {type(value).__name__}, want a list")
+    sys.exit(f"result cell is {type(value).__name__}, want a list")
 
 
 def _created(order):
@@ -205,10 +210,19 @@ def _created(order):
 
 def _status(order) -> str:
     status = _get(order, "status")
-    name = getattr(status, "name", None)
-    if isinstance(name, str) and name:
+    if isinstance(status, bool):
+        sys.exit(f"order status {status!r} is not an order status")
+    if isinstance(status, int):
+        name = _ORDER_STATUS_NAMES.get(status)
+        if name is None:
+            sys.exit(f"order status {status} is not an order status")
         return name
-    return str(status)
+    enum_name = getattr(status, "name", None)
+    if isinstance(enum_name, str) and enum_name:
+        return enum_name
+    if isinstance(status, str) and status:
+        return status
+    sys.exit(f"order status {status!r} is not an order status")
 
 
 def _sessions() -> list:
@@ -303,17 +317,17 @@ def _worker_closes() -> tuple[list[dict], str | None]:
 
 
 def _result_frame(execution_id: str) -> pd.DataFrame:
-    local = f"/tmp/foreverbull-result-{execution_id}.pkl"
+    local = f"/tmp/foreverbull-result-{execution_id}.parquet"
     try:
         Storage.from_environment().download_object(RESULTS_BUCKET, execution_id, local)
     except Exception as exc:
         sys.exit(
             f"couldn't read results object {execution_id} through Storage.from_environment: {_safe_error(exc)}"
         )
-    frame = pd.read_pickle(local)
-    if not isinstance(frame, pd.DataFrame):
-        sys.exit(f"results object {execution_id} is {type(frame).__name__}, want a DataFrame")
-    return frame
+    try:
+        return frame_from_parquet(Path(local).read_bytes(), execution_id)
+    except (StoredResultFormatError, ResultError) as exc:
+        sys.exit(str(exc))
 
 
 def _transactions(frame: pd.DataFrame) -> list[dict]:
@@ -322,15 +336,14 @@ def _transactions(frame: pd.DataFrame) -> list[dict]:
     rows = []
     for row_index in frame.index:
         for item in _cell_list(frame.at[row_index, "transactions"]):
-            asset = _asset(item)
             rows.append(
                 {
                     "amount": int(_get(item, "amount")),
                     "dt": _day(_get(item, "dt")),
                     "price": float(_get(item, "price")),
                     "order_id": str(_get(item, "order_id")),
-                    "sid": _sid(asset),
-                    "symbol": _symbol(asset),
+                    "sid": _record_sid(item),
+                    "symbol": _record_symbol(item),
                 }
             )
     return rows
@@ -349,7 +362,6 @@ def _orders(frame: pd.DataFrame) -> list[dict]:
             latest[order_id] = item
     rows = []
     for order_id, item in latest.items():
-        asset = _asset(item)
         rows.append(
             {
                 "id": order_id,
@@ -359,8 +371,8 @@ def _orders(frame: pd.DataFrame) -> list[dict]:
                 "filled": int(_get(item, "filled")),
                 "commission": float(_get(item, "commission")),
                 "status": _status(item),
-                "sid": _sid(asset),
-                "symbol": _symbol(asset),
+                "sid": _record_sid(item),
+                "symbol": _record_symbol(item),
             }
         )
     rows.sort(key=lambda row: (row["created"], row["id"]))

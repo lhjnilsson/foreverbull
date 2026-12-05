@@ -36,6 +36,8 @@ from foreverbull_zipline.data_bundles.foreverbull import SQLIngester
 from foreverbull_zipline.engine import Engine
 from foreverbull_zipline.engine import zero_benchmark
 from foreverbull_zipline.engine import zero_benchmark_returns
+from foreverbull_zipline.result_frame import frame_from_parquet
+from foreverbull_zipline.result_frame import result_parquet_bytes
 from foreverbull_zipline.returns import dividend_metrics
 from foreverbull_zipline.returns import total_return_frame
 from protobuf import merge_from_binary
@@ -200,6 +202,21 @@ def _day(frame: pd.DataFrame, day: str, column: str) -> float:
 @pytest.fixture
 def zipline_root(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIPLINE_ROOT", str(tmp_path))
+
+
+@pytest.mark.usefixtures("zipline_root")
+def test_the_perf_frame_round_trips_through_parquet():
+    result, _, _, _ = _run(_ingest("ko_parquet", _ko_dividends()))
+    raw, columns = result_parquet_bytes(result)
+    loaded = frame_from_parquet(raw, "exec-ko")
+    kept = [name for name in result.columns if name not in columns]
+    pd.testing.assert_frame_equal(loaded[kept], result[kept], check_exact=True)
+    for name in kept:
+        assert loaded[name].dtype == result[name].dtype
+    fills = [fill for day in loaded["transactions"] for fill in day]
+    assert fills
+    assert all(type(fill["sid"]) is int for fill in fills)
+    assert {fill["symbol"] for fill in fills} == {"KO"}
 
 
 @pytest.mark.usefixtures("zipline_root")
