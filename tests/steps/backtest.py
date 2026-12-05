@@ -5,6 +5,7 @@ import re
 
 import pytest
 
+from foreverbull import broker
 from foreverbull_cli.bull.backtest import backtest as backtest_cli
 from framework.asserting import assert_equal
 from framework.asserting import cli_text
@@ -27,6 +28,9 @@ from framework.demo_checks import check_returns
 from framework.demo_checks import check_sessions
 from framework.demo_record import load_backtest_record
 from framework.demo_record import load_demo_record
+from framework.demo_record import resolve_execution_id
+from framework.execution_compare import period_mismatches
+from framework.execution_compare import position_count
 from framework.hold_checks import check_cash_identities
 from framework.hold_checks import check_cited_dividends
 from framework.hold_checks import check_dividend_credit
@@ -144,10 +148,54 @@ def mark_bundle_stale(demo_backtest):
 @when("I run the demo backtest again")
 def run_demo_again(runner, demo_backtest):
     """Run the existing demo backtest. Create is not called again."""
+    demo_backtest.executions_before_rerun = execution_ids(DEMO_NAME)
     result = runner(backtest_cli, f"run {DEMO_NAME} {demo_backtest.crossover}")
     assert result.exit_code == 0, result.output
     assert FINISHED in result.output, result.output
     assert_run_traded(result.output)
+    demo_backtest.rerun = result
+    demo_backtest.executions_after_rerun = execution_ids(DEMO_NAME)
+
+
+@then("the two demo runs have identical periods and transactions")
+def demo_runs_match(demo_backtest):
+    """The session's first demo execution and this When's execution, field for field.
+
+    The ids recorded around the When are what show create was not called:
+    the rerun adds one execution of demo and does not print a create line.
+    """
+    before = tuple(demo_backtest.executions_before_rerun)
+    after = tuple(demo_backtest.executions_after_rerun)
+    added = [item for item in after if item not in before]
+    if demo_backtest.run is None or demo_backtest.rerun is None:
+        raise AssertionError("the demo backtest has not been run twice")
+    if "Using provider:" in demo_backtest.rerun.output:
+        raise AssertionError(demo_backtest.rerun.output)
+    if len(added) != 1 or len(after) != len(before) + 1:
+        raise_shown(f"{before} -> {after}", "one new demo execution")
+        return
+    first_id = resolve_execution_id(demo_backtest.run.output, list(before))
+    second_id = resolve_execution_id(demo_backtest.rerun.output, list(after))
+    if second_id != added[0] or first_id == second_id or first_id not in before:
+        raise_shown(f"first {first_id} second {second_id} added {added}", "the first run and this rerun")
+        return
+    print(f"compared {first_id} with rerun {second_id}; create was not called")
+    _execution, left_periods, _functions, _provider = broker.backtest.get_execution(first_id)
+    _execution, right_periods, _functions, _provider = broker.backtest.get_execution(second_id)
+    print(
+        f"GetExecution positions stored: {position_count(left_periods)} and {position_count(right_periods)}"
+    )
+    mismatch = period_mismatches(list(left_periods), list(right_periods))
+    if mismatch is not None:
+        raise_shown(mismatch, "identical periods")
+        return
+    output = zipline_bundle("compare", first_id, second_id)
+    last = ""
+    for line in output.splitlines():
+        if line.strip():
+            last = line.strip()
+    if last != "pass":
+        raise_shown(output, "pass")
 
 
 @then("the bundle is rebuilt once")

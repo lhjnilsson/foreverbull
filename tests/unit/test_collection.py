@@ -13,6 +13,7 @@ E2E = ROOT / "tests" / "e2e"
 # The scenario function names are the collected ids. The module path is
 # e2e/test_features.py because that is where test_features.py lives.
 _DIVIDENDS = "e2e/test_features.py::test_dividends_are_credited_on_the_exdate"
+_RERUN = "e2e/test_features.py::test_two_runs_of_the_demo_backtest_are_identical"
 _SMOKE = (
     "e2e/test_features.py::test_the_broker_reports_that_it_is_healthy",
     "e2e/test_features.py::test_the_demo_backtest_trades_and_reports_its_return",
@@ -80,7 +81,9 @@ def test_full_collection_includes_the_strict_xfails():
         _IMPORT,
         _SMOKE[0],
         _DIVIDENDS,
-        *_SMOKE[1:],
+        *_SMOKE[1:7],
+        _RERUN,
+        *_SMOKE[7:],
         _READY,
         _BAD_IMAGE,
         _UNREACHABLE,
