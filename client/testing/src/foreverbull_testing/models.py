@@ -1,4 +1,6 @@
 import io
+import json
+import math
 
 from dataclasses import dataclass
 from datetime import UTC
@@ -6,6 +8,8 @@ from datetime import datetime
 from typing import Any
 
 import pandas
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from pandas import DataFrame
 from pandas import read_sql_query
@@ -17,6 +21,9 @@ from foreverbull import Portfolio
 from foreverbull import models
 from foreverbull.broker.backtest import get_execution_result
 from foreverbull.exceptions import ResultError
+from foreverbull.exceptions import StoredResultFormatError
+from foreverbull.exceptions import stored_result_damaged_message
+from foreverbull.exceptions import stored_result_format_message
 from foreverbull.foreverbull import BacktestSession
 from foreverbull.pb import pb_utils
 from foreverbull.pb.foreverbull.backtest.v1 import backtest_pb
@@ -165,6 +172,60 @@ class PortfolioManager:
         )
 
 
+# Same layout as foreverbull_zipline.result_frame. A pickle is not read.
+_PARQUET_MAGIC = b"PAR1"
+_JSON_COLUMNS_KEY = b"foreverbull.result_json_columns"
+
+
+def _missing_cell(value: object) -> bool:
+    if value is None or value is pandas.NA or value is pandas.NaT:
+        return True
+    if isinstance(value, float):
+        return math.isnan(value)
+    return False
+
+
+def _load_result_frame(raw: bytes, execution_id: str) -> pandas.DataFrame:
+    """Read the Parquet result. A pickle raises StoredResultFormatError."""
+    older = stored_result_format_message(execution_id)
+    damaged = stored_result_damaged_message(execution_id)
+    if not raw.startswith(_PARQUET_MAGIC):
+        raise StoredResultFormatError(older)
+    try:
+        table = pq.read_table(io.BytesIO(raw))
+    except (pa.ArrowException, OSError, ValueError):
+        raise ResultError(damaged) from None
+    metadata = table.schema.metadata
+    if metadata is None or _JSON_COLUMNS_KEY not in metadata:
+        raise ResultError(damaged)
+    try:
+        loaded = json.loads(metadata[_JSON_COLUMNS_KEY].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ResultError(damaged) from None
+    if not isinstance(loaded, list) or any(not isinstance(name, str) for name in loaded):
+        raise ResultError(damaged)
+    frame = table.to_pandas()
+    if type(frame) is not pandas.DataFrame:
+        raise ResultError(damaged)
+    decoded = frame.copy()
+    for name in loaded:
+        if name not in decoded.columns:
+            raise ResultError(damaged)
+        decoded[name] = decoded[name].map(lambda value, text=damaged: _decode_cell(value, text))
+    return decoded
+
+
+def _decode_cell(value: object, damaged: str) -> object:
+    if _missing_cell(value):
+        return None
+    if not isinstance(value, str):
+        raise ResultError(damaged)
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        raise ResultError(damaged) from None
+
+
 def _result_detail(exc: BaseException) -> str:
     details = getattr(exc, "details", None)
     if callable(details):
@@ -195,16 +256,7 @@ class BacktestResult:
             raise ResultError(
                 f"Couldn't read the result for execution {self._execution_id}. {_result_detail(exc)}"
             ) from exc
-        try:
-            loaded = pandas.read_pickle(io.BytesIO(raw))
-        except Exception as exc:
-            raise ResultError(
-                f"Couldn't read the result for execution {self._execution_id}. The broker's answer is not a dataframe."
-            ) from exc
-        if type(loaded) is not pandas.DataFrame:
-            raise ResultError(
-                f"Couldn't read the result for execution {self._execution_id}. The broker's answer is not a dataframe."
-            )
+        loaded = _load_result_frame(raw, self._execution_id)
         self.__df = loaded
         return loaded
 

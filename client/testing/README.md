@@ -60,6 +60,8 @@ With a name, the fixture looks the backtest up with `foreverbull.broker.backtest
 
 📝 `BacktestResult.dataframe` reads the stored result from the broker. It does not use `STORAGE_*`.
 
+Records in `orders`, `transactions`, and `positions` are dicts. `sid` is an int, and `symbol` is stored next to `sid`: the Asset's symbol in the bundle; for a renamed asset, its current ticker, not the ticker on each day. Times are ISO 8601 strings. An older pickled result is rejected. Run the backtest again to store a new result.
+
 ## Tests for this package
 
 From `client/`:

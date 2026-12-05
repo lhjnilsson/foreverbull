@@ -4,6 +4,7 @@ import logging.handlers
 import multiprocessing
 import multiprocessing.queues
 import os
+import tempfile
 
 from typing import cast
 
@@ -33,6 +34,7 @@ from foreverbull.pb.foreverbull.finance.v1 import marketdata_pb
 from foreverbull_zipline.data_bundles.bundle_alignment import ensure_session_aligned_bundle
 from foreverbull_zipline.data_bundles.dividends import read_foreign_dividends
 from foreverbull_zipline.errors import PlainSentence
+from foreverbull_zipline.result_frame import write_result_parquet
 from foreverbull_zipline.returns import UNPAID_DIVIDEND_LINE
 from foreverbull_zipline.returns import BenchmarkReturns
 from foreverbull_zipline.returns import DividendBook
@@ -649,8 +651,14 @@ class Engine(multiprocessing.Process):
         upload = req.upload
         if upload is not None:
             storage = Storage.from_environment()
-            self.result.to_pickle("/tmp/result.pkl")
-            storage.upload_object(upload.bucket, upload.object, "/tmp/result.pkl")
+            # Parquet only. These bytes are loaded in the user's process, and a pickle would run code there.
+            descriptor, path = tempfile.mkstemp(prefix="foreverbull-result-", suffix=".parquet")
+            os.close(descriptor)
+            try:
+                write_result_parquet(self.result, path)
+                storage.upload_object(upload.bucket, upload.object, path)
+            finally:
+                os.remove(path)
         return rsp.to_binary()
 
     def _run_algorithm(self, trading_algorithm) -> None:
