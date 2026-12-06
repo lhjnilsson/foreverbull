@@ -113,6 +113,10 @@ func (test *StrategyServerTest) SetupSuite() {
 }
 
 func (test *StrategyServerTest) SetupSubTest() {
+	if test.pgx != nil {
+		test.pgx.Close()
+		test.pgx = nil
+	}
 	var err error
 	test.pgx, err = pgxpool.New(context.Background(), environment.GetPostgresURL())
 	test.Require().NoError(err)
@@ -178,6 +182,12 @@ func (test *StrategyServerTest) TearDownSubTest() {
 	}
 	if test.listener != nil {
 		test.NoError(test.listener.Close())
+	}
+	// Each subtest opens its own pool. Leaving the previous one open
+	// exhausts Postgres once the suite has enough cases.
+	if test.pgx != nil {
+		test.pgx.Close()
+		test.pgx = nil
 	}
 }
 
