@@ -12,6 +12,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
+	service "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy/service"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/repository"
 )
@@ -67,6 +68,77 @@ func TestCreateStrategyAuth(t *testing.T) {
 		requireStatus(t, err, codes.AlreadyExists, "already exists")
 		require.Equal(t, 1, strategyCount(t, pool))
 	})
+}
+
+func TestCreateVersionAuth(t *testing.T) {
+	pool, editor := ownedStrategyDB(t)
+	ctx := context.Background()
+	server := &StrategyServer{pgx: pool}
+	editorCtx := auth.WithAccount(ctx, editor)
+
+	var serviceID string
+	err := pool.QueryRow(ctx, `
+		INSERT INTO service (image, status, owner_id) VALUES ('algo:local', $1, $2) RETURNING id`,
+		int(service.Service_Status_READY), editor.ID).Scan(&serviceID)
+	require.NoError(t, err)
+
+	rsp, err := server.CreateStrategy(editorCtx, &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+	require.NoError(t, err)
+	strategyID := rsp.GetStrategy().GetId()
+
+	otherID := insertExperimentAccount(t, ctx, pool, auth.RoleEditor, "other")
+	_, err = server.CreateVersion(auth.WithAccount(ctx, auth.Account{ID: otherID, Role: auth.RoleEditor}),
+		&servicePb.CreateVersionRequest{StrategyName: "mean-rev", ServiceImage: "algo:local"})
+	requireStatus(t, err, codes.NotFound, "not found")
+	require.Equal(t, 0, versionCount(t, pool))
+
+	grantedID := insertExperimentAccount(t, ctx, pool, auth.RoleEditor, "granted")
+	_, err = pool.Exec(ctx, `
+		INSERT INTO domain_grant (domain_kind, domain_id, grantee_id, level)
+		VALUES ('strategy', $1, $2, 'viewer')`, strategyID, grantedID)
+	require.NoError(t, err)
+	_, err = server.CreateVersion(auth.WithAccount(ctx, auth.Account{ID: grantedID, Role: auth.RoleEditor}),
+		&servicePb.CreateVersionRequest{StrategyName: "mean-rev", ServiceImage: "algo:local"})
+	requireStatus(t, err, codes.PermissionDenied, "forbidden")
+	require.Equal(t, 0, versionCount(t, pool))
+
+	_, err = server.CreateVersion(editorCtx, &servicePb.CreateVersionRequest{
+		StrategyName: "missing",
+		ServiceImage: "algo:local",
+	})
+	requireStatus(t, err, codes.NotFound, "not found")
+
+	_, err = server.CreateVersion(ctx, &servicePb.CreateVersionRequest{
+		StrategyName: "mean-rev",
+		ServiceImage: "algo:local",
+	})
+	requireStatus(t, err, codes.Unauthenticated, "unauthorized")
+
+	created, err := server.CreateVersion(editorCtx, &servicePb.CreateVersionRequest{
+		StrategyName: " mean-rev ",
+		ServiceImage: " algo:local ",
+	})
+	require.NoError(t, err)
+	got := created.GetVersion()
+	require.Equal(t, int32(1), got.GetRev())
+	require.Equal(t, "mean-rev", got.GetStrategyName())
+	require.Equal(t, "algo:local", got.GetServiceImage())
+	require.Equal(t, strategyID, got.GetStrategyId())
+	require.NotEmpty(t, got.GetId())
+
+	var storedService string
+	err = pool.QueryRow(ctx, `SELECT service_id FROM strategy_version WHERE id = $1`, got.GetId()).Scan(&storedService)
+	require.NoError(t, err)
+	require.Equal(t, serviceID, storedService)
+	require.Equal(t, 1, versionCount(t, pool))
+}
+
+func versionCount(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var n int
+	err := pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM strategy_version`).Scan(&n)
+	require.NoError(t, err)
+	return n
 }
 
 func ownedStrategyDB(t *testing.T) (*pgxpool.Pool, auth.Account) {
