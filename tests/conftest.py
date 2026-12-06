@@ -9,6 +9,8 @@ import os
 
 import pytest
 
+from framework.xfail_reasons import _STEP_XFAILS
+from framework.xfail_reasons import _XFAIL_REASONS
 from pytest_bdd.scenario import scenario_wrapper_template_registry
 
 
@@ -131,18 +133,16 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     items[:] = selected
 
 
-# A tag in this map is a strict expected failure. The reason is the
-# observed text. Empty means every scenario has to pass.
-_XFAIL_REASONS = {}
-
-
 def pytest_bdd_apply_tag(tag: str, function):
     """A known xfail tag is strict: a pass fails the suite.
 
     Returning True tells pytest-bdd this tag is handled. @smoke falls
     through and becomes the smoke marker. The reason is the tag's own
-    observed text.
+    observed text. A step-level reason falls through too, so the
+    scenario is not marked.
     """
+    if tag in _STEP_XFAILS:
+        return None
     reason = _XFAIL_REASONS.get(tag)
     if reason is None:
         return None
