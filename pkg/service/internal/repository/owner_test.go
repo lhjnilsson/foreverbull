@@ -10,6 +10,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
+	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/repository"
 )
 
@@ -106,6 +107,37 @@ func TestMigrateServiceOwner(t *testing.T) {
 		INSERT INTO service (image, owner_id) VALUES ('algo-d', $1) RETURNING id`, admin).Scan(&repaired)
 	require.NoError(t, err)
 	require.Equal(t, 1, countQuery(t, pool, `SELECT COUNT(*) FROM service_status WHERE service_id = $1`, repaired))
+}
+
+func TestClaimOwnedInterviewLeavesTheOtherOwner(t *testing.T) {
+	pool := newServicePool(t)
+	ctx := context.Background()
+	require.NoError(t, repository.CreateTables(ctx, pool))
+	require.NoError(t, auth.Migrate(ctx, pool))
+	admin := insertAccount(t, pool, auth.RoleAdmin)
+	editor := insertAccount(t, pool, auth.RoleEditor)
+	require.NoError(t, repository.MigrateServiceOwner(ctx, pool, admin))
+
+	services := &repository.Service{Conn: pool}
+	_, err := services.ClaimOwnedInterview(ctx, editor, "algo")
+	require.ErrorIs(t, err, repository.ErrServiceNotFound)
+
+	_, err = pool.Exec(ctx, `INSERT INTO service (image, owner_id, status, error) VALUES ('algo', $1, $2, 'secret-reason')`, editor, int32(pb.Service_Status_ERROR))
+	require.NoError(t, err)
+
+	got, err := services.ClaimOwnedInterview(ctx, editor, "algo")
+	require.NoError(t, err)
+	require.Equal(t, "secret-reason", got.PreviousError)
+
+	_, err = services.ClaimOwnedInterview(ctx, admin, "algo")
+	require.ErrorIs(t, err, repository.ErrServiceNotFound)
+	var status int32
+	var reason *string
+	err = pool.QueryRow(ctx, `SELECT status, error FROM service WHERE image = 'algo' AND owner_id = $1`, editor).Scan(&status, &reason)
+	require.NoError(t, err)
+	require.Equal(t, int32(pb.Service_Status_INTERVIEW), status)
+	require.Nil(t, reason)
+	require.Equal(t, 1, countQuery(t, pool, `SELECT COUNT(*) FROM service WHERE image = 'algo'`))
 }
 
 func newServicePool(t *testing.T) *pgxpool.Pool {

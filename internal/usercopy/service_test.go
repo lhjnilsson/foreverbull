@@ -114,6 +114,19 @@ func TestInterviewSentences(t *testing.T) {
 	)
 }
 
+func TestReregisterRefusals(t *testing.T) {
+	const image = "ghcr.io/acme/algo:local"
+	require.Equal(t,
+		"'ghcr.io/acme/algo:local' is already registered and READY, so it wasn't registered again. To use it, run `fbull strategy version add <strategy> --image ghcr.io/acme/algo:local`. To register a changed algorithm, build it under a new tag and register that tag.",
+		usercopy.ServiceAlreadyReady(image),
+	)
+	require.Contains(t, usercopy.ServiceAlreadyReady(image), "fbull strategy version add <strategy> --image "+image)
+	require.Equal(t,
+		"'ghcr.io/acme/algo:local' is still being checked, so it wasn't registered again. The check takes up to about 30 seconds after the image starts. Wait until the Services page shows it as READY or ERROR. Use it if it's READY. If it's in ERROR, read the reason there and register it again.",
+		usercopy.ServiceBeingChecked(image),
+	)
+}
+
 func TestServiceImageHasCredentialsDoesNotEchoTheReference(t *testing.T) {
 	sentence := usercopy.ServiceImageHasCredentials()
 	require.Equal(t,

@@ -110,3 +110,14 @@ func InterviewNotStopped() string {
 func InterviewNotReady() string {
 	return "foreverbull saved the image's algorithm and stopped the image it started, but couldn't mark the service ready. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
 }
+
+// ServiceAlreadyReady is the 409 text when the image is already READY.
+// <strategy> stays literal: this call does not know which strategy will use the image.
+func ServiceAlreadyReady(image string) string {
+	return "'" + image + "' is already registered and READY, so it wasn't registered again. To use it, run `fbull strategy version add <strategy> --image " + image + "`. To register a changed algorithm, build it under a new tag and register that tag."
+}
+
+// ServiceBeingChecked is the 409 text when a check of this image is already in progress.
+func ServiceBeingChecked(image string) string {
+	return "'" + image + "' is still being checked, so it wasn't registered again. The check takes up to about 30 seconds after the image starts. Wait until the Services page shows it as READY or ERROR. Use it if it's READY. If it's in ERROR, read the reason there and register it again."
+}

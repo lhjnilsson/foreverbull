@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
@@ -18,6 +19,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/web"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	"github.com/lhjnilsson/foreverbull/pkg/service"
+	"github.com/lhjnilsson/foreverbull/pkg/service/internal/repository"
 	servicestream "github.com/lhjnilsson/foreverbull/pkg/service/stream"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -26,16 +28,22 @@ import (
 )
 
 type fakeServices struct {
-	items     []*pb.Service
-	err       error
-	got       string
-	listed    bool
-	created   string
-	owner     string
-	createErr error
-	stored    *pb.Service
-	deleted   string
-	deleteErr error
+	items      []*pb.Service
+	err        error
+	got        string
+	listed     bool
+	created    string
+	owner      string
+	createErr  error
+	stored     *pb.Service
+	deleted    string
+	deleteErr  error
+	duplicate  bool
+	claimErr   error
+	claimed    int
+	claimOwner string
+	previous   string
+	restored   string
 }
 
 func (f *fakeServices) List(context.Context) ([]*pb.Service, error) {
@@ -48,6 +56,9 @@ func (f *fakeServices) List(context.Context) ([]*pb.Service, error) {
 
 func (f *fakeServices) Create(_ context.Context, image string) (*pb.Service, error) {
 	f.created = image
+	if f.duplicate {
+		return nil, errors.Join(errors.New("failed to create service"), &pgconn.PgError{Code: "23505"})
+	}
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
@@ -59,7 +70,43 @@ func (f *fakeServices) Create(_ context.Context, image string) (*pb.Service, err
 
 func (f *fakeServices) CreateOwned(_ context.Context, ownerID, image string) (*pb.Service, error) {
 	f.owner = ownerID
+	if f.duplicate {
+		f.created = image
+		return nil, auth.ErrAlreadyExists
+	}
 	return f.Create(context.Background(), image)
+}
+
+func (f *fakeServices) ClaimInterview(context.Context, string) (*repository.InterviewRestart, error) {
+	f.claimed++
+	return f.claimResult()
+}
+
+func (f *fakeServices) ClaimOwnedInterview(_ context.Context, ownerID, _ string) (*repository.InterviewRestart, error) {
+	f.claimed++
+	f.claimOwner = ownerID
+	return f.claimResult()
+}
+
+func (f *fakeServices) claimResult() (*repository.InterviewRestart, error) {
+	if f.claimErr != nil {
+		return nil, f.claimErr
+	}
+	item := f.stored
+	if item == nil {
+		item = &pb.Service{Image: f.created}
+	}
+	return &repository.InterviewRestart{Service: item, PreviousError: f.previous}, nil
+}
+
+func (f *fakeServices) RestoreInterviewError(_ context.Context, image, previous string) error {
+	f.restored = image + " " + previous
+	return nil
+}
+
+func (f *fakeServices) RestoreOwnedInterviewError(_ context.Context, ownerID, image, previous string) error {
+	f.restored = ownerID + " " + image + " " + previous
+	return nil
 }
 
 func (f *fakeServices) Delete(_ context.Context, image string) error {
@@ -390,6 +437,164 @@ func TestHTTP(t *testing.T) {
 			require.Equal(t, []string{image}, published.images)
 			require.NotContains(t, rec.Body.String(), usercopy.ServiceImageHasCredentials())
 		}
+	})
+}
+
+func TestRegisterAgain(t *testing.T) {
+	const image = "ghcr.io/acme/algo:local"
+	restarted := &pb.Service{
+		Image:    image,
+		Statuses: []*pb.Service_Status{{Status: pb.Service_Status_INTERVIEW}},
+	}
+	body, err := web.Marshal(restarted)
+	require.NoError(t, err)
+
+	t.Run("error image is checked again", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{duplicate: true, stored: restarted, previous: "old reason"}
+		published := &recordingPublisher{}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, published)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, string(body), rec.Body.String())
+		require.Equal(t, 1, fake.claimed)
+		require.Equal(t, []string{image}, published.images)
+		require.Empty(t, fake.deleted)
+		require.Empty(t, fake.restored)
+	})
+
+	t.Run("ready image is refused", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{duplicate: true, claimErr: repository.ErrServiceAlreadyReady}
+		published := &recordingPublisher{}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, published)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceAlreadyReady(image)), rec.Body.String())
+		require.Empty(t, published.images)
+	})
+
+	t.Run("interview image is refused", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{duplicate: true, claimErr: repository.ErrServiceBeingChecked}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceBeingChecked(image)), rec.Body.String())
+	})
+
+	t.Run("a failed queue restores the error", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{duplicate: true, stored: restarted, previous: "old reason"}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{err: errors.New("nats is down")})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceStartNotQueued(image)), rec.Body.String())
+		require.Equal(t, image+" old reason", fake.restored)
+		require.Empty(t, fake.deleted)
+	})
+
+	t.Run("owned error image is checked again", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{duplicate: true, stored: restarted, previous: "old reason"}
+		published := &recordingPublisher{}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, published)
+		req := jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "owner-1", Role: auth.RoleEditor}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, string(body), rec.Body.String())
+		require.Equal(t, "owner-1", fake.claimOwner)
+		require.Equal(t, []string{image}, published.images)
+	})
+
+	t.Run("owned ready image is refused", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{duplicate: true, claimErr: repository.ErrServiceAlreadyReady}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		req := jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "owner-1", Role: auth.RoleEditor}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceAlreadyReady(image)), rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "secret-reason")
+	})
+
+	t.Run("owned interview image is refused", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{duplicate: true, claimErr: repository.ErrServiceBeingChecked}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		req := jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "owner-1", Role: auth.RoleEditor}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceBeingChecked(image)), rec.Body.String())
+	})
+
+	t.Run("a viewer is refused without a stored reason", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{duplicate: true, previous: "secret-reason"}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		req := jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "viewer-1", Role: auth.RoleViewer}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.JSONEq(t, `{"error":"forbidden"}`, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "secret-reason")
+		require.NotContains(t, rec.Body.String(), image)
+		require.Equal(t, 0, fake.claimed)
+		require.Empty(t, fake.created)
+	})
+
+	t.Run("another editor registers their own image", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		own := &pb.Service{Image: image, Statuses: []*pb.Service_Status{{Status: pb.Service_Status_CREATED}}}
+		encoded, err := web.Marshal(own)
+		require.NoError(t, err)
+		fake := &fakeServices{stored: own, previous: "secret-reason"}
+		published := &recordingPublisher{}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, published)
+		req := jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "editor-2", Role: auth.RoleEditor}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, string(encoded), rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "secret-reason")
+		require.Equal(t, "editor-2", fake.owner)
+		require.Equal(t, 0, fake.claimed)
+		require.Equal(t, []string{image}, published.images)
 	})
 }
 

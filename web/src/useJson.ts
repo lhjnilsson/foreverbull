@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { noteUnauthorized } from "./access";
+import { apiErrorMessage } from "./service-form-error";
 
 export type Load<T> =
   | { state: "idle" }
@@ -20,15 +21,10 @@ function isAbort(err: unknown): boolean {
 
 async function readError(res: Response): Promise<string> {
   try {
-    const body: unknown = await res.json();
-    if (typeof body === "object" && body !== null && "error" in body) {
-      const message = (body as { error: unknown }).error;
-      if (typeof message === "string") return message;
-    }
+    return apiErrorMessage(await res.json());
   } catch {
     return "";
   }
-  return "";
 }
 
 export function useJson<T>(url: string | null, revision = 0): Load<T> {

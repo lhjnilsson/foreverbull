@@ -3,6 +3,8 @@ package repository_test
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -275,6 +277,124 @@ func (test *ServiceTest) TestMigrateServiceStatusLeavesDuplicateIDs() {
 	err = test.conn.QueryRow(ctx, `SELECT COUNT(*) FROM service_status WHERE id = 1`).Scan(&n)
 	test.Require().NoError(err)
 	test.Equal(2, n)
+}
+
+func (test *ServiceTest) TestClaimInterview() {
+	ctx := context.Background()
+	services := &repository.Service{Conn: test.conn}
+	_, err := services.Create(ctx, "image")
+	test.Require().NoError(err)
+	err = services.UpdateStatus(ctx, "image", pb.Service_Status_ERROR, errors.New("pull failed"))
+	test.Require().NoError(err)
+
+	got, err := services.ClaimInterview(ctx, "image")
+	test.Require().NoError(err)
+	test.Equal("pull failed", got.PreviousError)
+	var status int32
+	var reason *string
+	err = test.conn.QueryRow(ctx, `SELECT status, error FROM service WHERE image = 'image'`).Scan(&status, &reason)
+	test.Require().NoError(err)
+	test.Equal(int32(pb.Service_Status_INTERVIEW), status)
+	test.Nil(reason)
+
+	_, err = services.ClaimInterview(ctx, "image")
+	test.Require().ErrorIs(err, repository.ErrServiceBeingChecked)
+
+	err = services.RestoreInterviewError(ctx, "image", "pull failed")
+	test.Require().NoError(err)
+	err = test.conn.QueryRow(ctx, `SELECT status, error FROM service WHERE image = 'image'`).Scan(&status, &reason)
+	test.Require().NoError(err)
+	test.Equal(int32(pb.Service_Status_ERROR), status)
+	test.Require().NotNil(reason)
+	test.Equal("pull failed", *reason)
+
+	got, err = services.ClaimInterview(ctx, "image")
+	test.Require().NoError(err)
+	test.Equal("pull failed", got.PreviousError)
+
+	err = services.UpdateStatus(ctx, "image", pb.Service_Status_READY, nil)
+	test.Require().NoError(err)
+	_, err = services.ClaimInterview(ctx, "image")
+	test.Require().ErrorIs(err, repository.ErrServiceAlreadyReady)
+
+	err = services.RestoreInterviewError(ctx, "image", "pull failed")
+	test.Require().Error(err)
+}
+
+func (test *ServiceTest) TestClaimInterviewOneWinner() {
+	ctx := context.Background()
+	services := &repository.Service{Conn: test.conn}
+	_, err := services.Create(ctx, "image")
+	test.Require().NoError(err)
+	err = services.UpdateStatus(ctx, "image", pb.Service_Status_ERROR, errors.New("pull failed"))
+	test.Require().NoError(err)
+
+	var wins atomic.Int32
+	var started sync.WaitGroup
+	var finished sync.WaitGroup
+	started.Add(2)
+	finished.Add(2)
+	release := make(chan struct{})
+	for range 2 {
+		go func() {
+			started.Done()
+			<-release
+			defer finished.Done()
+			_, claimErr := services.ClaimInterview(context.Background(), "image")
+			if claimErr == nil {
+				wins.Add(1)
+			}
+		}()
+	}
+	started.Wait()
+	close(release)
+	finished.Wait()
+	test.Equal(int32(1), wins.Load())
+
+	var rows int
+	err = test.conn.QueryRow(ctx, `SELECT COUNT(*) FROM service WHERE image = 'image'`).Scan(&rows)
+	test.Require().NoError(err)
+	test.Equal(1, rows)
+}
+
+func (test *ServiceTest) TestMarkStartErrorCoversCreatedAndInterview() {
+	ctx := context.Background()
+	services := &repository.Service{Conn: test.conn}
+	for _, image := range []string{"start-created", "start-interview", "start-ready"} {
+		_, err := services.Create(ctx, image)
+		test.Require().NoError(err)
+	}
+	test.Require().NoError(services.UpdateStatus(ctx, "start-interview", pb.Service_Status_INTERVIEW, nil))
+	test.Require().NoError(services.UpdateStatus(ctx, "start-ready", pb.Service_Status_INTERVIEW, nil))
+	changed, err := services.FinishStatus(ctx, "start-ready", pb.Service_Status_READY, nil)
+	test.Require().NoError(err)
+	test.True(changed)
+
+	wrote, err := services.MarkStartError(ctx, "start-created", "the pod did not start")
+	test.Require().NoError(err)
+	test.True(wrote)
+	wrote, err = services.MarkStartError(ctx, "start-interview", "the pod did not start")
+	test.Require().NoError(err)
+	test.True(wrote)
+	wrote, err = services.MarkStartError(ctx, "start-ready", "the pod did not start")
+	test.Require().NoError(err)
+	test.False(wrote)
+
+	for _, image := range []string{"start-created", "start-interview"} {
+		var status int32
+		var reason *string
+		err = test.conn.QueryRow(ctx, `SELECT status, error FROM service WHERE image = $1`, image).Scan(&status, &reason)
+		test.Require().NoError(err)
+		test.Equal(int32(pb.Service_Status_ERROR), status)
+		test.Require().NotNil(reason)
+		test.Equal("the pod did not start", *reason)
+	}
+	var status int32
+	var reason *string
+	err = test.conn.QueryRow(ctx, `SELECT status, error FROM service WHERE image = 'start-ready'`).Scan(&status, &reason)
+	test.Require().NoError(err)
+	test.Equal(int32(pb.Service_Status_READY), status)
+	test.Nil(reason)
 }
 
 func requireIdentityPrimaryKey(t *suite.Suite, conn *pgxpool.Pool, table string) {
