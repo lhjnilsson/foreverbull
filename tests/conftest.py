@@ -85,6 +85,7 @@ _DRY_RUN_AFTER_SERVICE = (
 _SERVICE_ANCHORS = (
     "test_a_registered_service_becomes_ready",
     "test_a_service_with_a_bad_image_goes_to_error_with_a_clear_reason",
+    "test_a_service_in_error_can_be_registered_again",
 )
 
 

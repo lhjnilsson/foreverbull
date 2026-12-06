@@ -69,6 +69,29 @@ def broker_json(method: str, path: str, body: dict | None = None) -> dict:
     return parsed
 
 
+def algorithm_function_names(body: dict) -> list[str]:
+    """Function names on the stored algorithm, in order.
+
+    A missing algorithm or a function without a name is a read error.
+    The page shows these names on the service (web/src/routes/services.tsx).
+    """
+    algorithm = body.get("algorithm")
+    if not isinstance(algorithm, dict):
+        raise ServiceStatusReadError(f"service has no algorithm: {body}")
+    functions = algorithm.get("functions")
+    if not isinstance(functions, list) or not functions:
+        raise ServiceStatusReadError(f"service algorithm has no functions: {algorithm}")
+    names: list[str] = []
+    for item in functions:
+        if not isinstance(item, dict):
+            raise ServiceStatusReadError(f"service algorithm function is not an object: {item!r}")
+        name = item.get("name")
+        if not isinstance(name, str) or name.strip() == "":
+            raise ServiceStatusReadError(f"service algorithm function has no name: {item!r}")
+        names.append(name)
+    return names
+
+
 def service_has_status(body: dict, expected: str) -> bool:
     """True when any stored status entry is the expected enum name.
 
