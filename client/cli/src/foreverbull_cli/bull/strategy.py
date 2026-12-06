@@ -2,6 +2,7 @@ import json
 
 from enum import Enum
 from typing import Annotated
+from typing import NoReturn
 
 import grpc
 import typer
@@ -14,6 +15,7 @@ from foreverbull.broker.config import resolve_broker_address
 from foreverbull.models.finance import present_market_data_failure
 from foreverbull.pb.foreverbull.strategy.v1 import strategy_pb
 from foreverbull_cli.bull.backtest import _fail
+from foreverbull_cli.bull.backtest import _rpc_details
 from foreverbull_cli.bull.unreachable import experiment_maybe_saved_sentence
 from foreverbull_cli.bull.unreachable import is_unavailable
 from foreverbull_cli.bull.unreachable import stderr_exit
@@ -216,23 +218,63 @@ def _print_deployment_runs(runs: list[strategy_pb.DeploymentRun]) -> None:
     console.print(table)
 
 
+def _report_rpc(exc: grpc.RpcError, *, opening: str) -> NoReturn:
+    """Print one red line on stderr and exit 1.
+
+    UNAVAILABLE and UNAUTHENTICATED are re-raised so the fbull entry point
+    keeps its own sentences. INTERNAL and UNKNOWN are wrapped. Every other
+    status is the broker's sentence, with URL passwords redacted.
+    """
+    if is_unavailable(exc):
+        raise exc
+    code = exc.code() if callable(getattr(exc, "code", None)) else None
+    if code == grpc.StatusCode.UNAUTHENTICATED:
+        raise exc
+    details = _rpc_details(exc)
+    if code in (grpc.StatusCode.INTERNAL, grpc.StatusCode.UNKNOWN):
+        details = (
+            f"{opening} {details}. "
+            "Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+        )
+    Console(stderr=True, highlight=False).print(details, style="red", highlight=False, soft_wrap=True, markup=False)
+    raise typer.Exit(1) from None
+
+
 @strategy.command()
 def create(
     name: Annotated[str, typer.Argument(help="name of the strategy")],
     description: Annotated[str | None, typer.Option(help="optional description")] = None,
 ):
-    entity = broker.strategy.create_strategy(name, description=description)
+    try:
+        entity = broker.strategy.create_strategy(name, description=description)
+    except grpc.RpcError as exc:
+        _report_rpc(
+            exc,
+            opening=f"Couldn't create strategy '{name}' because foreverbull hit an internal error:",
+        )
     _print_strategy(entity, title="Created Strategy")
 
 
 @version_cli.command("add")
 def add_version(
     name: Annotated[str, typer.Argument(help="name of the strategy")],
-    image: Annotated[str, typer.Option("--image", help="READY service image")],
+    image: Annotated[
+        str,
+        typer.Option(
+            "--image",
+            help="service image for this version; it must be READY before you run an experiment",
+        ),
+    ],
     parameters: Annotated[str | None, typer.Option(help="JSON object of function parameter overrides")] = None,
 ):
     parsed = _parse_parameters(parameters)
-    entity = broker.strategy.create_version(name, image, parameters=parsed)
+    try:
+        entity = broker.strategy.create_version(name, image, parameters=parsed)
+    except grpc.RpcError as exc:
+        _report_rpc(
+            exc,
+            opening=f"Couldn't add a version to '{name}' because foreverbull hit an internal error:",
+        )
     _print_version(entity)
 
 

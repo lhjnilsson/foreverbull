@@ -1,4 +1,5 @@
 import re
+import sys
 
 from datetime import UTC
 from datetime import date
@@ -151,6 +152,29 @@ def test_strategy_create(runner):
     assert "mean reversion" in result.stdout
 
 
+class _Rpc(grpc.RpcError):
+    def __init__(self, details: str, code: grpc.StatusCode):
+        self._details = details
+        self._code = code
+
+    def code(self):
+        return self._code
+
+    def details(self):
+        return self._details
+
+
+_ISSUES = "Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+_CREATE_INTERNAL = (
+    "Couldn't create strategy 'mean-rev' because foreverbull hit an internal error: "
+    "postgresql://foreverbull:***@postgres:5432/foreverbull. " + _ISSUES
+)
+_VERSION_INTERNAL = (
+    "Couldn't add a version to 'mean-rev' because foreverbull hit an internal error: the worker failed. " + _ISSUES
+)
+_BROKER_SENTENCE = "There's already a strategy named 'mean-rev', so nothing was created."
+
+
 def test_strategy_create_via_root_cli(runner):
     with patch("foreverbull.broker.strategy.create_strategy") as mock_create:
         mock_create.return_value = _sample_strategy()
@@ -159,6 +183,168 @@ def test_strategy_create_via_root_cli(runner):
     assert result.exit_code == 0
     mock_create.assert_called_once_with("mean-rev", description=None)
     assert "mean-rev" in result.stdout
+
+
+def _invoke_root(monkeypatch, tmp_path, args, broken):
+    monkeypatch.setattr(sys, "argv", ["fbull", *args])
+    monkeypatch.setattr(sys, "excepthook", sys.__excepthook__)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("FOREVERBULL_BROKER_ADDRESS", "127.0.0.1:9")
+    monkeypatch.delenv("FOREVERBULL_TOKEN", raising=False)
+    monkeypatch.delenv("FOREVERBULL_CONFIG", raising=False)
+    with pytest.raises(SystemExit) as raised:
+        cli()
+    return raised.value.code
+
+
+def test_create_unavailable_is_the_entry_point_sentence(monkeypatch, tmp_path, capsys):
+    broken = _Rpc("dial failed", grpc.StatusCode.UNAVAILABLE)
+    with patch("foreverbull.broker.strategy.create_strategy", side_effect=broken):
+        code = _invoke_root(monkeypatch, tmp_path, ["strategy", "create", "mean-rev"], broken)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.err == (
+        "Couldn't reach foreverbull at 127.0.0.1:9. Check the address. For a local install, run "
+        "`fbenv status` to check that the environment is running, "
+        "then run `fbull strategy create mean-rev` again.\n"
+    )
+    assert "Traceback" not in captured.err
+    assert captured.out == ""
+
+
+def test_version_add_unavailable_is_the_entry_point_sentence(monkeypatch, tmp_path, capsys):
+    broken = _Rpc("dial failed", grpc.StatusCode.UNAVAILABLE)
+    with patch("foreverbull.broker.strategy.create_version", side_effect=broken):
+        code = _invoke_root(
+            monkeypatch,
+            tmp_path,
+            ["strategy", "version", "add", "mean-rev", "--image", "algo:local"],
+            broken,
+        )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert captured.err == (
+        "Couldn't reach foreverbull at 127.0.0.1:9. Check the address. For a local install, run "
+        "`fbenv status` to check that the environment is running, "
+        "then run `fbull strategy version add mean-rev --image algo:local` again.\n"
+    )
+    assert "Traceback" not in captured.err
+    assert captured.out == ""
+
+
+def test_create_unauthenticated_is_the_entry_point_sentence(monkeypatch, tmp_path, capsys):
+    broken = _Rpc("unauthorized", grpc.StatusCode.UNAUTHENTICATED)
+    with patch("foreverbull.broker.strategy.create_strategy", side_effect=broken):
+        code = _invoke_root(monkeypatch, tmp_path, ["strategy", "create", "mean-rev"], broken)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "foreverbull didn't accept your token" in (captured.out + captured.err)
+    assert "Traceback" not in captured.err
+    assert "Traceback" not in captured.out
+
+
+def test_version_add_unauthenticated_is_the_entry_point_sentence(monkeypatch, tmp_path, capsys):
+    broken = _Rpc("unauthorized", grpc.StatusCode.UNAUTHENTICATED)
+    with patch("foreverbull.broker.strategy.create_version", side_effect=broken):
+        code = _invoke_root(
+            monkeypatch,
+            tmp_path,
+            ["strategy", "version", "add", "mean-rev", "--image", "algo:local"],
+            broken,
+        )
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "foreverbull didn't accept your token" in (captured.out + captured.err)
+    assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("command", "target", "code", "details", "expected"),
+    [
+        (
+            ["create", "mean-rev"],
+            "foreverbull.broker.strategy.create_strategy",
+            grpc.StatusCode.ALREADY_EXISTS,
+            _BROKER_SENTENCE,
+            _BROKER_SENTENCE,
+        ),
+        (
+            ["create", "mean-rev"],
+            "foreverbull.broker.strategy.create_strategy",
+            grpc.StatusCode.INVALID_ARGUMENT,
+            "A strategy needs a name, so nothing was created.",
+            "A strategy needs a name, so nothing was created.",
+        ),
+        (
+            ["create", "mean-rev"],
+            "foreverbull.broker.strategy.create_strategy",
+            grpc.StatusCode.PERMISSION_DENIED,
+            "Your account can view strategies but not create them, so nothing was created.",
+            "Your account can view strategies but not create them, so nothing was created.",
+        ),
+        (
+            ["create", "mean-rev"],
+            "foreverbull.broker.strategy.create_strategy",
+            grpc.StatusCode.INTERNAL,
+            "postgresql://foreverbull:s3cret@postgres:5432/foreverbull",
+            _CREATE_INTERNAL,
+        ),
+        (
+            ["create", "mean-rev"],
+            "foreverbull.broker.strategy.create_strategy",
+            grpc.StatusCode.UNKNOWN,
+            "postgresql://foreverbull:s3cret@postgres:5432/foreverbull",
+            _CREATE_INTERNAL,
+        ),
+        (
+            ["version", "add", "mean-rev", "--image", "algo:local"],
+            "foreverbull.broker.strategy.create_version",
+            grpc.StatusCode.NOT_FOUND,
+            "There's no strategy named 'mean-rev', so nothing was added.",
+            "There's no strategy named 'mean-rev', so nothing was added.",
+        ),
+        (
+            ["version", "add", "mean-rev", "--image", "algo:local"],
+            "foreverbull.broker.strategy.create_version",
+            grpc.StatusCode.FAILED_PRECONDITION,
+            "There's no service with image 'algo:local', so nothing was added to 'mean-rev'.",
+            "There's no service with image 'algo:local', so nothing was added to 'mean-rev'.",
+        ),
+        (
+            ["version", "add", "mean-rev", "--image", "algo:local"],
+            "foreverbull.broker.strategy.create_version",
+            grpc.StatusCode.INTERNAL,
+            "the worker failed",
+            _VERSION_INTERNAL,
+        ),
+        (
+            ["version", "add", "mean-rev", "--image", "algo:local"],
+            "foreverbull.broker.strategy.create_version",
+            grpc.StatusCode.UNKNOWN,
+            "the worker failed",
+            _VERSION_INTERNAL,
+        ),
+    ],
+)
+def test_create_and_version_add_print_the_status_on_stderr(monkeypatch, command, target, code, details, expected):
+    monkeypatch.setenv("TTY_COMPATIBLE", "0")
+    monkeypatch.setenv("NO_COLOR", "1")
+    with patch(target, side_effect=_Rpc(details, code)):
+        result = CliRunner().invoke(strategy, command)
+    assert result.exit_code == 1
+    assert result.stderr == expected + "\n"
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert "s3cret" not in result.stderr
+
+
+def test_version_add_help_says_ready_is_for_the_experiment(runner):
+    result = runner(strategy, ["version", "add", "--help"])
+    assert result.exit_code == 0
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", result.stdout)
+    help_text = " ".join(plain.replace("│", " ").split())
+    assert "service image for this version; it must be READY before you run an experiment" in help_text
+    assert "READY service image" not in help_text
 
 
 def test_strategy_version_add(runner):
