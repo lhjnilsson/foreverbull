@@ -36,6 +36,7 @@ _SMOKE = (
 )
 _READY = "e2e/test_features.py::test_a_registered_service_becomes_ready"
 _BAD_IMAGE = "e2e/test_features.py::test_a_service_with_a_bad_image_goes_to_error_with_a_clear_reason"
+_AGAIN = "e2e/test_features.py::test_a_service_in_error_can_be_registered_again"
 _UNREACHABLE = (
     "e2e/test_features.py::test_signing_in_when_the_broker_doesnt_answer_says_foreverbull_couldnt_be_reached"
 )
@@ -78,6 +79,7 @@ def test_smoke_collects_the_marked_scenarios():
     assert _node_ids(completed) == [_IMPORT, *_SMOKE, _UNREACHABLE, _LIST]
     assert _READY not in completed.stdout
     assert _BAD_IMAGE not in completed.stdout
+    assert _AGAIN not in completed.stdout
     assert "test_start_stop" not in completed.stdout
 
 
@@ -95,6 +97,7 @@ def test_full_collection_includes_the_strict_xfails():
         *_SMOKE[9:],
         _READY,
         _BAD_IMAGE,
+        _AGAIN,
         _DRY_RUN,
         _UNREACHABLE,
         _LIST,

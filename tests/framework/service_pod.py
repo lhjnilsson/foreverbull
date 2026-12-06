@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 
 SERVICE_ACCOUNT = "foreverbull-service"
 SERVICE_POD_LIMITS = {
@@ -28,8 +30,9 @@ def oom_killed(pod: dict) -> str:
 
 
 def assert_service_pod(pod: dict, broker_name: str, broker_uid: str) -> None:
-    """The running pod has the chart limits, the service account, and the broker as owner.
+    """The pod object has the chart limits, the service account, and the broker as owner.
 
+    The caller passes the object. This does not look up a Running pod.
     An OOMKilled container fails here so the memory limit can be raised.
     """
     killed = oom_killed(pod)
@@ -63,6 +66,79 @@ def assert_service_pod(pod: dict, broker_name: str, broker_uid: str) -> None:
         raise AssertionError(f"owner is {ref.get('name')!r} {ref.get('uid')!r}, want {broker_name!r} {broker_uid!r}")
     if ref.get("blockOwnerDeletion") is True:
         raise AssertionError("ownerReference must not set blockOwnerDeletion")
+
+
+def take_watch_events(text: str) -> tuple[list[dict], str]:
+    """Pod objects from a kubectl ``-w --output-watch-events -o json`` buffer.
+
+    ADDED and MODIFIED events are kept, in order, including the first full
+    spec. DELETED is not a spec to check. The second value is the incomplete
+    tail, which the next read appends to.
+    """
+    decoder = json.JSONDecoder()
+    pods: list[dict] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        while index < length and text[index].isspace():
+            index += 1
+        if index >= length:
+            break
+        try:
+            event, end = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            return pods, text[index:]
+        index = end
+        pod = _pod_from_watch_event(event)
+        if pod is not None:
+            pods.append(pod)
+    return pods, text[index:]
+
+
+def recorded_check_pod(pods: list[dict], image: str) -> dict:
+    """The first watched service pod whose container image is image.
+
+    A watch that never saw one fails here, before any limit check.
+    """
+    for pod in pods:
+        if _service_image(pod) == image:
+            return pod
+    raise AssertionError(f"the watch never saw a service pod for {image}")
+
+
+def _pod_from_watch_event(event: object) -> dict | None:
+    if not isinstance(event, dict):
+        return None
+    if event.get("type") not in ("ADDED", "MODIFIED"):
+        return None
+    obj = event.get("object")
+    if not isinstance(obj, dict):
+        return None
+    return obj
+
+
+def _service_image(pod: dict) -> str | None:
+    containers = (pod.get("spec") or {}).get("containers") or []
+    if not isinstance(containers, list):
+        return None
+    for container in containers:
+        if not isinstance(container, dict) or container.get("name") != "service":
+            continue
+        image = container.get("image")
+        return image if isinstance(image, str) else None
+    return None
+
+
+def running_service_pod_names(items: list[dict]) -> list[str]:
+    """Names of service pods whose phase is still Running."""
+    names: list[str] = []
+    for item in items:
+        if (item.get("status") or {}).get("phase") != "Running":
+            continue
+        name = (item.get("metadata") or {}).get("name")
+        if isinstance(name, str):
+            names.append(name)
+    return names
 
 
 def failed_start_remaining(before: set[str], items: list[dict], image: str) -> list[str]:

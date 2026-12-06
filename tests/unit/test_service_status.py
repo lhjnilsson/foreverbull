@@ -5,10 +5,23 @@ import urllib.error
 import pytest
 
 from framework.http_api import ServiceStatusReadError
+from framework.http_api import algorithm_function_names
 from framework.http_api import fetch_service
 from framework.http_api import latest_service_status
 from framework.http_api import service_has_status
 from framework.http_api import wait_for_service_status
+
+
+def test_algorithm_function_names_are_the_stored_names():
+    body = {"algorithm": {"filePath": "/app/algorithm.py", "functions": [{"name": "handle_data"}]}}
+    assert algorithm_function_names(body) == ["handle_data"]
+
+
+def test_algorithm_function_names_refuse_a_missing_algorithm():
+    with pytest.raises(ServiceStatusReadError, match="no algorithm"):
+        algorithm_function_names({"algorithm": None})
+    with pytest.raises(ServiceStatusReadError, match="no functions"):
+        algorithm_function_names({"algorithm": {"functions": []}})
 
 
 def test_created_service_has_not_reached_ready():
