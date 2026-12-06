@@ -66,51 +66,47 @@ func ServiceStartNotWired(image string) string {
 	return fmt.Sprintf("This broker can't start services because of a problem inside foreverbull, so the service for image '%s' wasn't registered. %s", image, ReportIt)
 }
 
-// Interview sentences are placeholders. Each function comment marks the sentence to replace.
-// A sentence here never includes an address, a database URL, or a traceback.
-// Those stay in the broker log.
-
 // InterviewInstanceMissing is the ERROR text when register cannot find the worker it started.
-func InterviewInstanceMissing() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "Couldn't find the worker for this service, so the service isn't ready."
+func InterviewInstanceMissing() string {
+	return "foreverbull lost track of the image it started to check it, so the service isn't ready. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
 }
 
 // InterviewNoInfo is the ERROR text when the worker answered without an algorithm.
-func InterviewNoInfo() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "The worker didn't report an algorithm, so the service isn't ready."
+func InterviewNoInfo() string {
+	return "The image started but didn't report an algorithm, so the service isn't ready. This happens when the image doesn't run a foreverbull algorithm, for example the backtest engine image. Check that the image starts your algorithm with foreverbull, then register it again."
 }
 
 // InterviewUnreachable is the ERROR text when the worker answered with a failure that is not "still starting".
-func InterviewUnreachable() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "Couldn't reach the worker, so the service isn't ready."
+func InterviewUnreachable() string {
+	return "The image answered with an error when foreverbull asked for its algorithm, so the service isn't ready. Registering the same image again will fail the same way. Fix the algorithm, rebuild the image, then register it again."
 }
 
 // InterviewNoFunctions is the ERROR text when the algorithm has no callable function.
-func InterviewNoFunctions() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "The worker's algorithm has no functions, so the service isn't ready."
+func InterviewNoFunctions() string {
+	return "The image's algorithm has no functions, so there's nothing for foreverbull to run and the service isn't ready. Add at least one function to the algorithm, rebuild the image, then register it again."
 }
 
 // InterviewNotStored is the ERROR text when the algorithm or the instance row could not be saved or read.
-func InterviewNotStored() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "Couldn't save the worker's algorithm, so the service isn't ready."
+func InterviewNotStored() string {
+	return "foreverbull couldn't save the image's algorithm, so the service isn't ready. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
 }
 
 // InterviewTimedOut is the ERROR text when the worker does not answer within the wait.
-func InterviewTimedOut() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "The worker didn't answer in time, so the service isn't ready."
+func InterviewTimedOut() string {
+	return "The image didn't answer within 30 seconds of starting, so the service isn't ready. Check that the image starts your algorithm with foreverbull and is ready within 30 seconds. If it is, run `fbenv status` to check that the environment is running, then register it again."
 }
 
 // InterviewInstanceDown is the ERROR text when the worker is already stopped or failed.
-func InterviewInstanceDown() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "The worker stopped before it reported an algorithm, so the service isn't ready."
+func InterviewInstanceDown() string {
+	return "The image stopped before it reported its algorithm, so the service isn't ready. Check that the image starts your algorithm without an error, rebuild it, then register it again."
 }
 
 // InterviewNotStopped is the ERROR text when the worker could not be stopped after its algorithm was read.
-func InterviewNotStopped() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "Couldn't stop the worker after reading its algorithm, so the service isn't ready."
+func InterviewNotStopped() string {
+	return "foreverbull saved the image's algorithm but couldn't stop the image it started to check it, so the service isn't ready, and that image may still be running. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
 }
 
 // InterviewNotReady is the ERROR text when the algorithm was saved but the READY status was not.
-func InterviewNotReady() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
-	return "Couldn't mark the service ready after saving its algorithm, so the service isn't ready."
+func InterviewNotReady() string {
+	return "foreverbull saved the image's algorithm and stopped the image it started, but couldn't mark the service ready. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
 }

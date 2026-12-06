@@ -75,33 +75,43 @@ func TestServiceStartNotWired(t *testing.T) {
 	)
 }
 
-func TestInterviewSentencesArePlaceholders(t *testing.T) {
-	sentences := []string{
+func TestInterviewSentences(t *testing.T) {
+	require.Equal(t,
+		"foreverbull lost track of the image it started to check it, so the service isn't ready. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
 		usercopy.InterviewInstanceMissing(),
+	)
+	require.Equal(t,
+		"The image started but didn't report an algorithm, so the service isn't ready. This happens when the image doesn't run a foreverbull algorithm, for example the backtest engine image. Check that the image starts your algorithm with foreverbull, then register it again.",
 		usercopy.InterviewNoInfo(),
+	)
+	require.Equal(t,
+		"The image answered with an error when foreverbull asked for its algorithm, so the service isn't ready. Registering the same image again will fail the same way. Fix the algorithm, rebuild the image, then register it again.",
 		usercopy.InterviewUnreachable(),
+	)
+	require.Equal(t,
+		"The image's algorithm has no functions, so there's nothing for foreverbull to run and the service isn't ready. Add at least one function to the algorithm, rebuild the image, then register it again.",
 		usercopy.InterviewNoFunctions(),
+	)
+	require.Equal(t,
+		"foreverbull couldn't save the image's algorithm, so the service isn't ready. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
 		usercopy.InterviewNotStored(),
+	)
+	require.Equal(t,
+		"The image didn't answer within 30 seconds of starting, so the service isn't ready. Check that the image starts your algorithm with foreverbull and is ready within 30 seconds. If it is, run `fbenv status` to check that the environment is running, then register it again.",
 		usercopy.InterviewTimedOut(),
+	)
+	require.Equal(t,
+		"The image stopped before it reported its algorithm, so the service isn't ready. Check that the image starts your algorithm without an error, rebuild it, then register it again.",
 		usercopy.InterviewInstanceDown(),
+	)
+	require.Equal(t,
+		"foreverbull saved the image's algorithm but couldn't stop the image it started to check it, so the service isn't ready, and that image may still be running. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
 		usercopy.InterviewNotStopped(),
+	)
+	require.Equal(t,
+		"foreverbull saved the image's algorithm and stopped the image it started, but couldn't mark the service ready. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
 		usercopy.InterviewNotReady(),
-	}
-	for _, sentence := range sentences {
-		require.NotEmpty(t, sentence)
-		require.NotContains(t, sentence, "127.0.0.1")
-		require.NotContains(t, sentence, "postgres://")
-		require.NotContains(t, sentence, "rpc error")
-	}
-	require.Equal(t, "Couldn't find the worker for this service, so the service isn't ready.", usercopy.InterviewInstanceMissing())
-	require.Equal(t, "The worker didn't report an algorithm, so the service isn't ready.", usercopy.InterviewNoInfo())
-	require.Equal(t, "Couldn't reach the worker, so the service isn't ready.", usercopy.InterviewUnreachable())
-	require.Equal(t, "The worker's algorithm has no functions, so the service isn't ready.", usercopy.InterviewNoFunctions())
-	require.Equal(t, "Couldn't save the worker's algorithm, so the service isn't ready.", usercopy.InterviewNotStored())
-	require.Equal(t, "The worker didn't answer in time, so the service isn't ready.", usercopy.InterviewTimedOut())
-	require.Equal(t, "The worker stopped before it reported an algorithm, so the service isn't ready.", usercopy.InterviewInstanceDown())
-	require.Equal(t, "Couldn't stop the worker after reading its algorithm, so the service isn't ready.", usercopy.InterviewNotStopped())
-	require.Equal(t, "Couldn't mark the service ready after saving its algorithm, so the service isn't ready.", usercopy.InterviewNotReady())
+	)
 }
 
 func TestServiceImageHasCredentialsDoesNotEchoTheReference(t *testing.T) {
