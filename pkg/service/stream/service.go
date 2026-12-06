@@ -1,7 +1,9 @@
 package stream
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
@@ -11,7 +13,7 @@ import (
 type UpdateServiceStatusCommand struct {
 	Image  string
 	Status pb.Service_Status_Status
-	Error  error
+	Reason string
 }
 
 type ServiceStartCommand struct {
@@ -22,11 +24,11 @@ type ServiceStartCommand struct {
 	BacktestID   string
 }
 
-func NewUpdateServiceStatusCommand(image string, status pb.Service_Status_Status, err error) (stream.Message, error) {
+func NewUpdateServiceStatusCommand(image string, status pb.Service_Status_Status, reason string) (stream.Message, error) {
 	entity := &UpdateServiceStatusCommand{
 		Image:  image,
 		Status: status,
-		Error:  err,
+		Reason: reason,
 	}
 
 	msg, err := stream.NewMessage("service", "service", "status", entity)
@@ -55,62 +57,73 @@ func NewServiceStartCommand(image, instanceID string) (stream.Message, error) {
 	return msg, nil
 }
 
-/*
-func NewServiceInterviewOrchestration(image string) (*stream.MessageOrchestration, error) {
-	orchestration := stream.NewMessageOrchestration("service interview")
+// InterviewStep is one stage of register, in the order it runs.
+type InterviewStep struct {
+	Name     string
+	Messages []stream.Message
+}
+
+// InterviewPlan is the register order. service.start runs every stage
+// after the pod is up, in this order, instead of publishing the later
+// messages: they need that pod's address, and a second copy would interview
+// the worker twice. Fallback is what a failed stage ends as: stop the
+// worker and mark ERROR. The sentence on that ERROR is the one the failed
+// stage stored. This list does not carry it, so a raw dial or database
+// error is not copied into the plan.
+type InterviewPlan struct {
+	Steps    []InterviewStep
+	Fallback []stream.Message
+}
+
+// NewServiceInterviewOrchestration lists start, sanity check, interview,
+// then stop and READY. Stop is before READY: a worker that is still up
+// is not marked ready. INTERVIEW is written by the start command once the
+// pod is up, not as a message beside it. A message beside start can replace
+// a start failure with INTERVIEW.
+func NewServiceInterviewOrchestration(image string) (*InterviewPlan, error) {
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return nil, errors.New("service image is empty")
+	}
 
 	instanceID := NewInstanceID()
 
-	msg, err := NewServiceStartCommand(image, instanceID)
+	start, err := NewServiceStartCommand(image, instanceID)
 	if err != nil {
-		return nil, fmt.Errorf("error creating message: %w", err)
+		return nil, err
 	}
-
-	msg2, err := NewUpdateServiceStatusCommand(image, pb.Service_Status_INTERVIEW, nil)
+	sanity, err := NewInstanceSanityCheckCommand(image, []string{instanceID})
 	if err != nil {
-		return nil, fmt.Errorf("error creating message: %w", err)
+		return nil, err
 	}
-
-	orchestration.AddStep("start service", []stream.Message{msg, msg2})
-
-	msg, err = NewInstanceSanityCheckCommand([]string{instanceID})
+	interview, err := NewInstanceInterviewCommand(image, instanceID)
 	if err != nil {
-		return nil, fmt.Errorf("error creating message: %w", err)
+		return nil, err
 	}
-
-	orchestration.AddStep("sanity check", []stream.Message{msg})
-
-	msg, err = NewInstanceInterviewCommand(instanceID)
+	stop, err := NewInstanceStopCommand(instanceID)
 	if err != nil {
-		return nil, fmt.Errorf("error creating message: %w", err)
+		return nil, err
 	}
-
-	orchestration.AddStep("interview", []stream.Message{msg})
-
-	msg, err = NewInstanceStopCommand(instanceID)
+	ready, err := NewUpdateServiceStatusCommand(image, pb.Service_Status_READY, "")
 	if err != nil {
-		return nil, fmt.Errorf("error creating message: %w", err)
+		return nil, err
 	}
-
-	msg2, err = NewUpdateServiceStatusCommand(image, pb.Service_Status_READY, nil)
+	fallbackStop, err := NewInstanceStopCommand(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	fallbackStatus, err := NewUpdateServiceStatusCommand(image, pb.Service_Status_ERROR, "")
 	if err != nil {
 		return nil, err
 	}
 
-	orchestration.AddStep("stop service", []stream.Message{msg, msg2})
-
-	msg, err = NewInstanceStopCommand(instanceID)
-	if err != nil {
-		return nil, fmt.Errorf("error creating message: %w", err)
-	}
-
-	msg2, err = NewUpdateServiceStatusCommand(image, pb.Service_Status_ERROR, nil)
-	if err != nil {
-		return nil, fmt.Errorf("error creating message: %w", err)
-	}
-
-	orchestration.SettFallback([]stream.Message{msg, msg2})
-
-	return orchestration, nil
+	return &InterviewPlan{
+		Steps: []InterviewStep{
+			{Name: "start service", Messages: []stream.Message{start}},
+			{Name: "sanity check", Messages: []stream.Message{sanity}},
+			{Name: "interview", Messages: []stream.Message{interview}},
+			{Name: "stop service", Messages: []stream.Message{stop, ready}},
+		},
+		Fallback: []stream.Message{fallbackStop, fallbackStatus},
+	}, nil
 }
-*/

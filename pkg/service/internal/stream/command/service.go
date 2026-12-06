@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
@@ -19,27 +18,46 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/stream/dependency"
 	ss "github.com/lhjnilsson/foreverbull/pkg/service/stream"
 	"github.com/rs/zerolog/log"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 var errServicesStartDisabled = errors.New("service start is disabled")
 
-// unimplemented is a command with no implementation. Its text is the plain
-// sentence, which a command's ERROR state carries as is, and it still reads
-// as gRPC Unimplemented.
-type unimplemented string
-
-func (e unimplemented) Error() string { return string(e) }
-
-// GRPCStatus is the error's status for status.FromError and status.Code.
-func (e unimplemented) GRPCStatus() *status.Status { return status.New(codes.Unimplemented, string(e)) }
-
-// UpdateServiceStatus has no implementation. It answers Unimplemented so a
-// caller never reads the status as updated.
+// UpdateServiceStatus writes the status from the command. Reason is the
+// stored text. An empty reason leaves the error column unchanged.
 func UpdateServiceStatus(ctx context.Context, message stream.Message) error {
-	return unimplemented(usercopy.ServiceStatusUnimplemented)
+	db, isDB := message.MustGet(stream.DBDep).(postgres.Query)
+	if !isDB {
+		return fmt.Errorf("db dependency casting failed")
+	}
+
+	var command ss.UpdateServiceStatusCommand
+	if err := message.ParsePayload(&command); err != nil {
+		return fmt.Errorf("error unmarshalling UpdateServiceStatus payload: %w", err)
+	}
+	if strings.TrimSpace(command.Image) == "" {
+		return fmt.Errorf("service image is empty")
+	}
+
+	var cause error
+	if strings.TrimSpace(command.Reason) != "" {
+		cause = errors.New(command.Reason)
+	}
+	services := repository.Service{Conn: db}
+	if command.Status == pb.Service_Status_ERROR || command.Status == pb.Service_Status_READY {
+		changed, err := services.FinishStatus(ctx, command.Image, command.Status, cause)
+		if err != nil {
+			return fmt.Errorf("error updating service status: %w", err)
+		}
+		if !changed {
+			log.Info().Str("image", command.Image).Str("status", command.Status.String()).Msg("service status was left as it is")
+		}
+		return nil
+	}
+	if err := services.UpdateStatus(ctx, command.Image, command.Status, cause); err != nil {
+		return fmt.Errorf("error updating service status: %w", err)
+	}
+	return nil
 }
 
 func ServiceStart(ctx context.Context, message stream.Message) error {
@@ -89,10 +107,7 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 	}
 	ctx = container.WithOHLCProvider(ctx, provider)
 
-	/*extraLabels := map[string]string{
-	"orchestration_id": message.GetOrchestrationID(),
-	}*/
-	_, err = runtime.Start(ctx, command.Image, command.InstanceID)
+	started, err := runtime.Start(ctx, command.Image, command.InstanceID)
 	if err != nil {
 		// A redelivery or a duplicate start finds the pod already there.
 		// Recording ERROR would overwrite a healthy row. The pod stays.
@@ -114,11 +129,26 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
 	}
 
-	if err = services.UpdateStatus(ctx, command.Image, pb.Service_Status_READY, nil); err != nil {
+	host, port, err := serviceConnection(started)
+	if err != nil {
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
+	}
+	if err = instances.UpdateHostPort(ctx, command.InstanceID, host, port); err != nil {
 		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
 	}
 
-	return nil
+	// INTERVIEW is the status while the worker is asked for its algorithm.
+	// READY is written only after that algorithm is stored. A parallel
+	// status message could replace a start failure, so the write is here,
+	// after the pod is up.
+	if err = services.UpdateStatus(ctx, command.Image, pb.Service_Status_INTERVIEW, nil); err != nil {
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
+	}
+
+	// The order is the interview plan: sanity check, store the algorithm,
+	// stop the worker, then READY. A failure stores its own sentence and
+	// stops the pod. Wrapping it as a start fault would replace that sentence.
+	return runInterview(ctx, postgres, runtime, command.Image, command.InstanceID)
 }
 
 func serviceStartProvider(ctx context.Context, db postgres.Query, command ss.ServiceStartCommand) (string, error) {
@@ -168,27 +198,31 @@ func failServiceStart(ctx context.Context, services repository.Service, runtime 
 		text = usercopy.ServiceDidNotRun(image, container.ServiceRunningWait)
 	}
 
-	statusErr := errors.New(text)
-	updateErr := services.UpdateStatus(ctx, image, pb.Service_Status_ERROR, statusErr)
+	// The start context may already be canceled. The ERROR write and the
+	// delete still get interviewStopWait, and neither uses the canceled context.
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interviewStopWait)
+	defer cancel()
+
+	wrote, updateErr := services.MarkStartError(writeCtx, image, text)
+	if updateErr != nil {
+		updateErr = fmt.Errorf("error updating service status: %w", updateErr)
+	} else if !wrote {
+		log.Info().Str("image", image).Msg("service start failure left the status as it is")
+	}
 
 	var removeErr error
 	if started {
-		// The start context may already be canceled. The delete still gets 10s.
-		removeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		removeErr = runtime.Remove(removeCtx, podName)
+		removeErr = runtime.Remove(writeCtx, podName)
 		if removeErr != nil {
 			log.Error().Err(removeErr).Str("pod", podName).Msg("service pod was not removed")
 		}
 	}
 
 	if updateErr != nil {
-		err := fmt.Errorf("error updating service status: %w", updateErr)
 		if removeErr != nil {
-			return errors.Join(err, removeErr)
+			return errors.Join(updateErr, removeErr)
 		}
-
-		return err
+		return updateErr
 	}
 
 	if removeErr != nil {

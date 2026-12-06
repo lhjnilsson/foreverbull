@@ -7,12 +7,14 @@ import (
 )
 
 type InstanceInterviewCommand struct {
-	ID string
+	ID    string
+	Image string
 }
 
-func NewInstanceInterviewCommand(instanceID string) (stream.Message, error) {
+func NewInstanceInterviewCommand(image, instanceID string) (stream.Message, error) {
 	entity := &InstanceInterviewCommand{
-		ID: instanceID,
+		ID:    instanceID,
+		Image: image,
 	}
 
 	msg, err := stream.NewMessage("service", "instance", "interview", entity)
@@ -41,12 +43,14 @@ func NewInstanceStopCommand(instanceID string) (stream.Message, error) {
 }
 
 type InstanceSanityCheckCommand struct {
-	IDs []string
+	IDs   []string
+	Image string
 }
 
-func NewInstanceSanityCheckCommand(instanceIDs []string) (stream.Message, error) {
+func NewInstanceSanityCheckCommand(image string, instanceIDs []string) (stream.Message, error) {
 	entity := &InstanceSanityCheckCommand{
-		IDs: instanceIDs,
+		IDs:   instanceIDs,
+		Image: image,
 	}
 
 	msg, err := stream.NewMessage("service", "instance", "sanity_check", entity)

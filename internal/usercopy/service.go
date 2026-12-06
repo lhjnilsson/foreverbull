@@ -66,9 +66,51 @@ func ServiceStartNotWired(image string) string {
 	return fmt.Sprintf("This broker can't start services because of a problem inside foreverbull, so the service for image '%s' wasn't registered. %s", image, ReportIt)
 }
 
-// Answers of the service commands this version doesn't implement.
-const (
-	ServiceStatusUnimplemented = "This version of foreverbull can't report a strategy service's status. " + ReportIt
-	InterviewUnimplemented     = "This version of foreverbull can't ask a strategy worker for its setup when it starts. " + ReportIt
-	SanityCheckUnimplemented   = "This version of foreverbull can't check that a strategy worker is ready when it starts. " + ReportIt
-)
+// Interview sentences are placeholders. Each function comment marks the sentence to replace.
+// A sentence here never includes an address, a database URL, or a traceback.
+// Those stay in the broker log.
+
+// InterviewInstanceMissing is the ERROR text when register cannot find the worker it started.
+func InterviewInstanceMissing() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "Couldn't find the worker for this service, so the service isn't ready."
+}
+
+// InterviewNoInfo is the ERROR text when the worker answered without an algorithm.
+func InterviewNoInfo() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "The worker didn't report an algorithm, so the service isn't ready."
+}
+
+// InterviewUnreachable is the ERROR text when the worker answered with a failure that is not "still starting".
+func InterviewUnreachable() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "Couldn't reach the worker, so the service isn't ready."
+}
+
+// InterviewNoFunctions is the ERROR text when the algorithm has no callable function.
+func InterviewNoFunctions() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "The worker's algorithm has no functions, so the service isn't ready."
+}
+
+// InterviewNotStored is the ERROR text when the algorithm or the instance row could not be saved or read.
+func InterviewNotStored() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "Couldn't save the worker's algorithm, so the service isn't ready."
+}
+
+// InterviewTimedOut is the ERROR text when the worker does not answer within the wait.
+func InterviewTimedOut() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "The worker didn't answer in time, so the service isn't ready."
+}
+
+// InterviewInstanceDown is the ERROR text when the worker is already stopped or failed.
+func InterviewInstanceDown() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "The worker stopped before it reported an algorithm, so the service isn't ready."
+}
+
+// InterviewNotStopped is the ERROR text when the worker could not be stopped after its algorithm was read.
+func InterviewNotStopped() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "Couldn't stop the worker after reading its algorithm, so the service isn't ready."
+}
+
+// InterviewNotReady is the ERROR text when the algorithm was saved but the READY status was not.
+func InterviewNotReady() string { //nolint:godox // TODO: placeholder sentence; replace with the user-facing copy.
+	return "Couldn't mark the service ready after saving its algorithm, so the service isn't ready."
+}

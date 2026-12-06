@@ -282,24 +282,70 @@ func (db *Service) SetAlgorithm(ctx context.Context, image string, a *pb.Algorit
 	return nil
 }
 
-func (db *Service) UpdateStatus(ctx context.Context, image string, status pb.Service_Status_Status, err error) error {
-	if err != nil {
+func (db *Service) UpdateStatus(ctx context.Context, image string, status pb.Service_Status_Status, statusErr error) error {
+	_, err := db.execStatus(ctx, image, status, statusErr, false, 0)
+	return err
+}
+
+// FinishStatus sets ERROR or READY only while the row is still INTERVIEW.
+// changed is false when the row has already moved on. That is not an error:
+// a late check must not replace a row that was registered again or recovered.
+func (db *Service) FinishStatus(ctx context.Context, image string, status pb.Service_Status_Status, statusErr error) (bool, error) {
+	if status != pb.Service_Status_ERROR && status != pb.Service_Status_READY {
+		return false, fmt.Errorf("status %s is not a finished check", status)
+	}
+	return db.execStatus(ctx, image, status, statusErr, true, pb.Service_Status_INTERVIEW)
+}
+
+// MarkStartError sets ERROR only while the row is still CREATED.
+// A start that fails does so before the check is marked INTERVIEW.
+// changed is false when the row has already moved on.
+func (db *Service) MarkStartError(ctx context.Context, image, text string) (bool, error) {
+	return db.execStatus(ctx, image, pb.Service_Status_ERROR, errors.New(text), true, pb.Service_Status_CREATED)
+}
+
+// execStatus writes the status. limited requires the row to currently be
+// current, and the bool reports whether that one row changed.
+func (db *Service) execStatus(ctx context.Context, image string, status pb.Service_Status_Status, statusErr error, limited bool, current pb.Service_Status_Status) (bool, error) {
+	var err error
+	var changed int64 = 1
+	switch {
+	case statusErr != nil && limited:
+		var tag interface{ RowsAffected() int64 }
+		tag, err = db.Conn.Exec(ctx,
+			`UPDATE service SET status=$2, error=$3 WHERE image=$1 AND status=$4`,
+			image, status, statusErr.Error(), current,
+		)
+		if err == nil {
+			changed = tag.RowsAffected()
+		}
+	case statusErr != nil:
 		_, err = db.Conn.Exec(ctx,
 			`UPDATE service SET status=$2, error=$3 WHERE image=$1`,
-			image, status, err.Error(),
+			image, status, statusErr.Error(),
 		)
-	} else {
+	case limited:
+		var tag interface{ RowsAffected() int64 }
+		tag, err = db.Conn.Exec(ctx,
+			`UPDATE service SET status=$2 WHERE image=$1 AND status=$3`,
+			image, status, current,
+		)
+		if err == nil {
+			changed = tag.RowsAffected()
+		}
+	default:
 		_, err = db.Conn.Exec(ctx,
 			`UPDATE service SET status=$2 WHERE image=$1`,
 			image, status,
 		)
 	}
-
 	if err != nil {
-		return fmt.Errorf("failed to update status: %w", err)
+		return false, fmt.Errorf("failed to update status: %w", err)
 	}
-
-	return nil
+	if limited {
+		return changed > 0, nil
+	}
+	return true, nil
 }
 
 func (db *Service) List(ctx context.Context) ([]*pb.Service, error) {

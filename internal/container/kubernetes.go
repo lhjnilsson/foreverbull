@@ -445,6 +445,7 @@ func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {
 	autoMount := false
 	// The default injects every Service in the namespace as an env var.
 	links := false
+	grace := servicePodGraceSeconds
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -452,10 +453,13 @@ func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {
 			Labels:    workerLabels(name),
 		},
 		Spec: corev1.PodSpec{
-			RestartPolicy:                corev1.RestartPolicyNever,
-			AutomountServiceAccountToken: &autoMount,
-			EnableServiceLinks:           &links,
-			SecurityContext:              servicePodSecurity(),
+			RestartPolicy: corev1.RestartPolicyNever,
+			// One second, then SIGKILL. The default 30s leaves the check pod
+			// Running after Delete, and register waits until the pod is gone.
+			TerminationGracePeriodSeconds: &grace,
+			AutomountServiceAccountToken:  &autoMount,
+			EnableServiceLinks:            &links,
+			SecurityContext:               servicePodSecurity(),
 			Containers: []corev1.Container{{
 				Name:  "service",
 				Image: image,
@@ -521,7 +525,27 @@ func (e *engine) Remove(ctx context.Context, name string) error {
 		return fmt.Errorf("error deleting pod %s: %w", name, err)
 	}
 
-	return nil
+	return e.waitPodGone(ctx, name)
+}
+
+func (e *engine) waitPodGone(ctx context.Context, name string) error {
+	pods := e.client.CoreV1().Pods(e.namespace)
+	ticker := time.NewTicker(serviceRunningPoll)
+	defer ticker.Stop()
+	for {
+		_, err := pods.Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("error getting pod %s: %w", name, err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("pod %s is still running: %w", name, ctx.Err())
+		case <-ticker.C:
+		}
+	}
 }
 
 func isServicePod(pod *corev1.Pod) bool {
@@ -535,6 +559,11 @@ func isServicePod(pod *corev1.Pod) bool {
 const (
 	reasonErrImagePull     = "ErrImagePull"
 	reasonImagePullBackOff = "ImagePullBackOff"
+
+	// servicePodGraceSeconds is how long a deleted check pod may ignore
+	// SIGTERM before the kubelet kills it. The default 30s outlasts the
+	// register step that requires the pod to be gone.
+	servicePodGraceSeconds int64 = 1
 
 	// ServiceRunningWait is how long a start waits for the pod to run.
 	// Registration returns before this wait. The status step polls for
