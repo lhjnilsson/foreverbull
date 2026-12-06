@@ -270,26 +270,37 @@ func accountFromBearer(ctx context.Context, lookup BearerLookup) (auth.Account, 
 
 func roleAllowsMethod(account auth.Account, fullMethod string) error {
 	if account.Role == auth.RoleNone || account.Role == auth.RolePending {
-		return status.Error(codes.PermissionDenied, "forbidden")
+		return denyMethod(account, fullMethod)
 	}
 	if account.Role != auth.RoleViewer && account.Role != auth.RoleEditor && account.Role != auth.RoleAdmin {
-		return status.Error(codes.PermissionDenied, "forbidden")
+		return denyMethod(account, fullMethod)
 	}
 	// A read token may call only the viewer methods. An empty scope is a
 	// browser session and follows the role. A write token follows the role.
 	switch account.Scope {
 	case "", auth.ScopeWrite:
 		if account.Role == auth.RoleViewer && !viewerMayCall(fullMethod) {
-			return status.Error(codes.PermissionDenied, "forbidden")
+			return denyMethod(account, fullMethod)
 		}
 	case auth.ScopeRead:
 		if !viewerMayCall(fullMethod) {
-			return status.Error(codes.PermissionDenied, "forbidden")
+			return denyMethod(account, fullMethod)
 		}
 	default:
-		return status.Error(codes.PermissionDenied, "forbidden")
+		return denyMethod(account, fullMethod)
 	}
 	return nil
+}
+
+// denyMethod is PermissionDenied. A view-only account that calls
+// CreateStrategy gets the sentence that says so. Other denials stay the
+// short refusal: CreateVersion still has the strategy name in the handler.
+func denyMethod(account auth.Account, fullMethod string) error {
+	viewOnly := account.Role == auth.RoleViewer || account.Scope == auth.ScopeRead
+	if viewOnly && methodName(fullMethod) == "CreateStrategy" {
+		return status.Error(codes.PermissionDenied, usercopy.StrategyCreateForbidden())
+	}
+	return status.Error(codes.PermissionDenied, "forbidden")
 }
 
 func viewerMayCall(fullMethod string) bool {

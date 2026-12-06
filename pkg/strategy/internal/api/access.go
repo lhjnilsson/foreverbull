@@ -70,13 +70,16 @@ func (s *StrategyServer) createStrategyAuthed(ctx context.Context, name string, 
 		return nil, err
 	}
 	if err := auth.MayCreate(account); err != nil {
+		if errors.Is(err, auth.ErrForbidden) {
+			return nil, status.Error(codes.PermissionDenied, usercopy.StrategyCreateForbidden())
+		}
 		return nil, auth.GRPCStatus(err)
 	}
 	strategies := repository.Strategy{Conn: s.pgx}
 	item, err := strategies.CreateOwned(ctx, account.ID, name, description)
 	if err != nil {
 		if errors.Is(err, auth.ErrAlreadyExists) {
-			return nil, auth.GRPCStatus(err)
+			return nil, status.Error(codes.AlreadyExists, usercopy.StrategyAlreadyExists(name))
 		}
 		return nil, status.Errorf(codes.Internal, "create strategy: %v", err)
 	}
@@ -95,11 +98,11 @@ func (s *StrategyServer) createVersionAuthed(
 	}
 	strategyID, err := auth.Resolve(ctx, s.pgx, account, auth.DomainStrategy, name, req.GetStrategyOwner(), auth.ActionTrigger)
 	if err != nil {
-		return nil, auth.GRPCStatus(err)
+		return nil, refuseVersionStrategy(name, err)
 	}
 	serviceID, err := auth.Resolve(ctx, s.pgx, account, auth.DomainService, image, req.GetServiceOwner(), auth.ActionRead)
 	if err != nil {
-		return nil, auth.GRPCStatus(err)
+		return nil, refuseVersionService(name, image, err)
 	}
 	versions := repository.Version{Conn: s.pgx}
 	version, err := versions.CreateForIDs(ctx, strategyID, serviceID, image, req.GetParameters())
@@ -110,6 +113,37 @@ func (s *StrategyServer) createVersionAuthed(
 		return nil, status.Error(codes.Internal, "create version returned nothing")
 	}
 	return &servicePb.CreateVersionResponse{Version: version}, nil
+}
+
+// refuseVersionStrategy maps a strategy resolve onto the version-add sentence.
+// Hidden and missing are the same NotFound sentence.
+func refuseVersionStrategy(name string, err error) error {
+	switch {
+	case errors.Is(err, auth.ErrNotFound), errors.Is(err, auth.ErrAccountNotFound), errors.Is(err, auth.ErrGrantNotFound):
+		return status.Error(codes.NotFound, usercopy.VersionStrategyMissing(name))
+	case errors.Is(err, auth.ErrForbidden):
+		return status.Error(codes.PermissionDenied, usercopy.VersionStrategyForbidden(name))
+	case errors.Is(err, auth.ErrNameAmbiguous):
+		return status.Error(codes.FailedPrecondition, usercopy.VersionStrategyAmbiguous(name))
+	default:
+		return auth.GRPCStatus(err)
+	}
+}
+
+// refuseVersionService maps a service resolve onto the version-add sentence.
+// A hidden or missing image is FailedPrecondition, the same sentence as an
+// image that was never registered. Auth on and auth off say the same thing.
+func refuseVersionService(name, image string, err error) error {
+	switch {
+	case errors.Is(err, auth.ErrNotFound), errors.Is(err, auth.ErrAccountNotFound), errors.Is(err, auth.ErrGrantNotFound):
+		return status.Error(codes.FailedPrecondition, usercopy.VersionImageMissing(name, image))
+	case errors.Is(err, auth.ErrForbidden):
+		return status.Error(codes.PermissionDenied, usercopy.VersionImageForbidden(name, image))
+	case errors.Is(err, auth.ErrNameAmbiguous):
+		return status.Error(codes.FailedPrecondition, usercopy.VersionImageAmbiguous(name, image))
+	default:
+		return auth.GRPCStatus(err)
+	}
 }
 
 func (s *StrategyServer) deleteStrategyAuthed(ctx context.Context, req *servicePb.DeleteStrategyRequest) (*servicePb.DeleteStrategyResponse, error) {

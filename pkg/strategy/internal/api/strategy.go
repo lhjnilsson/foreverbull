@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy/service"
@@ -99,7 +100,7 @@ func (s *StrategyServer) CreateStrategy(ctx context.Context, req *servicePb.Crea
 	}
 	name, ok := requiredText(req.GetName())
 	if !ok {
-		return nil, status.Error(codes.InvalidArgument, "name is required")
+		return nil, status.Error(codes.InvalidArgument, usercopy.StrategyCreateNeedsName())
 	}
 	description := optionalDescription(req.Description)
 	if environment.GetAuthEnabled() {
@@ -119,7 +120,7 @@ func (s *StrategyServer) CreateStrategy(ctx context.Context, req *servicePb.Crea
 
 func mapStrategyCreate(name string, err error) error {
 	if isUniqueViolation(err) {
-		return status.Errorf(codes.AlreadyExists, "strategy %q already exists", name)
+		return status.Error(codes.AlreadyExists, usercopy.StrategyAlreadyExists(name))
 	}
 	return status.Errorf(codes.Internal, "create strategy: %v", err)
 }
@@ -130,11 +131,11 @@ func (s *StrategyServer) CreateVersion(ctx context.Context, req *servicePb.Creat
 	}
 	name, ok := requiredText(req.GetStrategyName())
 	if !ok {
-		return nil, status.Error(codes.InvalidArgument, "strategy name is required")
+		return nil, status.Error(codes.InvalidArgument, usercopy.VersionNeedsStrategyName())
 	}
 	image, ok := requiredText(req.GetServiceImage())
 	if !ok {
-		return nil, status.Error(codes.InvalidArgument, "service image is required")
+		return nil, status.Error(codes.InvalidArgument, usercopy.VersionNeedsImage(name))
 	}
 	if environment.GetAuthEnabled() {
 		return s.createVersionAuthed(ctx, req, name, image)
@@ -143,11 +144,11 @@ func (s *StrategyServer) CreateVersion(ctx context.Context, req *servicePb.Creat
 	strategies := repository.Strategy{Conn: s.pgx}
 	if _, err := strategies.Get(ctx, name); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, status.Errorf(codes.NotFound, "strategy %q not found", name)
+			return nil, status.Error(codes.NotFound, usercopy.VersionStrategyMissing(name))
 		}
 		return nil, status.Errorf(codes.Internal, "get strategy: %v", err)
 	}
-	if err := s.requireServiceImage(ctx, image); err != nil {
+	if err := s.requireServiceImage(ctx, name, image); err != nil {
 		return nil, err
 	}
 
@@ -162,11 +163,11 @@ func (s *StrategyServer) CreateVersion(ctx context.Context, req *servicePb.Creat
 	return &servicePb.CreateVersionResponse{Version: version}, nil
 }
 
-func (s *StrategyServer) requireServiceImage(ctx context.Context, image string) error {
+func (s *StrategyServer) requireServiceImage(ctx context.Context, name, image string) error {
 	var found string
 	err := s.pgx.QueryRow(ctx, `SELECT image FROM service WHERE image=$1`, image).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return status.Errorf(codes.FailedPrecondition, "service image %q not found", image)
+		return status.Error(codes.FailedPrecondition, usercopy.VersionImageMissing(name, image))
 	}
 	if err != nil {
 		return status.Errorf(codes.Internal, "get service: %v", err)
@@ -179,11 +180,11 @@ func mapVersionCreate(name, image string, err error) error {
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
 		case "23505":
-			return status.Errorf(codes.AlreadyExists, "strategy %q version already exists", name)
+			return status.Error(codes.AlreadyExists, usercopy.VersionRevConflict(name, image))
 		case "23503":
-			return status.Errorf(codes.FailedPrecondition, "service image %q not found", image)
+			return status.Error(codes.FailedPrecondition, usercopy.VersionImageMissing(name, image))
 		case "23502":
-			return status.Errorf(codes.NotFound, "strategy %q not found", name)
+			return status.Error(codes.NotFound, usercopy.VersionStrategyMissing(name))
 		default:
 			return status.Errorf(codes.Internal, "create version: %v", err)
 		}
