@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
@@ -121,4 +122,71 @@ func mapStrategyCreate(name string, err error) error {
 		return status.Errorf(codes.AlreadyExists, "strategy %q already exists", name)
 	}
 	return status.Errorf(codes.Internal, "create strategy: %v", err)
+}
+
+func (s *StrategyServer) CreateVersion(ctx context.Context, req *servicePb.CreateVersionRequest) (*servicePb.CreateVersionResponse, error) {
+	if s.pgx == nil {
+		return nil, status.Error(codes.Internal, "strategy storage is not configured")
+	}
+	name, ok := requiredText(req.GetStrategyName())
+	if !ok {
+		return nil, status.Error(codes.InvalidArgument, "strategy name is required")
+	}
+	image, ok := requiredText(req.GetServiceImage())
+	if !ok {
+		return nil, status.Error(codes.InvalidArgument, "service image is required")
+	}
+	if environment.GetAuthEnabled() {
+		return s.createVersionAuthed(ctx, req, name, image)
+	}
+
+	strategies := repository.Strategy{Conn: s.pgx}
+	if _, err := strategies.Get(ctx, name); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, status.Errorf(codes.NotFound, "strategy %q not found", name)
+		}
+		return nil, status.Errorf(codes.Internal, "get strategy: %v", err)
+	}
+	if err := s.requireServiceImage(ctx, image); err != nil {
+		return nil, err
+	}
+
+	versions := repository.Version{Conn: s.pgx}
+	version, err := versions.Create(ctx, name, image, req.GetParameters())
+	if err != nil {
+		return nil, mapVersionCreate(name, image, err)
+	}
+	if version == nil {
+		return nil, status.Error(codes.Internal, "create version returned nothing")
+	}
+	return &servicePb.CreateVersionResponse{Version: version}, nil
+}
+
+func (s *StrategyServer) requireServiceImage(ctx context.Context, image string) error {
+	var found string
+	err := s.pgx.QueryRow(ctx, `SELECT image FROM service WHERE image=$1`, image).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return status.Errorf(codes.FailedPrecondition, "service image %q not found", image)
+	}
+	if err != nil {
+		return status.Errorf(codes.Internal, "get service: %v", err)
+	}
+	return nil
+}
+
+func mapVersionCreate(name, image string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "23505":
+			return status.Errorf(codes.AlreadyExists, "strategy %q version already exists", name)
+		case "23503":
+			return status.Errorf(codes.FailedPrecondition, "service image %q not found", image)
+		case "23502":
+			return status.Errorf(codes.NotFound, "strategy %q not found", name)
+		default:
+			return status.Errorf(codes.Internal, "create version: %v", err)
+		}
+	}
+	return status.Errorf(codes.Internal, "create version: %v", err)
 }

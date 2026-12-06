@@ -86,6 +86,32 @@ func (s *StrategyServer) createStrategyAuthed(ctx context.Context, name string, 
 	return &servicePb.CreateStrategyResponse{Strategy: item}, nil
 }
 
+func (s *StrategyServer) createVersionAuthed(
+	ctx context.Context, req *servicePb.CreateVersionRequest, name, image string,
+) (*servicePb.CreateVersionResponse, error) {
+	account, err := accountFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	strategyID, err := auth.Resolve(ctx, s.pgx, account, auth.DomainStrategy, name, req.GetStrategyOwner(), auth.ActionTrigger)
+	if err != nil {
+		return nil, auth.GRPCStatus(err)
+	}
+	serviceID, err := auth.Resolve(ctx, s.pgx, account, auth.DomainService, image, req.GetServiceOwner(), auth.ActionRead)
+	if err != nil {
+		return nil, auth.GRPCStatus(err)
+	}
+	versions := repository.Version{Conn: s.pgx}
+	version, err := versions.CreateForIDs(ctx, strategyID, serviceID, image, req.GetParameters())
+	if err != nil {
+		return nil, mapVersionCreate(name, image, err)
+	}
+	if version == nil {
+		return nil, status.Error(codes.Internal, "create version returned nothing")
+	}
+	return &servicePb.CreateVersionResponse{Version: version}, nil
+}
+
 func (s *StrategyServer) deleteStrategyAuthed(ctx context.Context, req *servicePb.DeleteStrategyRequest) (*servicePb.DeleteStrategyResponse, error) {
 	if s.pgx == nil {
 		return nil, status.Error(codes.Internal, "strategy storage is not configured")

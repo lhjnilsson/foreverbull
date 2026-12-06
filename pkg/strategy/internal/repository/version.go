@@ -2,10 +2,13 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	internal_pb "github.com/lhjnilsson/foreverbull/pkg/pb"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy"
@@ -29,6 +32,9 @@ type Version struct {
 }
 
 func (db *Version) Create(ctx context.Context, strategyName, serviceImage string, parameters *structpb.Struct) (*pb.Version, error) {
+	if environment.GetAuthEnabled() {
+		return nil, fmt.Errorf("create version by name is refused while AUTH_ENABLED=true")
+	}
 	params, err := parametersToJSON(parameters)
 	if err != nil {
 		return nil, err
@@ -44,6 +50,45 @@ func (db *Version) Create(ctx context.Context, strategyName, serviceImage string
 			$2, $3
 		) RETURNING id`,
 		strategyName, serviceImage, params,
+	).Scan(&id)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create strategy version: %w", err)
+	}
+
+	return db.Get(ctx, id)
+}
+
+// CreateForIDs inserts the next revision of one strategy against one service.
+// Auth-on calls this: strategy names are not unique, and strategy_version.service_id
+// is required. The name-based Create is refused in that mode.
+func (db *Version) CreateForIDs(ctx context.Context, strategyID, serviceID, serviceImage string, parameters *structpb.Struct) (*pb.Version, error) {
+	if !environment.GetAuthEnabled() {
+		return nil, fmt.Errorf("create version by id is refused while AUTH_ENABLED=false")
+	}
+	if strategyID == "" {
+		return nil, errors.New("strategy id is empty")
+	}
+	if serviceID == "" {
+		return nil, errors.New("service id is empty")
+	}
+	image := strings.TrimSpace(serviceImage)
+	if image == "" {
+		return nil, errors.New("service image is empty")
+	}
+	params, err := parametersToJSON(parameters)
+	if err != nil {
+		return nil, err
+	}
+
+	var id string
+	err = db.Conn.QueryRow(ctx, `
+		INSERT INTO strategy_version (strategy_id, rev, service_image, service_id, parameters)
+		VALUES (
+			$1,
+			(SELECT COALESCE(MAX(rev), 0) + 1 FROM strategy_version WHERE strategy_id = $1),
+			$2, $3, $4
+		) RETURNING id`,
+		strategyID, image, serviceID, params,
 	).Scan(&id)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create strategy version: %w", err)

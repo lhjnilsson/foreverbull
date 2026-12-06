@@ -37,6 +37,21 @@ func TestVersion(t *testing.T) {
 	suite.Run(t, new(VersionTest))
 }
 
+func (test *VersionTest) TestCreateRefusesNameLookupWhenAuthIsOn() {
+	test.T().Setenv(environment.AuthEnabled, "true")
+	versions := repository.Version{Conn: test.conn}
+	_, err := versions.Create(context.Background(), "mean-rev", "algo:local", nil)
+	test.Require().Error(err)
+	test.Contains(err.Error(), "AUTH_ENABLED=true")
+}
+
+func (test *VersionTest) TestCreateForIDsRefusesWhenAuthIsOff() {
+	versions := repository.Version{Conn: test.conn}
+	_, err := versions.CreateForIDs(context.Background(), "strategy-id", "service-id", "algo:local", nil)
+	test.Require().Error(err)
+	test.Contains(err.Error(), "AUTH_ENABLED=false")
+}
+
 func (test *VersionTest) TestCreateIncrementsRev() {
 	ctx := context.Background()
 	err := insertService(ctx, test.conn, "algo:local")

@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc/resolver"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 type recordingRunner struct {
@@ -323,6 +324,103 @@ func (test *StrategyServerTest) TestCreateStrategy() {
 	test.Run("storage is not configured", func() {
 		srv := api.NewStrategyServer(nil, nil, nil)
 		_, err := srv.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+		test.requireStatus(err, codes.Internal, "strategy storage is not configured")
+	})
+}
+
+func (test *StrategyServerTest) TestCreateVersion() {
+	test.Run("success", func() {
+		_, err := test.pgx.Exec(context.Background(), `INSERT INTO service (image, status) VALUES ($1, $2)`,
+			"algo:local", int(service.Service_Status_READY))
+		test.Require().NoError(err)
+		_, err = test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+		test.Require().NoError(err)
+
+		params, err := structpb.NewStruct(map[string]any{"lookback": 20.0})
+		test.Require().NoError(err)
+		rsp, err := test.client.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: " mean-rev ",
+			ServiceImage: " algo:local ",
+			Parameters:   params,
+		})
+		test.Require().NoError(err)
+		got := rsp.GetVersion()
+		test.Equal(int32(1), got.GetRev())
+		test.Equal("mean-rev", got.GetStrategyName())
+		test.Equal("algo:local", got.GetServiceImage())
+		test.NotEmpty(got.GetId())
+		test.NotNil(got.GetCreatedAt())
+		test.InEpsilon(20.0, got.GetParameters().GetFields()["lookback"].GetNumberValue(), 1e-9)
+
+		second, err := test.client.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: "mean-rev",
+			ServiceImage: "algo:local",
+		})
+		test.Require().NoError(err)
+		test.Equal(int32(2), second.GetVersion().GetRev())
+		test.NotEqual(got.GetId(), second.GetVersion().GetId())
+	})
+
+	test.Run("image need not be READY", func() {
+		_, err := test.pgx.Exec(context.Background(), `INSERT INTO service (image, status) VALUES ($1, $2)`,
+			"algo:local", int(service.Service_Status_CREATED))
+		test.Require().NoError(err)
+		_, err = test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+		test.Require().NoError(err)
+
+		rsp, err := test.client.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: "mean-rev",
+			ServiceImage: "algo:local",
+		})
+		test.Require().NoError(err)
+		test.Equal(int32(1), rsp.GetVersion().GetRev())
+	})
+
+	test.Run("blank name and image", func() {
+		srv := api.NewStrategyServer(test.pgx, nil, nil)
+		_, err := srv.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: "",
+			ServiceImage: "algo:local",
+		})
+		test.requireStatus(err, codes.InvalidArgument, "strategy name is required")
+
+		_, err = test.client.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: "   ",
+			ServiceImage: "algo:local",
+		})
+		test.requireStatus(err, codes.InvalidArgument, "strategy name is required")
+
+		_, err = srv.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: "mean-rev",
+			ServiceImage: "   ",
+		})
+		test.requireStatus(err, codes.InvalidArgument, "service image is required")
+	})
+
+	test.Run("unknown strategy", func() {
+		_, err := test.client.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: "missing",
+			ServiceImage: "algo:local",
+		})
+		test.requireStatus(err, codes.NotFound, `strategy "missing" not found`)
+	})
+
+	test.Run("unknown image", func() {
+		_, err := test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+		test.Require().NoError(err)
+		_, err = test.client.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: "mean-rev",
+			ServiceImage: "missing:image",
+		})
+		test.requireStatus(err, codes.FailedPrecondition, `service image "missing:image" not found`)
+	})
+
+	test.Run("storage is not configured", func() {
+		srv := api.NewStrategyServer(nil, nil, nil)
+		_, err := srv.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: "mean-rev",
+			ServiceImage: "algo:local",
+		})
 		test.requireStatus(err, codes.Internal, "strategy storage is not configured")
 	})
 }
