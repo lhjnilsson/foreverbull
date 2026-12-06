@@ -270,16 +270,70 @@ func recvAll(stream grpc.ServerStreamingClient[servicePb.CreateExperimentRespons
 	}
 }
 
-func (test *StrategyServerTest) TestCreateStrategyUnimplemented() {
-	test.Run("unimplemented", func() {
-		_, err := test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{
-			Name: "mean-rev",
+func (test *StrategyServerTest) TestCreateStrategy() {
+	test.Run("success", func() {
+		description := "  mean reversion  "
+		rsp, err := test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{
+			Name:        " mean-rev ",
+			Description: &description,
 		})
-		test.Require().Error(err)
-		st, ok := status.FromError(err)
-		test.True(ok)
-		test.Equal(codes.Unimplemented, st.Code())
+		test.Require().NoError(err)
+		got := rsp.GetStrategy()
+		test.Equal("mean-rev", got.GetName())
+		test.Equal("mean reversion", got.GetDescription())
+		test.NotEmpty(got.GetId())
+		test.NotNil(got.GetCreatedAt())
+
+		loaded, err := test.client.GetStrategy(context.Background(), &servicePb.GetStrategyRequest{Name: "mean-rev"})
+		test.Require().NoError(err)
+		test.Equal(got.GetId(), loaded.GetStrategy().GetId())
+		test.Equal("mean reversion", loaded.GetStrategy().GetDescription())
 	})
+
+	test.Run("blank description is omitted", func() {
+		blank := "   "
+		rsp, err := test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{
+			Name:        "mean-rev",
+			Description: &blank,
+		})
+		test.Require().NoError(err)
+		test.Nil(rsp.GetStrategy().Description)
+	})
+
+	test.Run("blank name", func() {
+		srv := api.NewStrategyServer(test.pgx, nil, nil)
+		_, err := srv.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: ""})
+		test.requireStatus(err, codes.InvalidArgument, "name is required")
+
+		_, err = test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "   "})
+		test.requireStatus(err, codes.InvalidArgument, "name is required")
+	})
+
+	test.Run("duplicate name", func() {
+		_, err := test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+		test.Require().NoError(err)
+		_, err = test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+		test.requireStatus(err, codes.AlreadyExists, `strategy "mean-rev" already exists`)
+
+		loaded, err := test.client.GetStrategy(context.Background(), &servicePb.GetStrategyRequest{Name: "mean-rev"})
+		test.Require().NoError(err)
+		test.Equal("mean-rev", loaded.GetStrategy().GetName())
+	})
+
+	test.Run("storage is not configured", func() {
+		srv := api.NewStrategyServer(nil, nil, nil)
+		_, err := srv.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+		test.requireStatus(err, codes.Internal, "strategy storage is not configured")
+	})
+}
+
+func (test *StrategyServerTest) requireStatus(err error, code codes.Code, message string) {
+	test.T().Helper()
+	test.Require().Error(err)
+	st, ok := status.FromError(err)
+	test.True(ok)
+	test.Equal(code, st.Code())
+	test.Equal(message, st.Message())
 }
 
 func (test *StrategyServerTest) TestCreateExperiment() {

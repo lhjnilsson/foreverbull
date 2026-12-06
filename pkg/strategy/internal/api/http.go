@@ -15,7 +15,7 @@ import (
 )
 
 // StrategyHTTP is the in-process read API for GET /api/strategies.
-// *StrategyServer satisfies it. CreateStrategy is unimplemented and is not part of this API.
+// *StrategyServer satisfies it. POST /api/strategies inserts through StrategyWriter.
 type StrategyHTTP interface {
 	ListStrategies(context.Context, *servicePb.ListStrategiesRequest) (*servicePb.ListStrategiesResponse, error)
 	GetStrategy(context.Context, *servicePb.GetStrategyRequest) (*servicePb.GetStrategyResponse, error)
@@ -24,7 +24,7 @@ type StrategyHTTP interface {
 var _ StrategyHTTP = (*StrategyServer)(nil)
 
 // StrategyWriter is the stored-strategy insert. *repository.Strategy satisfies it.
-// Description is omitted (nil). The unimplemented CreateStrategy RPC is not this method.
+// Description is omitted (nil). CreateStrategy calls Create, or CreateOwned when auth is on.
 type StrategyWriter interface {
 	Create(ctx context.Context, name string, description *string) (*pb.Strategy, error)
 }
@@ -38,7 +38,7 @@ type strategyRoutes struct {
 
 // RegisterHTTP mounts strategy reads and create on mux.
 // The handler calls StrategyServer and the strategy repository in-process and does not dial gRPC.
-// A nil writer leaves POST unmounted. CreateStrategy stays unimplemented.
+// A nil writer leaves POST unmounted.
 func RegisterHTTP(mux *http.ServeMux, strategies StrategyHTTP, writer StrategyWriter) {
 	if mux == nil || strategies == nil {
 		return
@@ -55,6 +55,26 @@ type strategyCreateBody struct {
 	Name string `json:"name"`
 }
 
+// requiredText trims a name or image. POST /api/strategies and the create
+// RPCs both refuse the blank result, so a space-only value is not stored.
+func requiredText(raw string) (string, bool) {
+	text := strings.TrimSpace(raw)
+	return text, text != ""
+}
+
+// optionalDescription stores a trimmed description, or nil when the caller
+// omitted it or sent only spaces. An empty string is not a description.
+func optionalDescription(raw *string) *string {
+	if raw == nil {
+		return nil
+	}
+	text := strings.TrimSpace(*raw)
+	if text == "" {
+		return nil
+	}
+	return &text
+}
+
 func (h strategyRoutes) create(w http.ResponseWriter, r *http.Request) {
 	if h.writer == nil {
 		web.WriteError(w, errors.New("strategy writer is not configured"))
@@ -65,8 +85,8 @@ func (h strategyRoutes) create(w http.ResponseWriter, r *http.Request) {
 		web.BadRequest(w)
 		return
 	}
-	name := strings.TrimSpace(body.Name)
-	if name == "" {
+	name, ok := requiredText(body.Name)
+	if !ok {
 		web.BadRequest(w)
 		return
 	}
