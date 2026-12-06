@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
@@ -85,6 +86,10 @@ func (h serviceRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item, err := h.store.Create(r.Context(), image)
+	if isUniqueViolation(err) {
+		h.registerAgain(w, r, image, "")
+		return
+	}
 	if err != nil {
 		web.WriteError(w, err)
 		return
@@ -93,7 +98,7 @@ func (h serviceRoutes) create(w http.ResponseWriter, r *http.Request) {
 		web.WriteError(w, errors.New("create service returned nothing"))
 		return
 	}
-	if !h.queueStart(w, r, image) {
+	if !h.queueStart(w, r, image, nil) {
 		return
 	}
 	web.WriteMessage(w, item)
@@ -159,6 +164,10 @@ func (h serviceRoutes) createOwned(w http.ResponseWriter, r *http.Request, image
 		return
 	}
 	item, err := owned.CreateOwned(r.Context(), account.ID, image)
+	if errors.Is(err, auth.ErrAlreadyExists) {
+		h.registerAgain(w, r, image, account.ID)
+		return
+	}
 	if err != nil {
 		auth.WriteHTTP(w, err)
 		return
@@ -167,7 +176,7 @@ func (h serviceRoutes) createOwned(w http.ResponseWriter, r *http.Request, image
 		web.WriteError(w, errors.New("create service returned nothing"))
 		return
 	}
-	if !h.queueStart(w, r, image) {
+	if !h.queueStart(w, r, image, nil) {
 		return
 	}
 	web.WriteMessage(w, item)
@@ -196,24 +205,90 @@ var errServiceStartNotWired = errors.New("service start is not configured")
 
 // queueStart publishes the start. The response is the sentence. The log
 // keeps the cause, including both failures when the row cannot be removed.
-func (h serviceRoutes) queueStart(w http.ResponseWriter, r *http.Request, image string) bool {
+// restore, when set, puts an existing row back to ERROR instead of deleting it.
+func (h serviceRoutes) queueStart(w http.ResponseWriter, r *http.Request, image string, restore func() error) bool {
 	err := h.publishStart(r.Context(), image)
 	if err == nil {
 		return true
 	}
-	delErr := h.removeCreated(r.Context(), image)
 	cause := err
 	sentence := usercopy.ServiceStartNotQueued(image)
 	if errors.Is(err, errServiceStartNotWired) {
 		sentence = usercopy.ServiceStartNotWired(image)
 	}
-	if delErr != nil {
-		cause = errors.Join(err, delErr)
+	var undoErr error
+	if restore != nil {
+		undoErr = restore()
+	} else {
+		undoErr = h.removeCreated(r.Context(), image)
+	}
+	if undoErr != nil {
+		cause = errors.Join(err, undoErr)
 		sentence = usercopy.ServiceStartNotRemoved(image)
 	}
 	log.Error().Err(cause).Str("image", image).Msg("service start was not queued")
 	web.ServerSentence(w, sentence)
 	return false
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+type interviewClaimer interface {
+	ClaimInterview(ctx context.Context, image string) (*repository.InterviewRestart, error)
+	ClaimOwnedInterview(ctx context.Context, ownerID, image string) (*repository.InterviewRestart, error)
+	RestoreInterviewError(ctx context.Context, image, previous string) error
+	RestoreOwnedInterviewError(ctx context.Context, ownerID, image, previous string) error
+}
+
+func (h serviceRoutes) registerAgain(w http.ResponseWriter, r *http.Request, image, ownerID string) {
+	claimer, ok := h.store.(interviewClaimer)
+	if !ok {
+		web.WriteError(w, errors.New("service store cannot register again"))
+		return
+	}
+	var restart *repository.InterviewRestart
+	var err error
+	if ownerID == "" {
+		restart, err = claimer.ClaimInterview(r.Context(), image)
+	} else {
+		restart, err = claimer.ClaimOwnedInterview(r.Context(), ownerID, image)
+	}
+	if err != nil {
+		h.writeClaimError(w, image, err)
+		return
+	}
+	if restart == nil || restart.Service == nil {
+		web.WriteError(w, errors.New("register again returned nothing"))
+		return
+	}
+	restore := func() error {
+		if ownerID == "" {
+			return claimer.RestoreInterviewError(r.Context(), image, restart.PreviousError)
+		}
+		return claimer.RestoreOwnedInterviewError(r.Context(), ownerID, image, restart.PreviousError)
+	}
+	if !h.queueStart(w, r, image, restore) {
+		return
+	}
+	web.WriteMessage(w, restart.Service)
+}
+
+func (h serviceRoutes) writeClaimError(w http.ResponseWriter, image string, err error) {
+	switch {
+	case errors.Is(err, repository.ErrServiceAlreadyReady):
+		web.Conflict(w, usercopy.ServiceAlreadyReady(image))
+	case errors.Is(err, repository.ErrServiceBeingChecked):
+		web.Conflict(w, usercopy.ServiceBeingChecked(image))
+	case errors.Is(err, repository.ErrServiceNotFound), errors.Is(err, auth.ErrNotFound):
+		web.NotFound(w)
+	case errors.Is(err, auth.ErrForbidden):
+		web.Forbidden(w)
+	default:
+		web.WriteError(w, err)
+	}
 }
 
 func (h serviceRoutes) publishStart(ctx context.Context, image string) error {

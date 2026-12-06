@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	internal_pb "github.com/lhjnilsson/foreverbull/pkg/pb"
@@ -16,6 +17,19 @@ import (
 // ErrServiceNotFound is a service image with no row. Any other read error
 // is not "not found".
 var ErrServiceNotFound = errors.New("service not found")
+
+// ErrServiceAlreadyReady is a second register of an image whose check finished.
+var ErrServiceAlreadyReady = errors.New("service already ready")
+
+// ErrServiceBeingChecked is a second register while a check is still in progress.
+var ErrServiceBeingChecked = errors.New("service being checked")
+
+// InterviewRestart is an ERROR row claimed for another check.
+// PreviousError is the reason that was cleared, so a failed queue can put it back.
+type InterviewRestart struct {
+	Service       *pb.Service
+	PreviousError string
+}
 
 const ServiceTable = `CREATE TABLE IF NOT EXISTS service (
 image text PRIMARY KEY,
@@ -297,11 +311,19 @@ func (db *Service) FinishStatus(ctx context.Context, image string, status pb.Ser
 	return db.execStatus(ctx, image, status, statusErr, true, pb.Service_Status_INTERVIEW)
 }
 
-// MarkStartError sets ERROR only while the row is still CREATED.
-// A start that fails does so before the check is marked INTERVIEW.
+// MarkStartError sets ERROR while the row is CREATED or INTERVIEW.
+// A first start fails from CREATED. A start after re-register fails from
+// INTERVIEW, because the claim already moved the row. READY is left as it is.
 // changed is false when the row has already moved on.
 func (db *Service) MarkStartError(ctx context.Context, image, text string) (bool, error) {
-	return db.execStatus(ctx, image, pb.Service_Status_ERROR, errors.New(text), true, pb.Service_Status_CREATED)
+	tag, err := db.Conn.Exec(ctx,
+		`UPDATE service SET status=$2, error=$3 WHERE image=$1 AND (status=$4 OR status=$5)`,
+		image, pb.Service_Status_ERROR, text, pb.Service_Status_CREATED, pb.Service_Status_INTERVIEW,
+	)
+	if err != nil {
+		return false, fmt.Errorf("failed to update status: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // execStatus writes the status. limited requires the row to currently be
@@ -346,6 +368,150 @@ func (db *Service) execStatus(ctx context.Context, image string, status pb.Servi
 		return changed > 0, nil
 	}
 	return true, nil
+}
+
+// ClaimInterview moves an ERROR row to INTERVIEW and clears its reason.
+// One of two concurrent callers wins. The other gets the status the row has now.
+func (db *Service) ClaimInterview(ctx context.Context, image string) (*InterviewRestart, error) {
+	return db.claimInterview(ctx, image, "")
+}
+
+// ClaimOwnedInterview is ClaimInterview for the caller's own row.
+// Another owner's row with the same image is left alone.
+func (db *Service) ClaimOwnedInterview(ctx context.Context, ownerID, image string) (*InterviewRestart, error) {
+	if ownerID == "" {
+		return nil, errors.New("account id is empty")
+	}
+	return db.claimInterview(ctx, image, ownerID)
+}
+
+func (db *Service) claimInterview(ctx context.Context, image, ownerID string) (*InterviewRestart, error) {
+	previous, claimed, err := claimErrorRow(ctx, db.Conn, image, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
+		return nil, db.refusedClaim(ctx, image, ownerID)
+	}
+	service, err := db.serviceAfterClaim(ctx, image, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	return &InterviewRestart{Service: service, PreviousError: previous}, nil
+}
+
+func (db *Service) serviceAfterClaim(ctx context.Context, image, ownerID string) (*pb.Service, error) {
+	if ownerID == "" {
+		return db.Get(ctx, image)
+	}
+	var id string
+	err := db.Conn.QueryRow(ctx, `SELECT id FROM service WHERE image = $1 AND owner_id = $2`, image, ownerID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrServiceNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get service: %w", err)
+	}
+	return db.GetByID(ctx, id)
+}
+
+func (db *Service) refusedClaim(ctx context.Context, image, ownerID string) error {
+	status, err := db.currentStatus(ctx, image, ownerID)
+	if err != nil {
+		return err
+	}
+	if status == pb.Service_Status_READY {
+		return ErrServiceAlreadyReady
+	}
+	return ErrServiceBeingChecked
+}
+
+// RestoreInterviewError puts an ERROR reason back when the new check could not be queued.
+// It changes a row only while it is still INTERVIEW, so a finished check is left as it is.
+func (db *Service) RestoreInterviewError(ctx context.Context, image, previous string) error {
+	return db.restoreInterviewError(ctx, image, "", previous)
+}
+
+// RestoreOwnedInterviewError is RestoreInterviewError for the caller's row.
+func (db *Service) RestoreOwnedInterviewError(ctx context.Context, ownerID, image, previous string) error {
+	if ownerID == "" {
+		return errors.New("account id is empty")
+	}
+	return db.restoreInterviewError(ctx, image, ownerID, previous)
+}
+
+func (db *Service) restoreInterviewError(ctx context.Context, image, ownerID, previous string) error {
+	var previousArg any
+	if previous != "" {
+		previousArg = previous
+	}
+	query := `UPDATE service SET status = $2, error = $3 WHERE image = $1 AND status = $4`
+	args := []any{image, pb.Service_Status_ERROR, previousArg, pb.Service_Status_INTERVIEW}
+	if ownerID != "" {
+		query += ` AND owner_id = $5`
+		args = append(args, ownerID)
+	}
+	tag, err := db.Conn.Exec(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("failed to restore service status: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("failed to restore service status")
+	}
+	return nil
+}
+
+func (db *Service) currentStatus(ctx context.Context, image, ownerID string) (pb.Service_Status_Status, error) {
+	query := `SELECT status FROM service WHERE image = $1`
+	args := []any{image}
+	if ownerID != "" {
+		query += ` AND owner_id = $2`
+		args = append(args, ownerID)
+	}
+	var status int32
+	err := db.Conn.QueryRow(ctx, query, args...).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrServiceNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to get service: %w", err)
+	}
+	return pb.Service_Status_Status(status), nil
+}
+
+func claimErrorRow(ctx context.Context, conn postgres.Query, image, ownerID string) (string, bool, error) {
+	query := `WITH old AS (
+		SELECT image, error FROM service WHERE image = $1 AND status = $3 FOR UPDATE
+	)
+	UPDATE service AS s
+	SET status = $2, error = NULL
+	FROM old
+	WHERE s.image = old.image
+	RETURNING old.error`
+	args := []any{image, pb.Service_Status_INTERVIEW, pb.Service_Status_ERROR}
+	if ownerID != "" {
+		query = `WITH old AS (
+			SELECT image, error FROM service WHERE image = $1 AND owner_id = $4 AND status = $3 FOR UPDATE
+		)
+		UPDATE service AS s
+		SET status = $2, error = NULL
+		FROM old
+		WHERE s.image = old.image AND s.owner_id = $4
+		RETURNING old.error`
+		args = append(args, ownerID)
+	}
+	var previous *string
+	err := conn.QueryRow(ctx, query, args...).Scan(&previous)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("failed to claim service: %w", err)
+	}
+	if previous == nil {
+		return "", true, nil
+	}
+	return *previous, true, nil
 }
 
 func (db *Service) List(ctx context.Context) ([]*pb.Service, error) {

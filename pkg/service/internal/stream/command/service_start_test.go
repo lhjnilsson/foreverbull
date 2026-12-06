@@ -269,7 +269,7 @@ func TestServiceStartStoresErrorWhenTheCommandContextIsCanceled(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, pb.Service_Status_ERROR, status)
 	require.Equal(t, usercopy.ServiceDidNotRun(image, container.ServiceRunningWait), text)
-	require.Contains(t, conn.execs[len(conn.execs)-1].sql, "AND status=")
+	require.Contains(t, conn.execs[len(conn.execs)-1].sql, "status=$4 OR status=$5")
 	eng.AssertNumberOfCalls(t, "Remove", 1)
 }
 
@@ -291,6 +291,38 @@ func TestServiceStartReadyWriteLeavesAMovedRow(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, pb.Service_Status_READY, status)
 	require.NotNil(t, conn.storedAlgorithm())
+}
+
+func TestServiceStartAfterReregisterRecordsTheError(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/acme/algo:local"
+	conn := &recordingConn{
+		image:        image,
+		rowStatus:    pb.Service_Status_INTERVIEW,
+		rowStatusSet: true,
+	}
+	eng := new(container.MockEngine)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(&container.NotRunningError{Name: "worker-1"})
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.ErrorContains(t, err, usercopy.ServiceDidNotRun(image, container.ServiceRunningWait))
+
+	status, text, ok := conn.statusUpdate()
+	require.True(t, ok)
+	require.Equal(t, pb.Service_Status_ERROR, status)
+	require.Equal(t, usercopy.ServiceDidNotRun(image, container.ServiceRunningWait), text)
+	var sawOpen bool
+	for _, call := range conn.execs {
+		if !strings.Contains(call.sql, "status=$4 OR status=$5") {
+			continue
+		}
+		sawOpen = true
+		require.Equal(t, pb.Service_Status_CREATED, call.args[3])
+		require.Equal(t, pb.Service_Status_INTERVIEW, call.args[4])
+	}
+	require.True(t, sawOpen)
 }
 
 func TestServiceStartJoinsARemoveErrorAndStillStoresError(t *testing.T) {
@@ -376,6 +408,18 @@ func (c *recordingConn) Exec(ctx context.Context, sql string, args ...any) (pgco
 	}
 	if c.failAlgorithm && strings.Contains(sql, "SET algorithm") {
 		return pgconn.CommandTag{}, errors.New("disk full")
+	}
+	if strings.Contains(sql, "status=$4 OR status=$5") {
+		current := c.currentStatus()
+		open := current == pb.Service_Status_CREATED || current == pb.Service_Status_INTERVIEW
+		if c.refuseFinish || !open {
+			c.execs = append(c.execs, execCall{sql: sql, args: args})
+			return pgconn.NewCommandTag("UPDATE 0"), nil
+		}
+		c.rowStatus = args[1].(pb.Service_Status_Status)
+		c.rowStatusSet = true
+		c.execs = append(c.execs, execCall{sql: sql, args: args})
+		return pgconn.NewCommandTag("UPDATE 1"), nil
 	}
 	limited := strings.Contains(sql, "AND status=")
 	if limited && (c.refuseFinish || c.currentStatus() != args[len(args)-1].(pb.Service_Status_Status)) {
