@@ -379,3 +379,59 @@ func (test *ExperimentTest) TestMigrateExperimentBacktestAddsForeignKey() {
 		VALUES ($1, $2, 'missing-backtest')`, version.StrategyId, version.Id)
 	test.Require().ErrorContains(err, "strategy_experiment")
 }
+
+func (test *ExperimentTest) TestResultCommittedNeedsTheBasisAndAPeriod() {
+	ctx := context.Background()
+	_, version, err := createStrategyAndVersion(ctx, test.conn, "mean-rev", "algo:local", nil)
+	test.Require().NoError(err)
+	test.Require().NoError(insertBacktest(ctx, test.conn, "spy"))
+	executionID, err := insertExecution(ctx, test.conn, "spy")
+	test.Require().NoError(err)
+
+	experiments := repository.Experiment{Conn: test.conn}
+	experiment, err := experiments.Create(ctx, version.Id, "spy")
+	test.Require().NoError(err)
+	test.Require().NoError(experiments.UpdateStatus(ctx, experiment.Id, pb.Experiment_RUNNING, nil))
+	test.Require().NoError(experiments.SetExecutionID(ctx, experiment.Id, executionID))
+
+	committed, err := experiments.ResultCommitted(ctx, executionID)
+	test.Require().NoError(err)
+	test.False(committed)
+
+	test.Require().NoError(insertPeriod(ctx, test.conn, executionID, "2020-01-02", 1000, 0, 0, nil, nil))
+	committed, err = experiments.ResultCommitted(ctx, executionID)
+	test.Require().NoError(err)
+	test.False(committed)
+
+	_, err = test.conn.Exec(ctx, `DELETE FROM backtest_execution_period WHERE backtest_execution=$1`, executionID)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `
+		UPDATE backtest_execution
+		SET return_basis='total', foreign_dividends_gross=0
+		WHERE id=$1`, executionID)
+	test.Require().NoError(err)
+	committed, err = experiments.ResultCommitted(ctx, executionID)
+	test.Require().NoError(err)
+	test.False(committed)
+
+	test.Require().NoError(insertPeriod(ctx, test.conn, executionID, "2020-01-02", 1000, 0, 0, nil, nil))
+	committed, err = experiments.ResultCommitted(ctx, executionID)
+	test.Require().NoError(err)
+	test.True(committed)
+
+	wrote, err := experiments.CompleteIfRunning(ctx, experiment.Id)
+	test.Require().NoError(err)
+	test.True(wrote)
+	got, err := experiments.Get(ctx, experiment.Id)
+	test.Require().NoError(err)
+	test.Equal(pb.Experiment_COMPLETED, got.Status)
+	test.Empty(got.GetError())
+
+	wrote, err = experiments.FailIfRunning(ctx, experiment.Id, "should not replace a finished run")
+	test.Require().NoError(err)
+	test.False(wrote)
+	got, err = experiments.Get(ctx, experiment.Id)
+	test.Require().NoError(err)
+	test.Equal(pb.Experiment_COMPLETED, got.Status)
+	test.Empty(got.GetError())
+}
