@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -94,15 +95,48 @@ func (test *ServiceTest) TestUpdateStatus() {
 	_, err := services.Create(ctx, "image")
 	test.Require().NoError(err)
 
+	err = services.UpdateStatus(ctx, "image", pb.Service_Status_INTERVIEW, nil)
+	test.Require().NoError(err)
 	err = services.UpdateStatus(ctx, "image", pb.Service_Status_READY, nil)
 	test.Require().NoError(err)
 
 	service, err := services.Get(ctx, "image")
 	test.Require().NoError(err)
 	test.Equal("image", service.Image)
-	test.Len(service.Statuses, 2)
+	test.Len(service.Statuses, 3)
 	test.Equal(pb.Service_Status_READY.String(), service.Statuses[0].Status.String())
-	test.Equal(pb.Service_Status_CREATED.String(), service.Statuses[1].Status.String())
+	test.Equal(pb.Service_Status_INTERVIEW.String(), service.Statuses[1].Status.String())
+	test.Equal(pb.Service_Status_CREATED.String(), service.Statuses[2].Status.String())
+}
+
+func (test *ServiceTest) TestFinishStatusLeavesARowThatMoved() {
+	ctx := context.Background()
+	services := &repository.Service{Conn: test.conn}
+	_, err := services.Create(ctx, "image")
+	test.Require().NoError(err)
+
+	changed, err := services.FinishStatus(ctx, "image", pb.Service_Status_READY, nil)
+	test.Require().NoError(err)
+	test.False(changed)
+	service, err := services.Get(ctx, "image")
+	test.Require().NoError(err)
+	test.Len(service.Statuses, 1)
+	test.Equal(pb.Service_Status_CREATED.String(), service.Statuses[0].Status.String())
+
+	test.Require().NoError(services.UpdateStatus(ctx, "image", pb.Service_Status_INTERVIEW, nil))
+	changed, err = services.FinishStatus(ctx, "image", pb.Service_Status_READY, nil)
+	test.Require().NoError(err)
+	test.True(changed)
+
+	changed, err = services.FinishStatus(ctx, "image", pb.Service_Status_ERROR, errors.New("late"))
+	test.Require().NoError(err)
+	test.False(changed)
+	var status int32
+	var reason *string
+	err = test.conn.QueryRow(ctx, `SELECT status, error FROM service WHERE image = 'image'`).Scan(&status, &reason)
+	test.Require().NoError(err)
+	test.Equal(int32(pb.Service_Status_READY), status)
+	test.Nil(reason)
 }
 
 func (test *ServiceTest) TestList() {

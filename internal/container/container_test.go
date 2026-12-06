@@ -81,6 +81,8 @@ func TestStartCreatesLabeledPodWithBrokerEnv(t *testing.T) {
 	require.False(t, envSet(env, "STORAGE_ACCESS_KEY"))
 	require.False(t, envSet(env, "STORAGE_SECRET_KEY"))
 	require.Equal(t, corev1.RestartPolicyNever, pod.Spec.RestartPolicy)
+	require.NotNil(t, pod.Spec.TerminationGracePeriodSeconds)
+	require.Equal(t, servicePodGraceSeconds, *pod.Spec.TerminationGracePeriodSeconds)
 	require.NotNil(t, pod.Spec.EnableServiceLinks)
 	require.False(t, *pod.Spec.EnableServiceLinks)
 	require.Empty(t, pod.Spec.ServiceAccountName)

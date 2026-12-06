@@ -2,8 +2,11 @@ package command_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,24 +28,66 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-func TestServiceStartRecordsReadyWhenThePodIsRunning(t *testing.T) {
+func TestServiceStartStoresTheAlgorithmThenMarksReady(t *testing.T) {
 	t.Setenv(environment.ServicesStartEnabled, "true")
 	const image = "ghcr.io/lhjnilsson/zipline:local"
-	conn := &recordingConn{image: image}
+	algo := &pb.Algorithm{
+		FilePath:  "algo.py",
+		Functions: []*pb.Algorithm_Function{{Name: "handle_data"}},
+	}
+	host, port := startInfoServer(t, algo, nil)
+	conn := &recordingConn{image: image, host: host, port: port}
 	eng := new(container.MockEngine)
-	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
+	pod := new(container.MockContainer)
+	pod.On("GetConnectionString").Return(net.JoinHostPort(host, strconv.Itoa(int(port))), nil)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(pod, nil)
 	eng.On("WaitRunning", mock.Anything, "worker-1").Return(nil)
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
 
 	require.NoError(t, command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1")))
 
+	writes := conn.serviceStatuses()
+	require.Len(t, writes, 2)
+	require.Equal(t, pb.Service_Status_INTERVIEW, writes[0].status)
+	require.Empty(t, writes[0].text)
+	require.Equal(t, pb.Service_Status_READY, writes[1].status)
+	require.Empty(t, writes[1].text)
+	require.True(t, conn.insertedInstance())
+	stored := conn.storedAlgorithm()
+	require.NotNil(t, stored)
+	require.Equal(t, "algo.py", stored.GetFilePath())
+	require.Len(t, stored.GetFunctions(), 1)
+	require.Equal(t, "handle_data", stored.GetFunctions()[0].GetName())
+	require.GreaterOrEqual(t, algorithmExecIndex(conn), 0)
+	require.GreaterOrEqual(t, statusExecIndex(conn, pb.Service_Status_READY), 0)
+	require.Less(t, algorithmExecIndex(conn), statusExecIndex(conn, pb.Service_Status_READY))
+	eng.AssertNumberOfCalls(t, "Remove", 1)
+}
+
+func TestServiceStartDoesNotMarkReadyWhenTheAlgorithmHasNoFunctions(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	host, port := startInfoServer(t, &pb.Algorithm{FilePath: "algo.py"}, nil)
+	conn := &recordingConn{image: image, host: host, port: port}
+	eng := new(container.MockEngine)
+	pod := new(container.MockContainer)
+	pod.On("GetConnectionString").Return(net.JoinHostPort(host, strconv.Itoa(int(port))), nil)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(pod, nil)
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(nil)
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.EqualError(t, err, usercopy.InterviewNoFunctions())
+
 	status, text, ok := conn.statusUpdate()
 	require.True(t, ok)
-	require.Equal(t, pb.Service_Status_READY, status)
-	require.Empty(t, text)
-	require.True(t, conn.insertedInstance())
-	eng.AssertNumberOfCalls(t, "Start", 1)
-	eng.AssertNumberOfCalls(t, "WaitRunning", 1)
-	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
+	require.Equal(t, pb.Service_Status_ERROR, status)
+	require.Equal(t, usercopy.InterviewNoFunctions(), text)
+	require.Nil(t, conn.storedAlgorithm())
+	for _, write := range conn.serviceStatuses() {
+		require.NotEqual(t, pb.Service_Status_READY, write.status)
+	}
+	eng.AssertNumberOfCalls(t, "Remove", 1)
 }
 
 func TestServiceStartRecordsThePullSentence(t *testing.T) {
@@ -182,12 +227,14 @@ func TestServiceStartDoesNotRemoveWhenThePodAlreadyExists(t *testing.T) {
 	eng.AssertNotCalled(t, "WaitRunning", mock.Anything, mock.Anything)
 }
 
-func TestServiceStartRemovesThePodWhenReadyStatusFails(t *testing.T) {
+func TestServiceStartRemovesThePodWhenTheStatusUpdateFails(t *testing.T) {
 	t.Setenv(environment.ServicesStartEnabled, "true")
 	const image = "ghcr.io/lhjnilsson/zipline:local"
 	conn := &recordingConn{image: image, failReady: true}
 	eng := new(container.MockEngine)
-	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
+	pod := new(container.MockContainer)
+	pod.On("GetConnectionString").Return("10.0.0.8:50055", nil)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(pod, nil)
 	eng.On("WaitRunning", mock.Anything, "worker-1").Return(nil)
 	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
 
@@ -199,6 +246,51 @@ func TestServiceStartRemovesThePodWhenReadyStatusFails(t *testing.T) {
 	require.Equal(t, pb.Service_Status_ERROR, status)
 	require.Equal(t, usercopy.ServiceStartInternal(image), text)
 	eng.AssertNumberOfCalls(t, "Remove", 1)
+}
+
+func TestServiceStartStoresErrorWhenTheCommandContextIsCanceled(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image}
+	ctx, cancel := context.WithCancel(context.Background())
+	eng := new(container.MockEngine)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(&container.NotRunningError{Name: "worker-1"}).Run(func(mock.Arguments) {
+		cancel()
+	})
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil).Run(func(args mock.Arguments) {
+		require.NoError(t, args.Get(0).(context.Context).Err())
+	})
+
+	err := command.ServiceStart(ctx, startMessage(t, conn, eng, image, "worker-1"))
+	require.ErrorContains(t, err, usercopy.ServiceDidNotRun(image, container.ServiceRunningWait))
+
+	status, text, ok := conn.statusUpdate()
+	require.True(t, ok)
+	require.Equal(t, pb.Service_Status_ERROR, status)
+	require.Equal(t, usercopy.ServiceDidNotRun(image, container.ServiceRunningWait), text)
+	require.Contains(t, conn.execs[len(conn.execs)-1].sql, "AND status=")
+	eng.AssertNumberOfCalls(t, "Remove", 1)
+}
+
+func TestServiceStartReadyWriteLeavesAMovedRow(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	algo := &pb.Algorithm{FilePath: "algo.py", Functions: []*pb.Algorithm_Function{{Name: "handle_data"}}}
+	host, port := startInfoServer(t, algo, nil)
+	conn := &recordingConn{image: image, host: host, port: port, refuseFinish: true}
+	eng := new(container.MockEngine)
+	pod := new(container.MockContainer)
+	pod.On("GetConnectionString").Return(net.JoinHostPort(host, strconv.Itoa(int(port))), nil)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(pod, nil)
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(nil)
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
+
+	require.NoError(t, command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1")))
+	status, _, ok := conn.statusUpdate()
+	require.True(t, ok)
+	require.Equal(t, pb.Service_Status_READY, status)
+	require.NotNil(t, conn.storedAlgorithm())
 }
 
 func TestServiceStartJoinsARemoveErrorAndStillStoresError(t *testing.T) {
@@ -239,16 +331,28 @@ type execCall struct {
 }
 
 type recordingConn struct {
-	image          string
-	execs          []execCall
-	failInstance   bool
-	failReady      bool
-	missingService bool
+	image           string
+	execs           []execCall
+	failInstance    bool
+	failReady       bool
+	failAlgorithm   bool
+	missingService  bool
+	instanceMissing bool
+	host            string
+	port            int32
+	instanceStatus  pb.Instance_Status_Status
+	rowStatus       pb.Service_Status_Status
+	rowStatusSet    bool
+	// refuseFinish makes an ERROR or READY write that names the current status change nothing.
+	refuseFinish bool
 }
 
 func (c *recordingConn) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
 	if strings.Contains(sql, "service_instance") {
-		return &oneRow{scan: instanceScan(c.image)}, nil
+		if c.instanceMissing {
+			return &oneRow{empty: true}, nil
+		}
+		return &oneRow{scan: c.scanInstance}, nil
 	}
 	if c.missingService {
 		return &oneRow{empty: true}, nil
@@ -260,29 +364,84 @@ func (c *recordingConn) QueryRow(context.Context, string, ...any) pgx.Row {
 	return errRow{err: errors.New("query row is not used")}
 }
 
-func (c *recordingConn) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (c *recordingConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if ctx.Err() != nil {
+		return pgconn.CommandTag{}, ctx.Err()
+	}
 	if c.failInstance && strings.Contains(sql, "INSERT INTO service_instance") {
 		return pgconn.CommandTag{}, errors.New("insert failed")
 	}
 	if c.failReady && strings.Contains(sql, "UPDATE service SET status") && !strings.Contains(sql, "error=") {
 		return pgconn.CommandTag{}, errors.New("status update failed")
 	}
+	if c.failAlgorithm && strings.Contains(sql, "SET algorithm") {
+		return pgconn.CommandTag{}, errors.New("disk full")
+	}
+	limited := strings.Contains(sql, "AND status=")
+	if limited && (c.refuseFinish || c.currentStatus() != args[len(args)-1].(pb.Service_Status_Status)) {
+		c.execs = append(c.execs, execCall{sql: sql, args: args})
+		return pgconn.NewCommandTag("UPDATE 0"), nil
+	}
+	if strings.Contains(sql, "UPDATE service SET status") {
+		c.rowStatus = args[1].(pb.Service_Status_Status)
+		c.rowStatusSet = true
+	}
 	c.execs = append(c.execs, execCall{sql: sql, args: args})
 	return pgconn.NewCommandTag("UPDATE 1"), nil
 }
 
-func (c *recordingConn) statusUpdate() (pb.Service_Status_Status, string, bool) {
+func (c *recordingConn) currentStatus() pb.Service_Status_Status {
+	if !c.rowStatusSet {
+		return pb.Service_Status_CREATED
+	}
+	return c.rowStatus
+}
+
+type serviceStatusWrite struct {
+	status pb.Service_Status_Status
+	text   string
+}
+
+func (c *recordingConn) serviceStatuses() []serviceStatusWrite {
+	out := make([]serviceStatusWrite, 0)
 	for _, call := range c.execs {
 		if !strings.Contains(call.sql, "UPDATE service SET status") {
 			continue
 		}
-		status := call.args[1].(pb.Service_Status_Status)
-		if len(call.args) < 3 {
-			return status, "", true
+		write := serviceStatusWrite{status: call.args[1].(pb.Service_Status_Status)}
+		if strings.Contains(call.sql, "error=") && len(call.args) >= 3 {
+			write.text = call.args[2].(string)
 		}
-		return status, call.args[2].(string), true
+		out = append(out, write)
 	}
-	return 0, "", false
+	return out
+}
+
+func (c *recordingConn) statusUpdate() (pb.Service_Status_Status, string, bool) {
+	writes := c.serviceStatuses()
+	if len(writes) == 0 {
+		return 0, "", false
+	}
+	last := writes[len(writes)-1]
+	return last.status, last.text, true
+}
+
+func (c *recordingConn) storedAlgorithm() *pb.Algorithm {
+	for _, call := range c.execs {
+		if !strings.Contains(call.sql, "SET algorithm") {
+			continue
+		}
+		raw, ok := call.args[1].([]byte)
+		if !ok {
+			return nil
+		}
+		algo := &pb.Algorithm{}
+		if err := json.Unmarshal(raw, algo); err != nil {
+			return nil
+		}
+		return algo
+	}
+	return nil
 }
 
 func (c *recordingConn) insertedInstance() bool {
@@ -332,16 +491,28 @@ func serviceScan(image string) func(...any) error {
 	}
 }
 
-func instanceScan(image string) func(...any) error {
-	return func(dest ...any) error {
-		*dest[0].(*string) = "worker-1"
-		copied := image
-		*dest[1].(**string) = &copied
+func (c *recordingConn) scanInstance(dest ...any) error {
+	*dest[0].(*string) = "worker-1"
+	copied := c.image
+	*dest[1].(**string) = &copied
+	if c.host == "" {
 		*dest[2].(**string) = nil
-		*dest[3].(**int32) = nil
-		*dest[4].(*pb.Instance_Status_Status) = pb.Instance_Status_CREATED
-		*dest[5].(**string) = nil
-		*dest[6].(*time.Time) = time.Unix(2, 0).UTC()
-		return nil
+	} else {
+		host := c.host
+		*dest[2].(**string) = &host
 	}
+	if c.port == 0 {
+		*dest[3].(**int32) = nil
+	} else {
+		port := c.port
+		*dest[3].(**int32) = &port
+	}
+	status := c.instanceStatus
+	if status == 0 {
+		status = pb.Instance_Status_CREATED
+	}
+	*dest[4].(*pb.Instance_Status_Status) = status
+	*dest[5].(**string) = nil
+	*dest[6].(*time.Time) = time.Unix(2, 0).UTC()
+	return nil
 }

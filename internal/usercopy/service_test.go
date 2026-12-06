@@ -75,6 +75,35 @@ func TestServiceStartNotWired(t *testing.T) {
 	)
 }
 
+func TestInterviewSentencesArePlaceholders(t *testing.T) {
+	sentences := []string{
+		usercopy.InterviewInstanceMissing(),
+		usercopy.InterviewNoInfo(),
+		usercopy.InterviewUnreachable(),
+		usercopy.InterviewNoFunctions(),
+		usercopy.InterviewNotStored(),
+		usercopy.InterviewTimedOut(),
+		usercopy.InterviewInstanceDown(),
+		usercopy.InterviewNotStopped(),
+		usercopy.InterviewNotReady(),
+	}
+	for _, sentence := range sentences {
+		require.NotEmpty(t, sentence)
+		require.NotContains(t, sentence, "127.0.0.1")
+		require.NotContains(t, sentence, "postgres://")
+		require.NotContains(t, sentence, "rpc error")
+	}
+	require.Equal(t, "Couldn't find the worker for this service, so the service isn't ready.", usercopy.InterviewInstanceMissing())
+	require.Equal(t, "The worker didn't report an algorithm, so the service isn't ready.", usercopy.InterviewNoInfo())
+	require.Equal(t, "Couldn't reach the worker, so the service isn't ready.", usercopy.InterviewUnreachable())
+	require.Equal(t, "The worker's algorithm has no functions, so the service isn't ready.", usercopy.InterviewNoFunctions())
+	require.Equal(t, "Couldn't save the worker's algorithm, so the service isn't ready.", usercopy.InterviewNotStored())
+	require.Equal(t, "The worker didn't answer in time, so the service isn't ready.", usercopy.InterviewTimedOut())
+	require.Equal(t, "The worker stopped before it reported an algorithm, so the service isn't ready.", usercopy.InterviewInstanceDown())
+	require.Equal(t, "Couldn't stop the worker after reading its algorithm, so the service isn't ready.", usercopy.InterviewNotStopped())
+	require.Equal(t, "Couldn't mark the service ready after saving its algorithm, so the service isn't ready.", usercopy.InterviewNotReady())
+}
+
 func TestServiceImageHasCredentialsDoesNotEchoTheReference(t *testing.T) {
 	sentence := usercopy.ServiceImageHasCredentials()
 	require.Equal(t,
