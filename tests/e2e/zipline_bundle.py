@@ -553,23 +553,18 @@ def _bundle_mismatch(label: str, left_rows: list, right_rows: list, skip: set[st
 
 
 def _position_items(value) -> list:
-    if isinstance(value, dict):
-        return list(value.values())
+    """One session from ``frame_from_parquet``: a list of dicts, already decoded."""
     return _cell_list(value)
 
 
 def _position_view(item) -> dict:
-    """sid, symbol, amount, cost basis and last sale price, compared with ==."""
-    asset = _asset(item)
-    if _has(asset, "symbol"):
-        sid = _sid(asset)
-        symbol = _symbol(asset)
-    else:
-        sid = int(asset)
-        symbol = str(_get(item, "symbol"))
+    """sid, symbol, amount, cost basis and last sale price, compared with ==.
+
+    The reader stores an asset as an int ``sid`` with ``symbol`` beside it.
+    """
     return {
-        "sid": sid,
-        "symbol": symbol,
+        "sid": _record_sid(item),
+        "symbol": _record_symbol(item),
         "amount": _get(item, "amount"),
         "cost_basis": _get(item, "cost_basis"),
         "last_sale_price": _get(item, "last_sale_price"),
