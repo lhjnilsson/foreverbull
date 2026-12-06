@@ -192,6 +192,10 @@ func (s *StrategyServer) createExperimentAuthed(
 	if err := s.serviceReadyByVersion(ctx, version); err != nil {
 		return err
 	}
+	algorithm, err := stream.InterviewedAlgorithm(ctx, s.pgx, version.GetServiceImage(), version.GetId(), req.GetStrategyName())
+	if err != nil {
+		return err
+	}
 
 	rsp := &servicePb.CreateExperimentResponse{
 		QUEUED:    &common.Step{State: common.State_STATE_UNSPECIFIED},
@@ -230,6 +234,10 @@ func (s *StrategyServer) createExperimentAuthed(
 		BacktestName: req.GetBacktestName(),
 		BacktestID:   backtestID,
 		ServiceImage: version.GetServiceImage(),
+		Algorithm:    algorithm,
+		RecordPod: func(ctx context.Context, name string) error {
+			return experiments.SetPodName(ctx, experiment.GetId(), name)
+		},
 	})
 	if out != nil && out.ExecutionID != "" {
 		if err := experiments.SetExecutionID(ctx, experiment.GetId(), out.ExecutionID); err != nil {

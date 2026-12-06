@@ -17,10 +17,58 @@ const (
 	CauseStartNotSent = "fbull couldn't be told the run had started"
 )
 
+// ExperimentAlgorithmMissing is the refusal when the service has no
+// interviewed algorithm, so the experiment is not started. image is the
+// service image. strategy is the strategy name, used in the command. An
+// empty name leaves the command out.
+func ExperimentAlgorithmMissing(image, strategy string) string {
+	lead := fmt.Sprintf("The experiment wasn't started because service %q has no stored algorithm, so there's nothing to run. "+
+		"Register the image again on the Services page, wait until it shows READY, ", image)
+	name := strings.TrimSpace(strategy)
+	if name == "" {
+		return lead + "then run the experiment again with the same options."
+	}
+	return lead + fmt.Sprintf("then run `fbull strategy experiment %s` again with the same options.", name)
+}
+
 // ExperimentCommand is the command that runs an experiment of strategy on
 // backtest.
 func ExperimentCommand(strategy, backtest string) string {
 	return fmt.Sprintf("fbull strategy experiment %s --backtest %s", strategy, backtest)
+}
+
+// ExperimentServiceNotStarted is the sentence when the strategy service
+// did not start or did not answer, and the cause is not an image pull or
+// a pod that exited. strategy, backtest, and image are the stored values.
+func ExperimentServiceNotStarted(strategy, backtest, image string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': the service for image '%s' didn't start or didn't answer, so the experiment is marked FAILED and no result was saved. "+
+		"Run `fbenv status` to check that the environment is running, then run `%s` again with the same options. If it fails again, please report it at %s with this message.",
+		strategy, image, ExperimentCommand(strategy, backtest), IssuesURL)
+}
+
+// BacktestServiceNotStarted is the sentence when a backtest execution
+// starts a service directly, with no strategy. The execution table has no
+// status, so the sentence does not say the run was marked FAILED.
+func BacktestServiceNotStarted(backtest, image string) string {
+	return fmt.Sprintf("Couldn't run backtest '%s': the service for image '%s' didn't start or didn't answer, so no result was saved. "+
+		"Run `fbenv status` to check that the environment is running, then run the backtest again with the same options. If it fails again, please report it at %s with this message.",
+		backtest, image, IssuesURL)
+}
+
+// ExperimentInterrupted is the sentence when a restart finds an experiment
+// that was still running. The strategy pod was stopped.
+func ExperimentInterrupted(strategy, backtest string) string {
+	return fmt.Sprintf("foreverbull restarted before experiment '%s' finished, so it's marked FAILED and no result was saved. "+
+		"Run `%s` again with the same options to run it.",
+		strategy, ExperimentCommand(strategy, backtest))
+}
+
+// ExperimentInterruptedNotStopped is ExperimentInterrupted when that pod
+// could not be stopped.
+func ExperimentInterruptedNotStopped(strategy, backtest string) string {
+	return fmt.Sprintf("foreverbull restarted before experiment '%s' finished, so it's marked FAILED, no result was saved, and its service may still be running. "+
+		"Run `%s` again with the same options to run it. A service left running is a bug in foreverbull. %s",
+		strategy, ExperimentCommand(strategy, backtest), ReportIt)
 }
 
 // ExperimentRunFailed is the sentence for an experiment that couldn't run.

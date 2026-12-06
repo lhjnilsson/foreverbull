@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS strategy_experiment (
 	execution_id text REFERENCES backtest_execution(id),
 	status int NOT NULL DEFAULT 0,
 	error text,
+	pod_name text,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 	completed_at TIMESTAMPTZ,
 	CONSTRAINT strategy_experiment_backtest_name_fkey
@@ -248,6 +249,70 @@ func (db *Experiment) Complete(ctx context.Context, id string) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StatusWriteTimeout)
 	defer cancel()
 	return db.UpdateStatus(writeCtx, id, pb.Experiment_COMPLETED, nil)
+}
+
+// SetPodName records the strategy pod before it is created, so a restart
+// can stop it. The write is detached from ctx, like SetExecutionID.
+func (db *Experiment) SetPodName(ctx context.Context, id, name string) error {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StatusWriteTimeout)
+	defer cancel()
+	_, err := db.Conn.Exec(writeCtx, `UPDATE strategy_experiment SET pod_name=$2 WHERE id=$1`, id, name)
+	if err != nil {
+		return fmt.Errorf("failed to set experiment pod name: %w", err)
+	}
+	return nil
+}
+
+// RunningExperiment is an experiment a restart found still running.
+type RunningExperiment struct {
+	ID          string
+	Strategy    string
+	Backtest    string
+	PodName     string
+	ExecutionID string
+}
+
+// ListRunning returns experiments whose status is RUNNING.
+func (db *Experiment) ListRunning(ctx context.Context) ([]RunningExperiment, error) {
+	rows, err := db.Conn.Query(ctx, `
+		SELECT e.id, s.name, COALESCE(e.backtest_name, ''), COALESCE(e.pod_name, ''), COALESCE(e.execution_id, '')
+		FROM strategy_experiment e
+		JOIN strategy s ON s.id = e.strategy_id
+		WHERE e.status = $1
+		ORDER BY e.created_at ASC`, pb.Experiment_RUNNING)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list running experiments: %w", err)
+	}
+	defer rows.Close()
+	var listed []RunningExperiment
+	for rows.Next() {
+		var row RunningExperiment
+		if err := rows.Scan(&row.ID, &row.Strategy, &row.Backtest, &row.PodName, &row.ExecutionID); err != nil {
+			return nil, fmt.Errorf("failed to read a running experiment: %w", err)
+		}
+		listed = append(listed, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to list running experiments: %w", err)
+	}
+	return listed, nil
+}
+
+// FailIfRunning marks the experiment FAILED only while it is RUNNING.
+// A row that already finished is left as it is. wrote is false when no
+// row changed.
+func (db *Experiment) FailIfRunning(ctx context.Context, id, sentence string) (bool, error) {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StatusWriteTimeout)
+	defer cancel()
+	tag, err := db.Conn.Exec(writeCtx, `
+		UPDATE strategy_experiment
+		SET status=$2, error=$3, completed_at=NOW()
+		WHERE id=$1 AND status=$4`,
+		id, pb.Experiment_FAILED, sentence, pb.Experiment_RUNNING)
+	if err != nil {
+		return false, fmt.Errorf("failed to mark experiment %s failed: %w", id, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // SetExecutionID records the run's execution on the experiment. Like

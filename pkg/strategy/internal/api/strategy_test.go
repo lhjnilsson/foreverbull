@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	internalGrpc "github.com/lhjnilsson/foreverbull/internal/grpc"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/finance"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
 	common "github.com/lhjnilsson/foreverbull/pkg/pb"
@@ -197,6 +199,11 @@ func (test *StrategyServerTest) seedVersion(name, image string, status service.S
 	_, err := test.pgx.Exec(ctx, `INSERT INTO service (image, status) VALUES ($1, $2)`, image, int(status))
 	test.Require().NoError(err)
 
+	test.storeAlgorithm(image, &service.Algorithm{
+		FilePath:  "/algo.py",
+		Functions: []*service.Algorithm_Function{{Name: "handle_data", ParallelExecution: true}},
+	})
+
 	strategies := repository.Strategy{Conn: test.pgx}
 	_, err = strategies.Create(ctx, name, nil)
 	test.Require().NoError(err)
@@ -205,6 +212,14 @@ func (test *StrategyServerTest) seedVersion(name, image string, status service.S
 	version, err := versions.Create(ctx, name, image, nil)
 	test.Require().NoError(err)
 	return version
+}
+
+func (test *StrategyServerTest) storeAlgorithm(image string, algo *service.Algorithm) {
+	test.T().Helper()
+	raw, err := json.Marshal(algo)
+	test.Require().NoError(err)
+	_, err = test.pgx.Exec(context.Background(), `UPDATE service SET algorithm=$2 WHERE image=$1`, image, raw)
+	test.Require().NoError(err)
 }
 
 func (test *StrategyServerTest) insertBacktest(name string) {
@@ -523,6 +538,71 @@ func (test *StrategyServerTest) TestCreateExperiment() {
 		test.ElementsMatch([]string{"spy", "eu"}, names)
 	})
 
+	test.Run("interviewed algorithm reaches the run", func() {
+		version := test.seedVersion("mean-rev", "algo:local", service.Service_Status_READY)
+		test.storeAlgorithm("algo:local", &service.Algorithm{
+			FilePath:  "/rebalance.py",
+			Functions: []*service.Algorithm_Function{{Name: "rebalance", ParallelExecution: true}},
+		})
+		test.insertBacktest("spy")
+		executionID := test.insertExecution("spy")
+
+		test.launcher.On("Run", mock.Anything, mock.MatchedBy(func(in ss.RunInput) bool {
+			functions := in.Algorithm.GetFunctions()
+			return in.BacktestName == "spy" && in.ServiceImage == "algo:local" &&
+				len(functions) == 1 && functions[0].GetName() == "rebalance" &&
+				in.Algorithm.GetFilePath() == "/rebalance.py"
+		})).Return(&ss.RunOutput{ExecutionID: executionID}, nil)
+
+		stream, err := test.client.CreateExperiment(context.Background(), &servicePb.CreateExperimentRequest{
+			StrategyName: "mean-rev",
+			VersionId:    version.Id,
+			BacktestName: "spy",
+		})
+		test.Require().NoError(err)
+		msgs, err := recvAll(stream)
+		test.Require().NoError(err)
+		test.Equal(pb.Experiment_COMPLETED, msgs[len(msgs)-1].GetExperiment().GetStatus())
+		test.launcher.AssertExpectations(test.T())
+	})
+
+	test.Run("service has no algorithm", func() {
+		version := test.seedVersion("mean-rev", "algo:local", service.Service_Status_READY)
+		_, err := test.pgx.Exec(context.Background(), `UPDATE service SET algorithm = NULL WHERE image = $1`, "algo:local")
+		test.Require().NoError(err)
+		test.insertBacktest("spy")
+
+		stream, err := test.client.CreateExperiment(context.Background(), &servicePb.CreateExperimentRequest{
+			StrategyName: "mean-rev",
+			VersionId:    version.Id,
+			BacktestName: "spy",
+		})
+		test.Require().NoError(err)
+		_, err = stream.Recv()
+		test.requireStatus(err, codes.FailedPrecondition, "The experiment wasn't started because service \"algo:local\" has no stored algorithm, so there's nothing to run. "+
+			"Register the image again on the Services page, wait until it shows READY, "+
+			"then run `fbull strategy experiment mean-rev` again with the same options.")
+		test.launcher.AssertNotCalled(test.T(), "Run", mock.Anything, mock.Anything)
+	})
+
+	test.Run("algorithm with no functions", func() {
+		version := test.seedVersion("mean-rev", "algo:local", service.Service_Status_READY)
+		test.storeAlgorithm("algo:local", &service.Algorithm{FilePath: "/empty.py"})
+		test.insertBacktest("spy")
+
+		stream, err := test.client.CreateExperiment(context.Background(), &servicePb.CreateExperimentRequest{
+			StrategyName: "mean-rev",
+			VersionId:    version.Id,
+			BacktestName: "spy",
+		})
+		test.Require().NoError(err)
+		_, err = stream.Recv()
+		test.requireStatus(err, codes.FailedPrecondition, "The experiment wasn't started because service \"algo:local\" has no stored algorithm, so there's nothing to run. "+
+			"Register the image again on the Services page, wait until it shows READY, "+
+			"then run `fbull strategy experiment mean-rev` again with the same options.")
+		test.launcher.AssertNotCalled(test.T(), "Run", mock.Anything, mock.Anything)
+	})
+
 	test.Run("service not ready", func() {
 		version := test.seedVersion("mean-rev", "algo:local", service.Service_Status_CREATED)
 		test.insertBacktest("spy")
@@ -584,6 +664,30 @@ func (test *StrategyServerTest) TestCreateExperiment() {
 		test.Equal(codes.Internal, st.Code())
 		test.Equal("Couldn't run experiment 'mean-rev': the backtest run failed. Run `fbenv status` to check that "+
 			"the environment is running, then run `fbull strategy experiment mean-rev --backtest spy` again.", st.Message())
+	})
+
+	test.Run("service start sentence is what the client and the row show", func() {
+		sentence := usercopy.ExperimentServiceNotStarted("mean-rev", "spy", "algo:local")
+		version := test.seedVersion("mean-rev", "algo:local", service.Service_Status_READY)
+		test.insertBacktest("spy")
+		test.launcher.On("Run", mock.Anything, mock.Anything).Return(nil, errors.New(sentence)).Once()
+
+		stream, err := test.client.CreateExperiment(context.Background(), &servicePb.CreateExperimentRequest{
+			StrategyName: "mean-rev",
+			VersionId:    version.Id,
+			BacktestName: "spy",
+		})
+		test.Require().NoError(err)
+		msgs, err := recvAll(stream)
+		test.Require().Error(err)
+		last := msgs[len(msgs)-1]
+		test.Equal(sentence, last.GetRUNNING().GetMessage())
+		test.Equal(sentence, last.GetExperiment().GetError())
+		test.NotContains(last.GetRUNNING().GetMessage(), "forbidden")
+		test.NotContains(last.GetRUNNING().GetMessage(), "serviceaccount")
+		test.NotContains(last.GetRUNNING().GetMessage(), "dial tcp")
+		test.NotContains(last.GetExperiment().GetError(), "50055")
+		test.NotContains(last.GetExperiment().GetError(), "also removing")
 	})
 
 	test.Run("version by rev", func() {

@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,6 +13,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/repository"
 	ss "github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream/dependency"
+	"google.golang.org/grpc/status"
 )
 
 func ExperimentRun(ctx context.Context, msg stream.Message) error {
@@ -45,10 +47,23 @@ func ExperimentRun(ctx context.Context, msg stream.Message) error {
 		return experiments.Fail(ctx, experiment.Id, fmt.Errorf("get experiment version: %w", err))
 	}
 
+	algorithm, algoErr := ss.InterviewedAlgorithm(ctx, db, version.ServiceImage, version.Id, experiment.GetStrategyName())
+	if algoErr != nil {
+		cause := algoErr
+		if st, ok := status.FromError(algoErr); ok {
+			cause = errors.New(st.Message())
+		}
+		return experiments.Fail(ctx, experiment.Id, cause)
+	}
 	runInput := ss.RunInput{
 		ExperimentID: experiment.Id,
-		BacktestName: experiment.BacktestName,
+		StrategyName: experiment.GetStrategyName(),
+		BacktestName: experiment.GetBacktestName(),
 		ServiceImage: version.ServiceImage,
+		Algorithm:    algorithm,
+		RecordPod: func(ctx context.Context, name string) error {
+			return experiments.SetPodName(ctx, experiment.Id, name)
+		},
 	}
 	if environment.GetAuthEnabled() {
 		backtestID, idErr := experiments.BacktestID(ctx, experiment.Id)

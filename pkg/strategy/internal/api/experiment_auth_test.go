@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -119,6 +120,13 @@ func authedStrategy(t *testing.T) (*pgxpool.Pool, auth.Account, *pb.Version) {
 	err = pool.QueryRow(ctx, `INSERT INTO service (image, status, owner_id) VALUES ('algo:local', $1, $2) RETURNING id`,
 		int(service.Service_Status_READY), owner).Scan(&serviceID)
 	require.NoError(t, err)
+	raw, err := json.Marshal(&service.Algorithm{
+		FilePath:  "/algo.py",
+		Functions: []*service.Algorithm_Function{{Name: "handle_data"}},
+	})
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE service SET algorithm = $2 WHERE id = $1`, serviceID, raw)
+	require.NoError(t, err)
 	var versionID string
 	err = pool.QueryRow(ctx, `
 		WITH s AS (INSERT INTO strategy (name, owner_id) VALUES ('mean-rev', $1) RETURNING id)
@@ -181,6 +189,26 @@ func TestCreateExperimentAuthedRunningNotSent(t *testing.T) {
 		`SELECT status, error FROM strategy_experiment WHERE version_id = $1`, version.GetId()).Scan(&state, &stored))
 	require.Equal(t, int(pb.Experiment_FAILED), state)
 	require.Equal(t, "send running: client went away", stored)
+}
+
+func TestCreateExperimentAuthedRefusesAServiceWithNoAlgorithm(t *testing.T) {
+	pool, account, version := authedStrategy(t)
+	_, err := pool.Exec(context.Background(), `UPDATE service SET algorithm = NULL WHERE image = 'algo:local'`)
+	require.NoError(t, err)
+	ctx := auth.WithAccount(context.Background(), account)
+	launcher := new(ss.MockExperimentLauncher)
+	server := &StrategyServer{pgx: pool, launcher: launcher}
+
+	err = server.createExperimentAuthed(&servicePb.CreateExperimentRequest{
+		StrategyName: "mean-rev", VersionId: version.GetId(), BacktestName: "spy",
+	}, experimentStream{ctx: ctx})
+	st, ok := status.FromError(err)
+	require.True(t, ok)
+	require.Equal(t, codes.FailedPrecondition, st.Code())
+	require.Equal(t, "The experiment wasn't started because service \"algo:local\" has no stored algorithm, so there's nothing to run. "+
+		"Register the image again on the Services page, wait until it shows READY, "+
+		"then run `fbull strategy experiment mean-rev` again with the same options.", st.Message())
+	launcher.AssertNotCalled(t, "Run", mock.Anything, mock.Anything)
 }
 
 // failingRunner can't start a deployment loop.

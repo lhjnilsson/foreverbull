@@ -160,5 +160,9 @@ func CreateTables(ctx context.Context, conn *pgxpool.Pool) error {
 		return fmt.Errorf("strategy_deployment markets_checked: %w", err)
 	}
 
+	if _, err := conn.Exec(ctx, `ALTER TABLE strategy_experiment ADD COLUMN IF NOT EXISTS pod_name text`); err != nil {
+		return fmt.Errorf("strategy_experiment pod_name: %w", err)
+	}
+
 	return MigrateExperimentBacktest(ctx, conn)
 }

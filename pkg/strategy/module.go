@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
@@ -43,8 +44,10 @@ var Module = fx.Options( //nolint: gochecknoglobals
 		func(conn *pgxpool.Pool) backtest.Store {
 			return backtest.NewStore(conn)
 		},
-		func(store backtest.Store, eventStream stream.Stream) ss.ExperimentLauncher {
-			return ss.NewSessionLauncher(store, eventStream)
+		func(store backtest.Store, eventStream stream.Stream, runtime container.Engine) ss.ExperimentLauncher {
+			launcher := ss.NewSessionLauncher(store, eventStream)
+			launcher.Workers = runtime
+			return launcher
 		},
 		func(conn *pgxpool.Pool) runner.Clock {
 			return runner.NewCalendarClock(conn)

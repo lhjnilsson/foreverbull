@@ -9,8 +9,10 @@ import (
 	"strings"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
+	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/internal/web"
 	backtestpb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
 	servicepb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
@@ -103,11 +105,7 @@ func (h executionRoutes) start(w http.ResponseWriter, r *http.Request) {
 		Algorithm:    algorithm,
 	})
 	if err != nil {
-		if errors.Is(err, stream.ErrBacktestMissing) {
-			web.NotFound(w)
-			return
-		}
-		web.WriteError(w, err)
+		writeExecutionStartError(w, name, serviceImage, err)
 		return
 	}
 	writeStarted(w, name, out)
@@ -182,14 +180,39 @@ func (h executionRoutes) startOwned(w http.ResponseWriter, r *http.Request, name
 		Algorithm:    stored.GetAlgorithm(),
 	})
 	if err != nil {
-		if errors.Is(err, stream.ErrBacktestMissing) {
-			web.NotFound(w)
-			return
-		}
-		web.WriteError(w, err)
+		writeExecutionStartError(w, name, serviceImage, err)
 		return
 	}
 	writeStarted(w, name, out)
+}
+
+// writeExecutionStartError shows a fixed start sentence. Any other cause
+// stays off the response.
+func writeExecutionStartError(w http.ResponseWriter, backtest, image string, err error) {
+	if errors.Is(err, stream.ErrBacktestMissing) {
+		web.NotFound(w)
+		return
+	}
+	text := err.Error()
+	switch text {
+	case usercopy.BacktestServiceNotStarted(backtest, image),
+		usercopy.ServiceImagePull(image),
+		usercopy.ServiceDidNotRun(image, container.ServiceRunningWait):
+		encoded, encErr := json.Marshal(struct {
+			Error string `json:"error"`
+		}{Error: text})
+		if encErr != nil {
+			web.WriteError(w, encErr)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		if _, writeErr := w.Write(encoded); writeErr != nil {
+			return
+		}
+		return
+	}
+	web.WriteError(w, err)
 }
 
 func writeStarted(w http.ResponseWriter, name string, out *stream.RunOutput) {
