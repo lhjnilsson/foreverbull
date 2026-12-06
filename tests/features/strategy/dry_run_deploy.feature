@@ -3,13 +3,6 @@ Feature: Dry-run paper deployment
 
   # The empty-portfolio dry-run log line is not covered: a deployment
   # waits for the next exchange close, which the suite cannot advance.
-  # The experiment step, not this scenario, is the strict expected
-  # failure. It xfails only when the command exits 1 and the output
-  # contains "The backtest run stopped early. Try again, or run
-  # `fbenv status`." Any other failure fails the scenario. A pass
-  # means the empty-algorithm bug looks fixed and the guard should
-  # be removed. Nightly run 47641262195.
-  # Expected: the experiment completes and the command exits 0.
   Scenario: A dry-run paper deployment starts without a trading profile and sends no orders
     Given foreverbull is running
     And a service is registered
