@@ -239,6 +239,18 @@ for env_name in POSTGRES_PASSWORD MINIO_ROOT_PASSWORD MINIO_SECRET; do
   fi
 done
 
+# Two brokers would both mark an interrupted service check ERROR.
+if output="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set replicaCount=2 2>&1)"; then
+  echo "chart must refuse replicaCount greater than 1" >&2
+  exit 1
+fi
+if ! grep -Fq 'replicaCount must be 0 or 1' <<< "${output}"; then
+  echo "replicaCount refusal must name the single-broker sweep" >&2
+  echo "${output}" >&2
+  exit 1
+fi
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set replicaCount=0 >/dev/null
+
 # hostPort is networking only: the public defaults must stop the
 # install with or without it, unless allowDefaults is explicit.
 for hostport in false true; do
@@ -951,6 +963,10 @@ for doc_path in "${deploy_docs}"/*; do
       fi
       if [[ "${name}" == "grafana" ]] && ! grep -Fq 'fsGroup: 472' "${doc_path}"; then
         echo "grafana must keep fsGroup 472" >&2
+        exit 1
+      fi
+      if [[ "${name}" == "foreverbull" ]] && ! grep -Fq 'type: Recreate' "${doc_path}"; then
+        echo "broker deployment must use Recreate" >&2
         exit 1
       fi
       case "${name}" in

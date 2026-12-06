@@ -101,9 +101,24 @@ func InterviewInstanceDown() string {
 	return "The image stopped before it reported its algorithm, so the service isn't ready. Check that the image starts your algorithm without an error, rebuild it, then register it again."
 }
 
+// imageMayStillBeRunning is the clause a check adds when its pod could not be stopped.
+const imageMayStillBeRunning = "and that image may still be running"
+
 // InterviewNotStopped is the ERROR text when the worker could not be stopped after its algorithm was read.
 func InterviewNotStopped() string {
-	return "foreverbull saved the image's algorithm but couldn't stop the image it started to check it, so the service isn't ready, and that image may still be running. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+	return "foreverbull saved the image's algorithm but couldn't stop the image it started to check it, so the service isn't ready, " + imageMayStillBeRunning + ". This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+}
+
+// InterviewInterrupted is the ERROR text when a restart finds a check that never finished.
+// The pod for that check is stopped before this sentence is stored.
+func InterviewInterrupted() string {
+	return "foreverbull restarted before it finished checking the image, so the service isn't ready. Register the image again to check it."
+}
+
+// InterviewInterruptedNotStopped is InterviewInterrupted when that pod could not be stopped.
+// The clause is the same one InterviewNotStopped uses, and ReportIt is the same ending.
+func InterviewInterruptedNotStopped() string {
+	return "foreverbull restarted before it finished checking the image, so the service isn't ready, " + imageMayStillBeRunning + ". Register the image again to check it. An image left running is a bug in foreverbull. " + ReportIt
 }
 
 // InterviewNotReady is the ERROR text when the algorithm was saved but the READY status was not.

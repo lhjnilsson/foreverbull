@@ -112,6 +112,14 @@ func TestInterviewSentences(t *testing.T) {
 		"foreverbull saved the image's algorithm and stopped the image it started, but couldn't mark the service ready. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
 		usercopy.InterviewNotReady(),
 	)
+	require.Equal(t,
+		"foreverbull restarted before it finished checking the image, so the service isn't ready. Register the image again to check it.",
+		usercopy.InterviewInterrupted(),
+	)
+	require.Equal(t,
+		"foreverbull restarted before it finished checking the image, so the service isn't ready, and that image may still be running. Register the image again to check it. An image left running is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.InterviewInterruptedNotStopped(),
+	)
 }
 
 func TestReregisterRefusals(t *testing.T) {
