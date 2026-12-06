@@ -173,6 +173,13 @@ func StrategyCreateForbidden() string {
 		"Ask a foreverbull admin to give your account the editor role."
 }
 
+// VersionChangeForbidden is a view-only account calling CreateVersion.
+// The method gate runs before the handler, so the sentence has no name.
+func VersionChangeForbidden() string {
+	return "Your account can view strategies but not change them, so nothing was added. " +
+		"Ask a foreverbull admin to give your account the editor role."
+}
+
 // VersionNeedsStrategyName is a blank strategy name on CreateVersion.
 func VersionNeedsStrategyName() string {
 	return "A version needs a strategy name, so nothing was added. " +

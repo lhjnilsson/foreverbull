@@ -13,7 +13,6 @@ import (
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
-	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 )
 
 func TestPgxErrorToStatus(t *testing.T) {
@@ -129,14 +128,18 @@ func TestCreateStrategyAndCreateVersionMethodGate(t *testing.T) {
 	admin := auth.Account{ID: "a", Role: auth.RoleAdmin}
 	session := auth.Account{ID: "a", Role: auth.RoleEditor}
 
-	requireStatusMessage(t, roleAllowsMethod(viewer, createStrategy), codes.PermissionDenied, usercopy.StrategyCreateForbidden())
-	requireStatusMessage(t, roleAllowsMethod(read, createStrategy), codes.PermissionDenied, usercopy.StrategyCreateForbidden())
+	const createForbidden = "Your account can view strategies but not create them, so nothing was created. " +
+		"Ask a foreverbull admin to give your account the editor role."
+	requireStatusMessage(t, roleAllowsMethod(viewer, createStrategy), codes.PermissionDenied, createForbidden)
+	requireStatusMessage(t, roleAllowsMethod(read, createStrategy), codes.PermissionDenied, createForbidden)
 	require.NoError(t, roleAllowsMethod(editor, createStrategy))
 	require.NoError(t, roleAllowsMethod(admin, createStrategy))
 	require.NoError(t, roleAllowsMethod(session, createStrategy))
 
-	requireStatusMessage(t, roleAllowsMethod(viewer, createVersion), codes.PermissionDenied, "forbidden")
-	requireStatusMessage(t, roleAllowsMethod(read, createVersion), codes.PermissionDenied, "forbidden")
+	const changeForbidden = "Your account can view strategies but not change them, so nothing was added. " +
+		"Ask a foreverbull admin to give your account the editor role."
+	requireStatusMessage(t, roleAllowsMethod(viewer, createVersion), codes.PermissionDenied, changeForbidden)
+	requireStatusMessage(t, roleAllowsMethod(read, createVersion), codes.PermissionDenied, changeForbidden)
 	require.NoError(t, roleAllowsMethod(editor, createVersion))
 	require.NoError(t, roleAllowsMethod(admin, createVersion))
 	require.NoError(t, roleAllowsMethod(session, createVersion))

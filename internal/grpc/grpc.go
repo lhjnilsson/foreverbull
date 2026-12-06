@@ -293,12 +293,18 @@ func roleAllowsMethod(account auth.Account, fullMethod string) error {
 }
 
 // denyMethod is PermissionDenied. A view-only account that calls
-// CreateStrategy gets the sentence that says so. Other denials stay the
-// short refusal: CreateVersion still has the strategy name in the handler.
+// CreateStrategy or CreateVersion gets the sentence that says so.
+// Other denials stay the short refusal. The handler still names the
+// strategy when an editor can call CreateVersion and still cannot act.
 func denyMethod(account auth.Account, fullMethod string) error {
 	viewOnly := account.Role == auth.RoleViewer || account.Scope == auth.ScopeRead
-	if viewOnly && methodName(fullMethod) == "CreateStrategy" {
-		return status.Error(codes.PermissionDenied, usercopy.StrategyCreateForbidden())
+	if viewOnly {
+		switch methodName(fullMethod) {
+		case "CreateStrategy":
+			return status.Error(codes.PermissionDenied, usercopy.StrategyCreateForbidden())
+		case "CreateVersion":
+			return status.Error(codes.PermissionDenied, usercopy.VersionChangeForbidden())
+		}
 	}
 	return status.Error(codes.PermissionDenied, "forbidden")
 }
