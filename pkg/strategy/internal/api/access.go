@@ -64,6 +64,28 @@ func (s *StrategyServer) getStrategyAuthed(ctx context.Context, req *servicePb.G
 	return &servicePb.GetStrategyResponse{Strategy: found}, nil
 }
 
+func (s *StrategyServer) createStrategyAuthed(ctx context.Context, name string, description *string) (*servicePb.CreateStrategyResponse, error) {
+	account, err := accountFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := auth.MayCreate(account); err != nil {
+		return nil, auth.GRPCStatus(err)
+	}
+	strategies := repository.Strategy{Conn: s.pgx}
+	item, err := strategies.CreateOwned(ctx, account.ID, name, description)
+	if err != nil {
+		if errors.Is(err, auth.ErrAlreadyExists) {
+			return nil, auth.GRPCStatus(err)
+		}
+		return nil, status.Errorf(codes.Internal, "create strategy: %v", err)
+	}
+	if item == nil {
+		return nil, status.Error(codes.Internal, "create strategy returned nothing")
+	}
+	return &servicePb.CreateStrategyResponse{Strategy: item}, nil
+}
+
 func (s *StrategyServer) deleteStrategyAuthed(ctx context.Context, req *servicePb.DeleteStrategyRequest) (*servicePb.DeleteStrategyResponse, error) {
 	if s.pgx == nil {
 		return nil, status.Error(codes.Internal, "strategy storage is not configured")

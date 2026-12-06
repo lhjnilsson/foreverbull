@@ -91,3 +91,34 @@ func (s *StrategyServer) DeleteStrategy(ctx context.Context, req *servicePb.Dele
 	}
 	return s.deleteStrategyAuthed(ctx, req)
 }
+
+func (s *StrategyServer) CreateStrategy(ctx context.Context, req *servicePb.CreateStrategyRequest) (*servicePb.CreateStrategyResponse, error) {
+	if s.pgx == nil {
+		return nil, status.Error(codes.Internal, "strategy storage is not configured")
+	}
+	name, ok := requiredText(req.GetName())
+	if !ok {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+	description := optionalDescription(req.Description)
+	if environment.GetAuthEnabled() {
+		return s.createStrategyAuthed(ctx, name, description)
+	}
+
+	strategies := repository.Strategy{Conn: s.pgx}
+	item, err := strategies.Create(ctx, name, description)
+	if err != nil {
+		return nil, mapStrategyCreate(name, err)
+	}
+	if item == nil {
+		return nil, status.Error(codes.Internal, "create strategy returned nothing")
+	}
+	return &servicePb.CreateStrategyResponse{Strategy: item}, nil
+}
+
+func mapStrategyCreate(name string, err error) error {
+	if isUniqueViolation(err) {
+		return status.Errorf(codes.AlreadyExists, "strategy %q already exists", name)
+	}
+	return status.Errorf(codes.Internal, "create strategy: %v", err)
+}

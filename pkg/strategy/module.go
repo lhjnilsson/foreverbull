@@ -101,7 +101,7 @@ type strategyHTTPParams struct {
 
 // registerStrategyHTTP mounts routes when the HTTP mux is in the process.
 // Module tests that do not provide the mux keep gRPC and do not listen on HTTP_PORT.
-// POST /api/strategies uses the strategy repository. CreateStrategy stays unimplemented.
+// POST /api/strategies uses the strategy repository, the same insert as CreateStrategy.
 // POST /api/backtests/{name}/executions loads the stored service and calls the launcher.
 // The handler does not dial session gRPC.
 func registerStrategyHTTP(p strategyHTTPParams) {
