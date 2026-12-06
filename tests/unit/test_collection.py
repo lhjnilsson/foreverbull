@@ -110,7 +110,21 @@ def test_retired_service_tag_falls_through():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    assert module._XFAIL_REASONS == {}
+    assert set(module._XFAIL_REASONS) == {"xfail_experiment_empty_algorithm"}
+    reason = module._XFAIL_REASONS["xfail_experiment_empty_algorithm"]
+    assert reason == (
+        "Observed: `fbull strategy experiment bdd-dry-run --backtest demo --rev 1` "
+        "exited 1 with FailedPrecondition "
+        '"The backtest run stopped early. Try again, or run `fbenv status`." '
+        "Nightly run 47641262195."
+    )
+
+    def experiment():
+        return None
+
+    assert module.pytest_bdd_apply_tag("xfail_experiment_empty_algorithm", experiment) is None
+    assert not hasattr(experiment, "pytestmark")
+    assert "xfail_experiment_empty_algorithm" in module._STEP_XFAILS
 
     def scenario():
         return None

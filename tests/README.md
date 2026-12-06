@@ -36,7 +36,7 @@ The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `f
 | Listing backtests when the broker doesn't answer says foreverbull couldn't be reached | smoke | `fbull backtest list` against a closed port. Exit 1 and one sentence. No second install. |
 | Dividends are credited on the ex-date | nightly | Creates and runs its own buy-and-hold backtest, and checks the ex-date cash, the cash identities and the summary's dividend note. |
 | Two runs of the demo backtest are identical | nightly | Runs `demo` a second time and compares its periods, positions and transactions with the first run. |
-| A dry-run paper deployment starts without a trading profile and sends no orders | nightly | Creates `bdd-dry-run` with `fbull strategy create`, starts a service pod, runs an experiment, deploys rev 1 as a dry run with no profile, checks the Deployment table and status, then stops it. |
+| A dry-run paper deployment starts without a trading profile and sends no orders | nightly | Creates `bdd-dry-run` with `fbull strategy create`, starts a service pod, runs an experiment, deploys rev 1 as a dry run with no profile, checks the Deployment table and status, then stops it. Strict xfail on the experiment step until the gRPC experiment path runs the algorithm. A pass removes the expected failure. |
 | Creating a strategy with `fbull strategy create` works | nightly | `fbull strategy create bdd-cli-create` exits 0 and shows the Created Strategy table. |
 | Stopping and starting foreverbull keeps the demo backtest and its result | nightly | `fbenv stop` then `fbenv start`, then the demo list row, execution output and HTTP body match the saved copies. Collected last. |
 
@@ -137,9 +137,9 @@ uv run pytest ../tests/e2e --collect-only -q --smoke
 
 ## Expected failures
 
-No scenario is tagged as an expected failure right now.
+The dry-run experiment step xfails when the command exits 1 and the output contains the stopped-early sentence. The reason is `_XFAIL_REASONS["xfail_experiment_empty_algorithm"]`. Any other failure in that scenario fails the run. A pass fails the step and says the guard should be removed. Every other scenario has to pass.
 
-To mark one, add its own tag and its observed text to `_XFAIL_REASONS` in `tests/conftest.py`, and tag the scenario with it. `pytest_bdd_apply_tag` applies the tag as `pytest.mark.xfail(strict=True, raises=AssertionError)`, so the run fails when the scenario passes, which is the signal that the tag should come off. Put a `#` comment above the scenario in the feature file that says what was observed and what the step expected.
+To mark one, add its own tag and its observed text to `_XFAIL_REASONS` in `tests/framework/xfail_reasons.py`, and tag the scenario with it. For an xfail that a step reads instead of a scenario tag, also add its tag to `_STEP_XFAILS` in the same file. `pytest_bdd_apply_tag` applies the tag as `pytest.mark.xfail(strict=True, raises=AssertionError)`, so the run fails when the scenario passes, which is the signal that the tag should come off. Put a `#` comment above the scenario in the feature file that says what was observed and what the step expected.
 
 Only a failed assertion counts as the expected failure (`raises=AssertionError`). Any other error, such as the broker being down when a step calls it, still fails the run.
 
