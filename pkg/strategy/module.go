@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/container"
+	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
@@ -17,6 +18,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/repository"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/runner"
 	ss "github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream"
+	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream/command"
 	"go.uber.org/fx"
 	"google.golang.org/grpc"
 )
@@ -74,6 +76,12 @@ var Module = fx.Options( //nolint: gochecknoglobals
 			servicePb.RegisterStrategyServicerServer(s, srv)
 		},
 		registerStrategyHTTP,
+		// The sweep runs while the process is built, before any OnStart hook.
+		// gRPC Serve is an OnStart hook, so it cannot accept a CreateExperiment
+		// until every leftover RUNNING row has been finished.
+		func(conn *pgxpool.Pool, runtime container.Engine) error {
+			return recoverExperiments(conn, runtime)
+		},
 		func(lc fx.Lifecycle, r *runner.InProcess) {
 			lc.Append(fx.Hook{
 				OnStart: func(ctx context.Context) error {
@@ -92,6 +100,16 @@ var Module = fx.Options( //nolint: gochecknoglobals
 		},
 	),
 )
+
+// recoverExperiments finishes experiments a dead broker left RUNNING.
+// It is an fx.Invoke, so it returns before app.Start runs OnStart hooks,
+// including the gRPC listener.
+func recoverExperiments(db postgres.Query, runtime container.Engine) error {
+	if err := command.RecoverInterruptedExperiments(context.Background(), db, runtime); err != nil {
+		return fmt.Errorf("recover interrupted experiments: %w", err)
+	}
+	return nil
+}
 
 type strategyHTTPParams struct {
 	fx.In

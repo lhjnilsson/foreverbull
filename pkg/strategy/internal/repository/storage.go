@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS backtest_execution (
 	provider text NOT NULL DEFAULT 'yahoo',
 	CONSTRAINT backtest_execution_provider_check CHECK (provider IN ('yahoo', 'stooq', 'alpaca'))
 );
+ALTER TABLE backtest_execution ADD COLUMN IF NOT EXISTS return_basis text
+	CONSTRAINT backtest_execution_return_basis_check CHECK (return_basis IN ('total', 'adjusted_close'));
+ALTER TABLE backtest_execution ADD COLUMN IF NOT EXISTS foreign_dividends_gross integer
+	CONSTRAINT backtest_execution_foreign_dividends_gross_check CHECK (foreign_dividends_gross >= 0);
 
 CREATE TABLE IF NOT EXISTS backtest_execution_period (
 	id serial primary key,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -296,6 +297,50 @@ func (db *Experiment) ListRunning(ctx context.Context) ([]RunningExperiment, err
 		return nil, fmt.Errorf("failed to list running experiments: %w", err)
 	}
 	return listed, nil
+}
+
+// ResultCommitted reports whether StoreResult's transaction is present.
+// That transaction writes the return basis and the foreign-dividend count
+// on the execution, then every period, and commits them together. A basis
+// without a period, or a period without a basis, is not that write.
+func (db *Experiment) ResultCommitted(ctx context.Context, executionID string) (bool, error) {
+	if strings.TrimSpace(executionID) == "" {
+		return false, nil
+	}
+	var committed bool
+	err := db.Conn.QueryRow(ctx, `
+		SELECT
+			e.return_basis IN ('total', 'adjusted_close')
+			AND e.foreign_dividends_gross IS NOT NULL
+			AND EXISTS (
+				SELECT 1 FROM backtest_execution_period p
+				WHERE p.backtest_execution = e.id
+			)
+		FROM backtest_execution e
+		WHERE e.id = $1`, executionID).Scan(&committed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read execution result: %w", err)
+	}
+	return committed, nil
+}
+
+// CompleteIfRunning marks the experiment COMPLETED only while it is RUNNING.
+// The error is cleared. A row that already finished is left as it is.
+func (db *Experiment) CompleteIfRunning(ctx context.Context, id string) (bool, error) {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StatusWriteTimeout)
+	defer cancel()
+	tag, err := db.Conn.Exec(writeCtx, `
+		UPDATE strategy_experiment
+		SET status=$2, error=NULL, completed_at=NOW()
+		WHERE id=$1 AND status=$3`,
+		id, pb.Experiment_COMPLETED, pb.Experiment_RUNNING)
+	if err != nil {
+		return false, fmt.Errorf("failed to mark experiment %s completed: %w", id, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // FailIfRunning marks the experiment FAILED only while it is RUNNING.
