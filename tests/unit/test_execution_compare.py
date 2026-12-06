@@ -8,6 +8,8 @@ import e2e.zipline_bundle as bundle
 from foreverbull.pb.foreverbull.backtest.v1.execution_pb import Period
 from foreverbull.pb.foreverbull.common_pb import Date
 from foreverbull.pb.foreverbull.finance.v1.marketdata_pb import Position
+from foreverbull_zipline.result_frame import frame_from_parquet
+from foreverbull_zipline.result_frame import result_parquet_bytes
 from protobuf.wkt import Timestamp
 
 from framework.execution_compare import period_mismatches
@@ -99,22 +101,34 @@ def test_pickle_transactions_drop_only_the_order_id():
     assert "price" in message
 
 
-def test_stored_positions_match_by_symbol():
-    def frame(rows):
-        return pd.DataFrame({"period_close": [pd.Timestamp("2021-01-04")], "positions": [rows]})
+def _parquet_frame(data: dict) -> pd.DataFrame:
+    raw, _columns = result_parquet_bytes(pd.DataFrame(data))
+    return frame_from_parquet(raw, "exec-test")
 
+
+def test_stored_positions_match_by_symbol():
     aapl = {"sid": _Asset(1, "AAPL"), "amount": 10, "cost_basis": 1.0, "last_sale_price": 1.5}
     msft = {"sid": _Asset(2, "MSFT"), "amount": 4, "cost_basis": 2.0, "last_sale_price": 3.0}
-    assert bundle._positions_mismatch(frame([msft, aapl]), frame([aapl, msft])) is None
+    day = [pd.Timestamp("2021-01-04")]
+    left = _parquet_frame({"period_close": day, "positions": [[msft, aapl]]})
+    right = _parquet_frame({"period_close": day, "positions": [[aapl, msft]]})
+    stored = left["positions"].iloc[0][0]
+    assert stored["symbol"] == "MSFT"
+    assert stored["sid"] == 2
+    assert type(stored["sid"]) is int
+    assert bundle._positions_mismatch(left, right) is None
     changed = dict(aapl)
     changed["cost_basis"] = 1.0 + 1e-15
-    message = bundle._positions_mismatch(frame([changed]), frame([aapl]))
+    message = bundle._positions_mismatch(
+        _parquet_frame({"period_close": day, "positions": [[changed]]}),
+        _parquet_frame({"period_close": day, "positions": [[aapl]]}),
+    )
     assert message is not None
     assert "cost_basis" in message
 
 
 def test_stored_positions_fail_when_every_session_is_empty():
-    frame = pd.DataFrame(
+    frame = _parquet_frame(
         {
             "period_close": [pd.Timestamp("2021-01-04"), pd.Timestamp("2021-01-05")],
             "positions": [[], []],
@@ -125,7 +139,7 @@ def test_stored_positions_fail_when_every_session_is_empty():
 
 
 def test_stored_positions_column_is_required():
-    frame = pd.DataFrame({"period_close": [pd.Timestamp("2021-01-04")]})
+    frame = _parquet_frame({"period_close": [pd.Timestamp("2021-01-04")]})
     with pytest.raises(AssertionError, match="positions"):
         bundle._positions_mismatch(frame, frame)
 
