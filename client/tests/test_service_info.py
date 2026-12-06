@@ -110,3 +110,19 @@ def test_get_service_info_errors_when_no_algorithm_is_loaded():
 def test_startup_refuses_a_missing_algorithm_path():
     with pytest.raises(SystemExit, match=ALGORITHM_FILE):
         algorithm_path({})
+
+
+def test_service_image_algorithm_names_handle_data():
+    path = Path(__file__).resolve().parents[1] / "service" / "algorithm.py"
+    algorithm = Algorithm.from_file_path(str(path))
+    response = _info(ServiceWorker(algorithm, str(path)))
+    reported = response.algorithm
+    assert reported is not None
+    assert [fn.name for fn in reported.functions] == ["handle_data"]
+    assert reported.functions[0].parallelExecution is False
+    assert [(p.key, p.valueType, p.defaultValue) for p in reported.functions[0].parameters] == [
+        ("short_window", "int", "10"),
+        ("long_window", "int", "30"),
+        ("cash_reserve", "float", "0.05"),
+        ("max_positions", "int", "10"),
+    ]

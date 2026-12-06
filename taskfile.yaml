@@ -89,6 +89,7 @@ tasks:
     deps:
       - build:docker
       - client:docker:zipline
+      - client:docker:service
       - grafana:build:docker
     cmds:
       - uv sync
@@ -128,6 +129,7 @@ tasks:
     desc: Build local images and sync the Python workspace
     deps:
       - client:docker:zipline
+      - client:docker:service
       - grafana:build:docker
       - build:docker
       - client:venv

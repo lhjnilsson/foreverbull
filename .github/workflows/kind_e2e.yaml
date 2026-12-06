@@ -2,7 +2,7 @@ name: Kind/Helm e2e
 
 # Push to main, and workflow_dispatch. Not on every feature-branch push.
 #
-# Builds ghcr.io/lhjnilsson/{foreverbull,zipline,fb-grafana}:on_commit from this
+# Builds ghcr.io/lhjnilsson/{foreverbull,zipline,fb-grafana,service}:on_commit from this
 # checkout, loads them into Kind, then installs the chart with that tag.
 # Images are built as :on_commit and loaded into Kind. product-e2e retags to
 # :local; fbenv sets appImagePullPolicy=IfNotPresent for VERSION=local so the
@@ -128,8 +128,45 @@ jobs:
           path: /tmp/zipline.tar
           retention-days: 1
 
+  build-docker-service:
+    needs: [build-python-packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download Python packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-dist
+          path: /tmp/pypi
+      - name: Stage foreverbull wheel
+        run: |
+          set -euo pipefail
+          wheel="$(find /tmp/pypi -name 'foreverbull-0.0.0-py3-none-any.whl' -print -quit)"
+          test -s "${wheel}"
+          cp "${wheel}" client/foreverbull-0.0.0-py3-none-any.whl
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build strategy service
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: client
+          file: ./client/service/Dockerfile
+          tags: ghcr.io/lhjnilsson/service:on_commit
+          build-args: |
+            FB_WHEEL=foreverbull-0.0.0-py3-none-any.whl
+          outputs: type=docker,dest=/tmp/service.tar
+      - name: Upload strategy service
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-service
+          path: /tmp/service.tar
+          retention-days: 1
+
   kind-helm-e2e:
-    needs: [build-docker-foreverbull, build-docker-grafana, build-docker-zipline]
+    needs: [build-docker-foreverbull, build-docker-grafana, build-docker-zipline, build-docker-service]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -155,6 +192,11 @@ jobs:
         with:
           name: e2e-fb-grafana
           path: /tmp/images
+      - name: Download strategy service image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: e2e-service
+          path: /tmp/images
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
@@ -172,10 +214,12 @@ jobs:
           docker load -i /tmp/images/foreverbull.tar
           docker load -i /tmp/images/zipline.tar
           docker load -i /tmp/images/fb_grafana.tar
+          docker load -i /tmp/images/service.tar
           kind load docker-image \
             ghcr.io/lhjnilsson/foreverbull:on_commit \
             ghcr.io/lhjnilsson/zipline:on_commit \
             ghcr.io/lhjnilsson/fb-grafana:on_commit \
+            ghcr.io/lhjnilsson/service:on_commit \
             --name foreverbull
       - name: Install chart and wait for workloads
         run: bash deploy/kind/e2e.sh

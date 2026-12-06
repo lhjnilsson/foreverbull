@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Disk notes for the product-e2e job.
 #
-# Kind loads the three :local tags by saving them on the host and importing
+# Kind loads the :local tags by saving them on the host and importing
 # that stream inside the Kind node. The downloaded artifact tarballs are a
 # second copy of those images. drop-tarballs deletes only those files, and
 # only after every :local tag inspects. It does not remove runner packages,
@@ -19,14 +19,16 @@ local_image_refs() {
   printf '%s\n' \
     ghcr.io/lhjnilsson/foreverbull:local \
     ghcr.io/lhjnilsson/zipline:local \
-    ghcr.io/lhjnilsson/fb-grafana:local
+    ghcr.io/lhjnilsson/fb-grafana:local \
+    ghcr.io/lhjnilsson/service:local
 }
 
 artifact_tarballs() {
   printf '%s\n' \
     foreverbull.tar \
     zipline.tar \
-    fb_grafana.tar
+    fb_grafana.tar \
+    service.tar
 }
 
 kind_node_paths() {
