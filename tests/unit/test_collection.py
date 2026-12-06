@@ -110,11 +110,7 @@ def test_retired_service_tag_falls_through():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    assert len(module._XFAIL_REASONS) == 2
-    assert set(module._XFAIL_REASONS) == {
-        "xfail_strategy_create_unimplemented",
-        "xfail_strategy_version_add_unimplemented",
-    }
+    assert module._XFAIL_REASONS == {}
 
     def scenario():
         return None
@@ -139,3 +135,17 @@ def test_retired_service_tag_falls_through():
 
     assert module.pytest_bdd_apply_tag("xfail_unreachable_traceback", removed_unreachable) is None
     assert "xfail_unreachable_traceback" not in module._XFAIL_REASONS
+
+    def removed_create():
+        return None
+
+    assert module.pytest_bdd_apply_tag("xfail_strategy_create_unimplemented", removed_create) is None
+    assert not hasattr(removed_create, "pytestmark")
+    assert "xfail_strategy_create_unimplemented" not in module._XFAIL_REASONS
+
+    def removed_version():
+        return None
+
+    assert module.pytest_bdd_apply_tag("xfail_strategy_version_add_unimplemented", removed_version) is None
+    assert not hasattr(removed_version, "pytestmark")
+    assert "xfail_strategy_version_add_unimplemented" not in module._XFAIL_REASONS
