@@ -16,8 +16,9 @@ HTTP_TIMEOUT_S = 30
 # How long a status step waits for the enum name, and how often it reads.
 SERVICE_STATUS_TIMEOUT_S = 30
 SERVICE_STATUS_POLL_S = 1
-# Zipline image fbenv loads into Kind. The demo backtest runs on it.
-SERVICE_IMAGE = "ghcr.io/lhjnilsson/zipline:local"
+# Strategy service image fbenv loads into Kind for VERSION=local.
+# The Zipline engine image stays the backtest runtime.
+SERVICE_IMAGE = "ghcr.io/lhjnilsson/service:local"
 # Not an image the cluster can pull.
 BAD_SERVICE_IMAGE = "bdd/not-an-image:missing"
 

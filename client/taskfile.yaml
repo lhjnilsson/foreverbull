@@ -39,6 +39,17 @@ tasks:
     cmds:
       - docker build -t ghcr.io/lhjnilsson/zipline:local -f zipline/Dockerfile .
 
+  docker:service:
+    desc: Build the local strategy service image
+    deps:
+    - build:foreverbull
+    sources:
+      - service/algorithm.py
+      - service/Dockerfile
+      - src/foreverbull/service_server.py
+    cmds:
+      - docker build -t ghcr.io/lhjnilsson/service:local -f service/Dockerfile .
+
   proto:generate:
     desc: Generate Python protobuf code
     dir: '{{.TASKFILE_DIR}}/..'

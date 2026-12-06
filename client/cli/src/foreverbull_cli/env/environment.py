@@ -850,6 +850,15 @@ class Config:
         return web
 
     @property
+    def service_image(self) -> str:
+        """Strategy service image. Loaded into Kind only for VERSION=local.
+
+        It is not a chart workload and it is not published, so a latest
+        install does not pull it.
+        """
+        return self._app_image("service")
+
+    @property
     def app_images(self) -> tuple[str, str, str]:
         return self.foreverbull_image, self.zipline_image, self.grafana_image
 
@@ -1213,9 +1222,16 @@ class ClusterManager:
             ]
         )
 
+    def _node_images(self) -> list[str]:
+        """Chart images, plus the strategy service image when the tag is local."""
+        images = list(self.config.app_images)
+        if self.config.version == LOCAL_VERSION:
+            images.append(self.config.service_image)
+        return images
+
     def _local_images(self) -> list[str]:
         """Return images present in the local Docker daemon. Pull non-local tags that are missing."""
-        images = list(self.config.app_images)
+        images = self._node_images()
         present: list[str] = []
         missing: list[str] = []
         docker = self.runner.which("docker")
@@ -1235,6 +1251,7 @@ class ClusterManager:
             lines.append("Build them first:")
             lines.append("  task build:docker")
             lines.append("  task client:docker:zipline")
+            lines.append("  task client:docker:service")
             lines.append("  task grafana:build:docker")
             if not docker:
                 raise MissingToolError("docker")

@@ -570,8 +570,11 @@ class TestClusterManager:
         runner = FakeRunner()
         runner.on(["docker", "image", "inspect"], _completed(returncode=1, stderr="not found"))
         uut = _manager(tmp_path, runner, environ={"VERSION": "local"})
-        with pytest.raises(RuntimeError, match="Missing local images"):
+        with pytest.raises(RuntimeError, match="Missing local images") as raised:
             uut.load_images()
+        message = str(raised.value)
+        assert "ghcr.io/lhjnilsson/service:local" in message
+        assert "task client:docker:service" in message
 
     def test_load_images_pulls_missing_client_version_images(self, tmp_path: Path):
         runner = FakeRunner()
@@ -585,6 +588,17 @@ class TestClusterManager:
             "ghcr.io/lhjnilsson/fb-grafana:latest",
         ]
         assert runner.calls_starting_with("kind", "load", "docker-image")
+        assert f"{IMAGE_REPOSITORY}/service:latest" not in pulled
+
+    def test_local_load_includes_the_strategy_service_image(self, tmp_path: Path):
+        runner = FakeRunner()
+        uut = _manager(tmp_path, runner, environ={"VERSION": "local"})
+        uut.load_images()
+        loaded = runner.calls_starting_with("kind", "load", "docker-image")
+        assert len(loaded) == 1
+        assert f"{IMAGE_REPOSITORY}/service:local" in loaded[0]
+        assert f"{IMAGE_REPOSITORY}/zipline:local" in loaded[0]
+        assert runner.calls_starting_with("docker", "pull") == []
 
     def test_verify_images_raises_image_pull_error_on_failed_pull(self, tmp_path: Path):
         runner = FakeRunner()

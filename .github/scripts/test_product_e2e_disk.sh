@@ -137,10 +137,12 @@ new_case() {
   printf '%s\n' \
     ghcr.io/lhjnilsson/foreverbull:local \
     ghcr.io/lhjnilsson/zipline:local \
-    ghcr.io/lhjnilsson/fb-grafana:local >"${tmp}/docker-state/images"
+    ghcr.io/lhjnilsson/fb-grafana:local \
+    ghcr.io/lhjnilsson/service:local >"${tmp}/docker-state/images"
   printf 'x\n' >"${tmp}/root/tmp/images/foreverbull.tar"
   printf 'x\n' >"${tmp}/root/tmp/images/zipline.tar"
   printf 'x\n' >"${tmp}/root/tmp/images/fb_grafana.tar"
+  printf 'x\n' >"${tmp}/root/tmp/images/service.tar"
   printf 'keep\n' >"${tmp}/root/usr-local-lib-android"
   mkdir -p "${tmp}/root/usr/local/lib/android"
   printf 'sdk\n' >"${tmp}/root/usr/local/lib/android/sdk"
@@ -151,10 +153,11 @@ check_contract() {
   want="$(printf '%s\n' \
     ghcr.io/lhjnilsson/foreverbull:local \
     ghcr.io/lhjnilsson/zipline:local \
-    ghcr.io/lhjnilsson/fb-grafana:local)"
+    ghcr.io/lhjnilsson/fb-grafana:local \
+    ghcr.io/lhjnilsson/service:local)"
   got="$(local_image_refs)"
   exact_lines "${want}" "${got}"
-  want="$(printf '%s\n' foreverbull.tar zipline.tar fb_grafana.tar)"
+  want="$(printf '%s\n' foreverbull.tar zipline.tar fb_grafana.tar service.tar)"
   got="$(artifact_tarballs)"
   exact_lines "${want}" "${got}"
   want="$(printf '%s\n' / /var/lib/containerd)"
@@ -281,13 +284,16 @@ check_drop_tarballs() {
     "required image present ghcr.io/lhjnilsson/foreverbull:local" \
     "required image present ghcr.io/lhjnilsson/zipline:local" \
     "required image present ghcr.io/lhjnilsson/fb-grafana:local" \
+    "required image present ghcr.io/lhjnilsson/service:local" \
     "removing tarball ${base}/tmp/images/foreverbull.tar" \
     "removing tarball ${base}/tmp/images/zipline.tar" \
     "removing tarball ${base}/tmp/images/fb_grafana.tar" \
+    "removing tarball ${base}/tmp/images/service.tar" \
     "host disk avail_bytes=90000 avail_inodes=9000 path=/"
   [[ ! -e "${base}/tmp/images/foreverbull.tar" ]]
   [[ ! -e "${base}/tmp/images/zipline.tar" ]]
   [[ ! -e "${base}/tmp/images/fb_grafana.tar" ]]
+  [[ ! -e "${base}/tmp/images/service.tar" ]]
   [[ -f "${base}/usr/local/lib/android/sdk" ]]
   if grep -q 'kind-node disk' "${out}"; then
     echo "tarball deletion printed a Kind node measurement" >&2
@@ -314,6 +320,7 @@ check_drop_refuses_missing_image() {
   [[ -f "${base}/tmp/images/foreverbull.tar" ]]
   [[ -f "${base}/tmp/images/zipline.tar" ]]
   [[ -f "${base}/tmp/images/fb_grafana.tar" ]]
+  [[ -f "${base}/tmp/images/service.tar" ]]
   if grep -q 'removing tarball ' "${CASE_TMP}/stdout"; then
     echo "a tarball was removed without every local tag" >&2
     return 1
@@ -333,6 +340,7 @@ check_drop_refuses_missing_tarball() {
   grep -q 'missing image tarball:' "${CASE_TMP}/stderr"
   [[ -f "${base}/tmp/images/foreverbull.tar" ]]
   [[ -f "${base}/tmp/images/zipline.tar" ]]
+  [[ -f "${base}/tmp/images/service.tar" ]]
   if grep -q 'removing tarball ' "${CASE_TMP}/stdout"; then
     echo "a tarball was removed when another was missing" >&2
     return 1
