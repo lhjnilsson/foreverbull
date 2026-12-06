@@ -1,13 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"testing"
 
+	"github.com/lhjnilsson/foreverbull/internal/socket"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
+	"github.com/lhjnilsson/foreverbull/pkg/service/worker"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -68,28 +72,171 @@ func TestResultUnreadableErrorHidesTheEngineText(t *testing.T) {
 	require.NotContains(t, st.Message(), "metric")
 }
 
-// A stop Zipline names is passed on as written, so a dividend the run didn't
-// pay doesn't tell the user to try again; any other failure is "stopped early".
-func TestRunFailureErrorPassesZiplinesSentenceOn(t *testing.T) {
+// A stop Zipline names is passed on as written. Every other stop is classified,
+// and the sentence does not carry the cause. The cause stays in the log.
+func TestRunFailureErrorClassifiesTheStop(t *testing.T) {
+	logs := captureRunLog(t)
+	secret := "postgres://foreverbull:secret-token@postgres:5432/foreverbull"
 	unpaid := "The backtest run stopped: foreverbull didn't pay a dividend on its ex-date. " +
 		"This is a problem in foreverbull, not in your algo. " +
 		"Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
-	err := runFailureError(fmt.Errorf("get current period: %w", status.Error(codes.FailedPrecondition, unpaid)))
-	st, ok := status.FromError(err)
-	require.True(t, ok)
-	require.Equal(t, codes.FailedPrecondition, st.Code())
-	require.Equal(t, unpaid, st.Message())
+	denied := "Couldn't run backtest: the data service can't read market data. " +
+		"This is a bug in the Foreverbull install, not in your strategy."
+	stack := "Exception calling application: Traceback (most recent call last):\n  File \"engine.py\", line 1, in run\n" + secret
 
-	for _, crash := range []error{
-		status.Error(codes.Unknown, "Exception calling application: dividends of 48.500000 were not paid"),
-		status.Error(codes.Unavailable, "connection refused"),
-		errors.New("error processing orders"),
-	} {
-		st, ok := status.FromError(runFailureError(crash))
-		require.True(t, ok)
-		require.Equal(t, codes.FailedPrecondition, st.Code())
-		require.Equal(t, "The backtest run stopped early. Try again, or run `fbenv status`.", st.Message())
+	cases := []struct {
+		name    string
+		err     error
+		code    codes.Code
+		message string
+		logged  string
+	}{
+		{
+			name:    "zipline sentence",
+			err:     fmt.Errorf("get current period: %w", status.Error(codes.FailedPrecondition, unpaid)),
+			code:    codes.FailedPrecondition,
+			message: unpaid,
+			logged:  "didn't pay a dividend",
+		},
+		{
+			name:    "worker raised",
+			err:     &worker.ReportedError{Message: "ValueError('boom')"},
+			code:    codes.FailedPrecondition,
+			message: "The backtest run stopped because your algorithm raised or returned an error, and no result was saved. Running it again will fail the same way. Fix the algorithm, then run the same command again.",
+			logged:  "ValueError('boom')",
+		},
+		{
+			name:    "worker raised with a database url",
+			err:     &worker.ReportedError{Message: "OperationalError('" + secret + "')"},
+			code:    codes.FailedPrecondition,
+			message: "The backtest run stopped because your algorithm raised or returned an error, and no result was saved. Running it again will fail the same way. Fix the algorithm, then run the same command again.",
+			logged:  "secret-token",
+		},
+		{
+			name:    "no functions",
+			err:     fmt.Errorf("error getting ordered functions: %w", worker.ErrNoFunctions),
+			code:    codes.Internal,
+			message: "Execution e-1 stopped because the backtest engine hit an unexpected error, and no result was saved. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+			logged:  "no functions in algorithm",
+		},
+		{
+			name:    "algorithm not set",
+			err:     worker.ErrAlgorithmNotSet,
+			code:    codes.Internal,
+			message: "Execution e-1 stopped because the backtest engine hit an unexpected error, and no result was saved. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+			logged:  "algorithm not set",
+		},
+		{
+			name:    "market data denied",
+			err:     &worker.ReportedError{Message: denied},
+			code:    codes.FailedPrecondition,
+			message: denied,
+			logged:  "not in your strategy",
+		},
+		{
+			name:    "worker socket closed",
+			err:     fmt.Errorf("error processing request: %w", socket.ErrClosed),
+			code:    codes.Unavailable,
+			message: "The backtest run stopped because your algorithm's service stopped answering partway through, and no result was saved. Run `fbenv status` to check that the environment is running, then run the same command again.",
+			logged:  "socket closed",
+		},
+		{
+			name:    "worker read timed out",
+			err:     fmt.Errorf("error processing request: %w", socket.ErrReadTimeout),
+			code:    codes.Unavailable,
+			message: "The backtest run stopped because your algorithm's service stopped answering partway through, and no result was saved. Run `fbenv status` to check that the environment is running, then run the same command again.",
+			logged:  "read timeout",
+		},
+		{
+			name:    "worker socket error",
+			err:     fmt.Errorf("error processing request: socket error: %w", errors.New("connection reset by peer")),
+			code:    codes.Unavailable,
+			message: "The backtest run stopped because your algorithm's service stopped answering partway through, and no result was saved. Run `fbenv status` to check that the environment is running, then run the same command again.",
+			logged:  "connection reset by peer",
+		},
+		{
+			name:    "engine connection refused",
+			err:     fmt.Errorf("get current period: %w", status.Error(codes.Unavailable, "connection refused")),
+			code:    codes.Unavailable,
+			message: "The backtest run stopped because foreverbull lost its connection to the backtest engine, and no result was saved. Run `fbenv status` to check that the environment is running, then run the same command again.",
+			logged:  "connection refused",
+		},
+		{
+			name:    "engine stream reset",
+			err:     status.Error(codes.Internal, "stream terminated by RST_STREAM with error code: INTERNAL_ERROR"),
+			code:    codes.Unavailable,
+			message: "The backtest run stopped because foreverbull lost its connection to the backtest engine, and no result was saved. Run `fbenv status` to check that the environment is running, then run the same command again.",
+			logged:  "RST_STREAM",
+		},
+		{
+			name:    "engine deadline",
+			err:     status.Error(codes.DeadlineExceeded, "context deadline exceeded"),
+			code:    codes.DeadlineExceeded,
+			message: "The backtest run stopped because foreverbull lost its connection to the backtest engine, and no result was saved. Run `fbenv status` to check that the environment is running, then run the same command again.",
+			logged:  "context deadline exceeded",
+		},
+		{
+			name:    "engine crashed",
+			err:     status.Error(codes.Unknown, stack),
+			code:    codes.Internal,
+			message: "Execution e-1 stopped because the backtest engine hit an unexpected error, and no result was saved. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+			logged:  "Traceback",
+		},
+		{
+			name:    "caller canceled",
+			err:     context.Canceled,
+			code:    codes.Canceled,
+			message: "The backtest run was canceled before it finished, and no result was saved. Run the same command again to start a new run.",
+			logged:  "context canceled",
+		},
+		{
+			name:    "membership read",
+			err:     fmt.Errorf("error listing universe members of spy: %s", secret),
+			code:    codes.Internal,
+			message: "The backtest run stopped because of an error inside foreverbull, and no result was saved. Run `fbenv status` to check that the environment is running, then run the same command again. If it stops again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+			logged:  "secret-token",
+		},
+		{
+			name:    "bars failed to load",
+			err:     fmt.Errorf("load bars: %s", secret),
+			code:    codes.Internal,
+			message: "The backtest run stopped because of an error inside foreverbull, and no result was saved. Run `fbenv status` to check that the environment is running, then run the same command again. If it stops again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+			logged:  "secret-token",
+		},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			st, ok := status.FromError(runFailureError("e-1", tc.err))
+			require.True(t, ok)
+			require.Equal(t, tc.code, st.Code())
+			require.Equal(t, tc.message, st.Message())
+			require.NotContains(t, st.Message(), "secret-token")
+			require.NotContains(t, st.Message(), "postgres://")
+			require.NotContains(t, st.Message(), "Traceback")
+			require.NotContains(t, st.Message(), "ValueError")
+			require.NotContains(t, st.Message(), "fbenv logs")
+			require.Contains(t, logs.String(), "backtest run failed")
+			// The log keeps the cause. JSON escapes quotes and newlines, so
+			// the check is a fragment of that cause, not err.Error() whole.
+			require.Contains(t, logs.String(), tc.logged)
+		})
+	}
+
+	st, ok := status.FromError(runFailureError("", status.Error(codes.Unknown, "Exception calling application: boom")))
+	require.True(t, ok)
+	require.Equal(t, codes.Internal, st.Code())
+	require.Equal(t, "The backtest run stopped because the backtest engine hit an unexpected error, and no result was saved. "+
+		"This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.", st.Message())
+}
+
+func captureRunLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	previous := log.Logger
+	log.Logger = log.Output(&buf)
+	t.Cleanup(func() { log.Logger = previous })
+	return &buf
 }
 
 // Only the engine's own failure to read the result is the report sentence. A
