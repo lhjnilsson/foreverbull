@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -368,6 +369,55 @@ func (db *Service) execStatus(ctx context.Context, image string, status pb.Servi
 		return changed > 0, nil
 	}
 	return true, nil
+}
+
+// ListInterrupted returns images whose check never finished.
+// CREATED is a start that did not reach the interview. INTERVIEW is a check
+// that did not finish. READY and ERROR are not in the list.
+func (db *Service) ListInterrupted(ctx context.Context) ([]string, error) {
+	rows, err := db.Conn.Query(ctx,
+		`SELECT image FROM service WHERE status = $1 OR status = $2 ORDER BY image`,
+		pb.Service_Status_CREATED, pb.Service_Status_INTERVIEW,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list interrupted services: %w", err)
+	}
+	defer rows.Close()
+
+	seen := map[string]struct{}{}
+	images := make([]string, 0)
+	for rows.Next() {
+		var image string
+		if err = rows.Scan(&image); err != nil {
+			return nil, fmt.Errorf("failed to read interrupted service: %w", err)
+		}
+		image = strings.TrimSpace(image)
+		if image == "" {
+			continue
+		}
+		if _, ok := seen[image]; ok {
+			continue
+		}
+		seen[image] = struct{}{}
+		images = append(images, image)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read interrupted services: %w", err)
+	}
+	return images, nil
+}
+
+// MarkInterrupted sets ERROR on every CREATED or INTERVIEW row for image.
+// READY and ERROR rows are left as they are. The count is the rows changed.
+func (db *Service) MarkInterrupted(ctx context.Context, image, text string) (int64, error) {
+	tag, err := db.Conn.Exec(ctx,
+		`UPDATE service SET status=$2, error=$3 WHERE image=$1 AND (status=$4 OR status=$5)`,
+		image, pb.Service_Status_ERROR, text, pb.Service_Status_CREATED, pb.Service_Status_INTERVIEW,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("failed to mark interrupted service: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // ClaimInterview moves an ERROR row to INTERVIEW and clears its reason.

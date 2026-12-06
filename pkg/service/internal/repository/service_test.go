@@ -9,10 +9,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/repository"
+	"github.com/lhjnilsson/foreverbull/pkg/service/internal/stream/command"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -277,6 +281,66 @@ func (test *ServiceTest) TestMigrateServiceStatusLeavesDuplicateIDs() {
 	err = test.conn.QueryRow(ctx, `SELECT COUNT(*) FROM service_status WHERE id = 1`).Scan(&n)
 	test.Require().NoError(err)
 	test.Equal(2, n)
+}
+
+func (test *ServiceTest) TestRecoverInterruptedChecks() {
+	ctx := context.Background()
+	services := &repository.Service{Conn: test.conn}
+	instances := &repository.Instance{Conn: test.conn}
+	for _, image := range []string{"left-created", "left-interview", "left-stuck", "stays-error", "stays-ready"} {
+		_, err := services.Create(ctx, image)
+		test.Require().NoError(err)
+	}
+	test.Require().NoError(services.UpdateStatus(ctx, "left-interview", pb.Service_Status_INTERVIEW, nil))
+	test.Require().NoError(services.UpdateStatus(ctx, "left-stuck", pb.Service_Status_INTERVIEW, nil))
+	test.Require().NoError(services.UpdateStatus(ctx, "stays-ready", pb.Service_Status_INTERVIEW, nil))
+	changed, err := services.FinishStatus(ctx, "stays-ready", pb.Service_Status_READY, nil)
+	test.Require().NoError(err)
+	test.True(changed)
+	test.Require().NoError(services.UpdateStatus(ctx, "stays-error", pb.Service_Status_INTERVIEW, nil))
+	test.Require().NoError(services.UpdateStatus(ctx, "stays-error", pb.Service_Status_ERROR, errors.New("pull failed")))
+
+	created := "left-created"
+	interview := "left-interview"
+	stuck := "left-stuck"
+	_, err = instances.Create(ctx, "pod-created", &created)
+	test.Require().NoError(err)
+	_, err = instances.Create(ctx, "pod-interview", &interview)
+	test.Require().NoError(err)
+	_, err = instances.Create(ctx, "pod-stuck", &stuck)
+	test.Require().NoError(err)
+
+	eng := container.NewMockEngine(test.T())
+	eng.On("Remove", mock.Anything, "pod-created").Return(nil)
+	eng.On("Remove", mock.Anything, "pod-interview").Return(nil)
+	eng.On("Remove", mock.Anything, "pod-stuck").Return(errors.New("api down"))
+
+	test.Require().NoError(command.RecoverInterruptedChecks(ctx, test.conn, eng))
+
+	test.Equal(usercopy.InterviewInterrupted(), serviceError(test, "left-created"))
+	test.Equal(usercopy.InterviewInterrupted(), serviceError(test, "left-interview"))
+	test.Equal(usercopy.InterviewInterruptedNotStopped(), serviceError(test, "left-stuck"))
+	test.Equal("pull failed", serviceError(test, "stays-error"))
+	status, reason := serviceState(test, "stays-ready")
+	test.Equal(int32(pb.Service_Status_READY), status)
+	test.Nil(reason)
+}
+
+func serviceError(test *ServiceTest, image string) string {
+	test.T().Helper()
+	status, reason := serviceState(test, image)
+	test.Equal(int32(pb.Service_Status_ERROR), status)
+	test.Require().NotNil(reason)
+	return *reason
+}
+
+func serviceState(test *ServiceTest, image string) (int32, *string) {
+	test.T().Helper()
+	var status int32
+	var reason *string
+	err := test.conn.QueryRow(context.Background(), `SELECT status, error FROM service WHERE image = $1`, image).Scan(&status, &reason)
+	test.Require().NoError(err)
+	return status, reason
 }
 
 func (test *ServiceTest) TestClaimInterview() {

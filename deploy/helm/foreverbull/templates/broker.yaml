@@ -42,8 +42,13 @@ spec:
   replicas: {{ .Values.replicaCount }}
   # RollingUpdate leaves the old pod holding the NATS JetStream consumer;
   # the new pod then fails with "consumer is already bound to a subscription".
+  # Recreate is also what the service check sweep assumes: one broker.
+  {{- $strategy := "Recreate" }}
+  {{- if ne $strategy "Recreate" }}
+  {{- fail "broker deployment strategy must be Recreate: the service check sweep assumes one broker" }}
+  {{- end }}
   strategy:
-    type: Recreate
+    type: {{ $strategy }}
   selector:
     matchLabels:
       {{- include "foreverbull.selectorLabels" $sel | nindent 6 }}

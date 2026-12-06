@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/container"
+	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/repository"
 	"github.com/lhjnilsson/foreverbull/pkg/service/internal/stream/command"
@@ -36,45 +37,53 @@ var Module = fx.Options( //nolint: gochecknoglobals
 			return repository.CreateTables(context.Background(), conn)
 		},
 		registerServiceHTTP,
-		func(lc fx.Lifecycle, sub Subscriber) error {
-			lc.Append(
-				fx.Hook{
-					OnStart: func(_ context.Context) error {
-						err := sub.Subscribe("service", "start", command.ServiceStart)
-						if err != nil {
-							return fmt.Errorf("error subscribing to service.start: %w", err)
-						}
-						err = sub.Subscribe("instance", "interview", command.InstanceInterview)
-						if err != nil {
-							return fmt.Errorf("error subscribing to instance.interview: %w", err)
-						}
-						err = sub.Subscribe("instance", "sanity_check", command.InstanceSanityCheck)
-						if err != nil {
-							return fmt.Errorf("error subscribing to instance.sanity_check: %w", err)
-						}
-						err = sub.Subscribe("instance", "stop", command.InstanceStop)
-						if err != nil {
-							return fmt.Errorf("error subscribing to instance.stop: %w", err)
-						}
-						err = sub.Subscribe("service", "status", command.UpdateServiceStatus)
-						if err != nil {
-							return fmt.Errorf("error subscribing to service.status: %w", err)
-						}
-						return nil
-					},
-					OnStop: func(_ context.Context) error {
-						err := sub.Unsubscribe()
-						if err != nil {
-							return fmt.Errorf("error unsubscribing: %w", err)
-						}
-						return nil
-					},
-				},
-			)
-			return nil
+		func(lc fx.Lifecycle, sub Subscriber, conn *pgxpool.Pool, pods container.Engine) error {
+			return startServiceCommands(lc, sub, conn, pods)
 		},
 	),
 )
+
+// startServiceCommands recovers checks a dead broker left behind, then
+// subscribes. The recover runs in OnStart before any service consumer,
+// and the pod client is already constructed.
+func startServiceCommands(lc fx.Lifecycle, sub Subscriber, db postgres.Query, pods container.Engine) error {
+	lc.Append(fx.Hook{
+		OnStart: func(ctx context.Context) error {
+			if err := command.RecoverInterruptedChecks(ctx, db, pods); err != nil {
+				return fmt.Errorf("recover interrupted service checks: %w", err)
+			}
+			err := sub.Subscribe("service", "start", command.ServiceStart)
+			if err != nil {
+				return fmt.Errorf("error subscribing to service.start: %w", err)
+			}
+			err = sub.Subscribe("instance", "interview", command.InstanceInterview)
+			if err != nil {
+				return fmt.Errorf("error subscribing to instance.interview: %w", err)
+			}
+			err = sub.Subscribe("instance", "sanity_check", command.InstanceSanityCheck)
+			if err != nil {
+				return fmt.Errorf("error subscribing to instance.sanity_check: %w", err)
+			}
+			err = sub.Subscribe("instance", "stop", command.InstanceStop)
+			if err != nil {
+				return fmt.Errorf("error subscribing to instance.stop: %w", err)
+			}
+			err = sub.Subscribe("service", "status", command.UpdateServiceStatus)
+			if err != nil {
+				return fmt.Errorf("error subscribing to service.status: %w", err)
+			}
+			return nil
+		},
+		OnStop: func(context.Context) error {
+			err := sub.Unsubscribe()
+			if err != nil {
+				return fmt.Errorf("error unsubscribing: %w", err)
+			}
+			return nil
+		},
+	})
+	return nil
+}
 
 type serviceHTTPParams struct {
 	fx.In

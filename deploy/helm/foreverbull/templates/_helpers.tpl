@@ -2,6 +2,10 @@
 {{- if and .Values.expose.hostPort (gt (int .Values.replicaCount) 1) }}
 {{- fail "replicaCount must be 1 when expose.hostPort is true" }}
 {{- end }}
+{{- /* Startup marks CREATED and INTERVIEW services ERROR. Two brokers would both do it. */}}
+{{- if gt (int .Values.replicaCount) 1 }}
+{{- fail "replicaCount must be 0 or 1: the service check sweep assumes a single broker" }}
+{{- end }}
 {{- /* The broker refuses a TRADING_ENABLED or LOG_LEVEL it cannot read, so
 the chart refuses it first with the value name. */}}
 {{- if not (kindIs "bool" .Values.broker.trading.enabled) }}
