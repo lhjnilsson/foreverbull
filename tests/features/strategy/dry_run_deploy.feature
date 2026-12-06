@@ -7,7 +7,7 @@ Feature: Dry-run paper deployment
     Given foreverbull is running
     And a service is registered
     And the demo backtest has been run
-    And the strategy bdd-dry-run is created
+    And the strategy bdd-dry-run is created with `fbull strategy create`
     When I add a version of bdd-dry-run from the service image
     And the strategy has a completed experiment
     And I deploy it as a dry run on paper

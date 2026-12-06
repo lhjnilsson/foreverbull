@@ -4,7 +4,6 @@ import pytest
 
 from foreverbull_cli.bull.strategy import strategy as strategy_cli
 from framework.asserting import raise_shown
-from framework.http_api import broker_json
 from framework.http_api import wait_for_service_status
 from framework.rich_table import _plain
 from framework.rich_table import cell_failures
@@ -13,6 +12,7 @@ from framework.rich_table import wide_console
 from pytest_bdd import given
 from pytest_bdd import then
 from pytest_bdd import when
+
 from steps.service import register_service
 
 
@@ -48,12 +48,16 @@ def service_is_registered():
     return image
 
 
-@given("the strategy bdd-dry-run is created")
-def strategy_is_created():
-    """POST /api/strategies. The body is the name, and nothing else."""
-    stored = broker_json("POST", "/api/strategies", {"name": STRATEGY})
-    if stored.get("name") != STRATEGY:
-        raise_shown(str(stored.get("name")), STRATEGY)
+@given("the strategy bdd-dry-run is created with `fbull strategy create`")
+def strategy_is_created(runner):
+    """fbull strategy create. The name is the only argument."""
+    with wide_console():
+        created = runner(strategy_cli, f"create {STRATEGY}")
+    assert created.exit_code == 0, created.output
+    row = _one_row(created.stdout, ("Name",))
+    failures = cell_failures(row, {"Name": STRATEGY})
+    if failures:
+        raise_shown("\n".join(failures) + "\n" + created.stdout, "Created Strategy")
 
 
 @when("I add a version of bdd-dry-run from the service image")
