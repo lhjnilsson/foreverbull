@@ -213,7 +213,7 @@ func (s *grpcSessionServer) RunExecution(req *servicePb.RunExecutionRequest, str
 	}
 	if failure, ok := s.backtestSession.(interface{ RunFailure() error }); ok {
 		if err := failure.RunFailure(); err != nil {
-			return runFailureError(err)
+			return runFailureError(execution.GetId(), err)
 		}
 	}
 	if noticed, ok := s.backtestSession.(interface{ RunNotices() []string }); ok {
@@ -253,22 +253,16 @@ func (s *grpcSessionServer) StoreResult(ctx context.Context, req *servicePb.Stor
 	return &servicePb.StoreExecutionResultResponse{}, nil
 }
 
-// runStoppedEarly is the run's failure when the engine or a worker crashed or
-// the connection to it was lost. Trying again can help.
-const runStoppedEarly = "The backtest run stopped early. Try again, or run `fbenv status`."
-
 // runFailureError is what fbull is told when the run stopped before its end.
 // Zipline names a stop it knows the reason for, such as a dividend it didn't
-// pay, with FailedPrecondition and the user's whole sentence; that fails the
-// same way on every run, so it is passed on as written instead of "try again".
-// Anything else gets the fixed sentence: its text can quote a DB URL or stack
-// fragment.
-func runFailureError(err error) error {
-	log.Error().Err(err).Msg("backtest run failed")
-	if engine, ok := engineStatus(err); ok && engine.Code() == codes.FailedPrecondition {
-		return status.Error(codes.FailedPrecondition, engine.Message())
-	}
-	return status.Error(codes.FailedPrecondition, runStoppedEarly)
+// pay, with FailedPrecondition and the user's whole sentence. That fails the
+// same way on every run, so it is passed on as written. Any other stop is
+// classified. The sentence does not include the cause: the cause can quote a
+// database URL or a stack, and it stays in the log.
+func runFailureError(executionID string, err error) error {
+	log.Error().Err(err).Str("execution_id", executionID).Msg("backtest run failed")
+	code, message := classifyRunFailure(executionID, err)
+	return status.Error(code, message)
 }
 
 // engineStatus is the gRPC status the engine answered with, also when err

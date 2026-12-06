@@ -81,6 +81,26 @@ var ErrCalendarRead = errors.New("xnys calendar read failed")
 // symbol, and that date. Trading does not use an older bar.
 var ErrMissingAsOfBar = errors.New("no bar on the as-of session")
 
+// ErrAlgorithmNotSet is a pool whose algorithm was never given.
+var ErrAlgorithmNotSet = errors.New("algorithm not set")
+
+// ErrNoFunctions is an algorithm with nothing to run on a bar.
+var ErrNoFunctions = errors.New("no functions in algorithm")
+
+// ReportedError is the text a worker put on WorkerResponse.error.
+// That text is the worker's own message. It can quote a database URL or a
+// stack, so a caller shows a sentence of its own.
+type ReportedError struct {
+	Message string
+}
+
+func (e *ReportedError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
 // WithSessionBarRequired fails a trading step when a symbol's newest bar
 // is older than the as-of session. calendar supplies that session. Trading
 // sets it. A backtest does not: that path still hands over the bars it
@@ -96,6 +116,11 @@ func WithSessionBarRequired(calendar SessionCalendar) Option {
 const (
 	workerBarChunk = 500
 	workerBarLimit = 252
+	// workerReplyWait is how long one bar waits for the strategy service.
+	// The socket otherwise waits with no deadline. A service that never
+	// connected then sits until the session's 30-minute idle limit closes
+	// the stream, and the client only sees that the stream ended.
+	workerReplyWait = 10 * time.Second
 )
 
 func NewPool(ctx context.Context, algo *worker_pb.Algorithm, opts ...Option) (Pool, error) {
@@ -119,7 +144,13 @@ func NewPool(ctx context.Context, algo *worker_pb.Algorithm, opts ...Option) (Po
 
 	namespace := CreateNamespace(algo.Namespaces)
 
-	p := &pool{Socket: poolSocket, NamespaceSocket: namespaceSocket, algo: algo, namespace: namespace}
+	p := &pool{
+		Socket:          poolSocket,
+		NamespaceSocket: namespaceSocket,
+		algo:            algo,
+		namespace:       namespace,
+		replyWait:       workerReplyWait,
+	}
 	for _, opt := range opts {
 		opt(p)
 	}
@@ -139,6 +170,25 @@ type pool struct {
 	provider          string
 	requireSessionBar bool
 	calendar          SessionCalendar
+	replyWait         time.Duration
+}
+
+// WithReplyWait sets how long one bar waits for the strategy service.
+// A non-positive wait keeps the default.
+func WithReplyWait(wait time.Duration) Option {
+	return func(p *pool) {
+		if wait > 0 {
+			p.replyWait = wait
+		}
+	}
+}
+
+func (p *pool) ask(request *servicePb.WorkerRequest, response *servicePb.WorkerResponse) error {
+	wait := p.replyWait
+	if wait <= 0 {
+		wait = workerReplyWait
+	}
+	return p.Socket.Request(request, response, socket.WithReadTimeout(wait), socket.WithSendTimeout(wait))
 }
 
 func (p *pool) startNamespaceListener() {
@@ -179,10 +229,10 @@ func (p *pool) startNamespaceListener() {
 
 func (p *pool) orderedFunctions() (<-chan *worker_pb.Algorithm_Function, error) {
 	if p.algo == nil {
-		return nil, errors.New("algorithm not set")
+		return nil, ErrAlgorithmNotSet
 	}
 	if len(p.algo.Functions) == 0 {
-		return nil, errors.New("no functions in algorithm")
+		return nil, ErrNoFunctions
 	}
 
 	functionCh := make(chan *worker_pb.Algorithm_Function)
@@ -225,7 +275,7 @@ func (p *pool) Process(ctx context.Context, timestamp time.Time, symbols []strin
 	portfolio *finance_pb.Portfolio,
 ) ([]*finance_pb.Order, error) {
 	if p.algo == nil {
-		return nil, errors.New("algorithm not set")
+		return nil, ErrAlgorithmNotSet
 	}
 
 	p.namespace.Flush()
@@ -262,7 +312,7 @@ func (p *pool) Process(ctx context.Context, timestamp time.Time, symbols []strin
 					}
 					response := servicePb.WorkerResponse{}
 
-					err := p.Socket.Request(&request, &response)
+					err := p.ask(&request, &response)
 					if err != nil {
 						return fmt.Errorf("error processing request: %w", err)
 					}
@@ -292,7 +342,7 @@ func (p *pool) Process(ctx context.Context, timestamp time.Time, symbols []strin
 			}
 			response := servicePb.WorkerResponse{}
 
-			err := p.Socket.Request(&request, &response)
+			err := p.ask(&request, &response)
 			if err != nil {
 				return nil, fmt.Errorf("error processing request: %w", err)
 			}
@@ -318,7 +368,7 @@ func workerResponseError(response *servicePb.WorkerResponse) error {
 	if message == "" {
 		return nil
 	}
-	return errors.New(message)
+	return &ReportedError{Message: message}
 }
 
 func (p *pool) lookupBars(ctx context.Context, symbols []string, asOf time.Time) ([]*finance_pb.OHLC, error) {

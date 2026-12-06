@@ -11,6 +11,7 @@ import (
 	// Tests build 16:00 America/New_York closes. The image may have no zoneinfo.
 	_ "time/tzdata"
 
+	"github.com/lhjnilsson/foreverbull/internal/socket"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	finance_pb "github.com/lhjnilsson/foreverbull/pkg/pb/finance"
@@ -164,6 +165,39 @@ func (test *PoolTest) TestProcessChunksBarReads() {
 	test.Require().NoError(err)
 	test.Equal(2, source.calls)
 	test.Equal([]int{500, 1}, source.sizes)
+}
+
+func (test *PoolTest) TestProcessFailsWhenTheWorkerDoesNotAnswer() {
+	algo, _ := test_helper.WorkerSimulator(test.T(), &test_helper.WorkerFunction{Name: "handle_data"})
+	pool, err := worker.NewPool(context.TODO(), algo, worker.WithReplyWait(200*time.Millisecond))
+	test.Require().NoError(err)
+	defer pool.Close()
+
+	started := time.Now()
+	_, err = pool.Process(context.TODO(), time.Now(), []string{"AAPL"}, &finance_pb.Portfolio{})
+	test.Require().ErrorIs(err, socket.ErrSendTimeout)
+	test.Less(time.Since(started), time.Second)
+}
+
+func (test *PoolTest) TestProcessFailsWhenTheWorkerDoesNotReply() {
+	algo, _ := test_helper.WorkerSimulator(test.T(), &test_helper.WorkerFunction{Name: "handle_data"})
+	pool, err := worker.NewPool(context.TODO(), algo, worker.WithReplyWait(200*time.Millisecond))
+	test.Require().NoError(err)
+	defer pool.Close()
+
+	peer, err := rep.NewSocket()
+	test.Require().NoError(err)
+	defer peer.Close()
+	test.Require().NoError(peer.Dial(fmt.Sprintf("tcp://localhost:%d", pool.Configure().BrokerPort)))
+	test.Require().NoError(peer.SetOption(mangos.OptionRecvDeadline, time.Second))
+	go func() {
+		_, _ = peer.Recv()
+	}()
+
+	started := time.Now()
+	_, err = pool.Process(context.TODO(), time.Now(), []string{"AAPL"}, &finance_pb.Portfolio{})
+	test.Require().ErrorIs(err, socket.ErrReadTimeout)
+	test.Less(time.Since(started), time.Second)
 }
 
 func (test *PoolTest) TestProcessReturnsABarLoadErrorBeforeSending() {
