@@ -7,6 +7,50 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestExperimentAlgorithmMissing(t *testing.T) {
+	require.Equal(t,
+		"The experiment wasn't started because service \"algo:local\" has no stored algorithm, so there's nothing to run. "+
+			"Register the image again on the Services page, wait until it shows READY, "+
+			"then run `fbull strategy experiment mean-rev` again with the same options.",
+		usercopy.ExperimentAlgorithmMissing("algo:local", "mean-rev"))
+	require.Equal(t,
+		"The experiment wasn't started because service \"algo:local\" has no stored algorithm, so there's nothing to run. "+
+			"Register the image again on the Services page, wait until it shows READY, "+
+			"then run the experiment again with the same options.",
+		usercopy.ExperimentAlgorithmMissing("algo:local", "  "))
+}
+
+func TestExperimentServiceNotStarted(t *testing.T) {
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the service for image 'algo:local' didn't start or didn't answer, so the experiment is marked FAILED and no result was saved. "+
+			"Run `fbenv status` to check that the environment is running, then run `fbull strategy experiment mean-rev --backtest spy` again with the same options. "+
+			"If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ExperimentServiceNotStarted("mean-rev", "spy", "algo:local"))
+}
+
+func TestBacktestServiceNotStarted(t *testing.T) {
+	require.Equal(t,
+		"Couldn't run backtest 'spy': the service for image 'algo:local' didn't start or didn't answer, so no result was saved. "+
+			"Run `fbenv status` to check that the environment is running, then run the backtest again with the same options. "+
+			"If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.BacktestServiceNotStarted("spy", "algo:local"))
+}
+
+func TestExperimentInterrupted(t *testing.T) {
+	require.Equal(t,
+		"foreverbull restarted before experiment 'mean-rev' finished, so it's marked FAILED and no result was saved. "+
+			"Run `fbull strategy experiment mean-rev --backtest spy` again with the same options to run it.",
+		usercopy.ExperimentInterrupted("mean-rev", "spy"))
+}
+
+func TestExperimentInterruptedNotStopped(t *testing.T) {
+	require.Equal(t,
+		"foreverbull restarted before experiment 'mean-rev' finished, so it's marked FAILED, no result was saved, and its service may still be running. "+
+			"Run `fbull strategy experiment mean-rev --backtest spy` again with the same options to run it. "+
+			"A service left running is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ExperimentInterruptedNotStopped("mean-rev", "spy"))
+}
+
 func TestExperimentRunFailed(t *testing.T) {
 	step := "Run `fbenv status` to check that the environment is running, " +
 		"then run `fbull strategy experiment mean-rev --backtest spy` again."

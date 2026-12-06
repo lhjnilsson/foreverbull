@@ -2,6 +2,7 @@ package command_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -9,6 +10,8 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
+	servicepb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/repository"
 	ss "github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream"
@@ -46,6 +49,10 @@ func (test *ExperimentCommandTest) seedExperiment(backtestName string) *pb.Exper
 	ctx := context.Background()
 	_, err := test.conn.Exec(ctx, `INSERT INTO service (image, status) VALUES ($1, $2)`, "algo:local", 2)
 	test.Require().NoError(err)
+	test.storeAlgorithm("algo:local", &servicepb.Algorithm{
+		FilePath:  "/algo.py",
+		Functions: []*servicepb.Algorithm_Function{{Name: "handle_data"}},
+	})
 
 	strategies := repository.Strategy{Conn: test.conn}
 	_, err = strategies.Create(ctx, "mean-rev", nil)
@@ -64,6 +71,14 @@ func (test *ExperimentCommandTest) seedExperiment(backtestName string) *pb.Exper
 	experiment, err := experiments.Create(ctx, version.Id, backtestName)
 	test.Require().NoError(err)
 	return experiment
+}
+
+func (test *ExperimentCommandTest) storeAlgorithm(image string, algo *servicepb.Algorithm) {
+	test.T().Helper()
+	raw, err := json.Marshal(algo)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(context.Background(), `UPDATE service SET algorithm=$2 WHERE image=$1`, image, raw)
+	test.Require().NoError(err)
 }
 
 func (test *ExperimentCommandTest) insertExecution(backtestName string) string {
@@ -91,7 +106,9 @@ func (test *ExperimentCommandTest) TestExperimentRunSuccess() {
 
 	launcher := new(ss.MockExperimentLauncher)
 	launcher.On("Run", mock.Anything, mock.MatchedBy(func(in ss.RunInput) bool {
-		return in.ExperimentID == experiment.Id && in.BacktestName == "spy"
+		functions := in.Algorithm.GetFunctions()
+		return in.ExperimentID == experiment.Id && in.BacktestName == "spy" &&
+			len(functions) == 1 && functions[0].GetName() == "handle_data"
 	})).Return(&ss.RunOutput{ExecutionID: executionID}, nil)
 
 	msg := new(stream.MockMessage)
@@ -110,6 +127,35 @@ func (test *ExperimentCommandTest) TestExperimentRunSuccess() {
 	test.Require().NoError(err)
 	test.Equal(pb.Experiment_COMPLETED, got.Status)
 	test.Equal(executionID, got.GetExecutionId())
+}
+
+func (test *ExperimentCommandTest) TestExperimentRunRefusesAServiceWithNoAlgorithm() {
+	experiment := test.seedExperiment("spy")
+	_, err := test.conn.Exec(context.Background(), `UPDATE service SET algorithm = NULL WHERE image = $1`, "algo:local")
+	test.Require().NoError(err)
+
+	launcher := new(ss.MockExperimentLauncher)
+	msg := new(stream.MockMessage)
+	msg.On("ParsePayload", mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		cmd := args.Get(0).(*ss.ExperimentRunCommand)
+		cmd.ExperimentID = experiment.Id
+	})
+	msg.On("MustGet", stream.DBDep).Return(test.conn)
+	msg.On("MustGet", dependency.ExperimentLauncherDep).Return(launcher)
+
+	err = command.ExperimentRun(context.Background(), msg)
+	test.Require().EqualError(err, "The experiment wasn't started because service \"algo:local\" has no stored algorithm, so there's nothing to run. "+
+		"Register the image again on the Services page, wait until it shows READY, "+
+		"then run `fbull strategy experiment mean-rev` again with the same options.")
+	launcher.AssertNotCalled(test.T(), "Run", mock.Anything, mock.Anything)
+
+	experiments := repository.Experiment{Conn: test.conn}
+	got, err := experiments.Get(context.Background(), experiment.Id)
+	test.Require().NoError(err)
+	test.Equal(pb.Experiment_FAILED, got.Status)
+	test.Equal("The experiment wasn't started because service \"algo:local\" has no stored algorithm, so there's nothing to run. "+
+		"Register the image again on the Services page, wait until it shows READY, "+
+		"then run `fbull strategy experiment mean-rev` again with the same options.", got.GetError())
 }
 
 func (test *ExperimentCommandTest) TestExperimentRunLauncherFails() {
@@ -135,6 +181,35 @@ func (test *ExperimentCommandTest) TestExperimentRunLauncherFails() {
 	test.Require().NoError(err)
 	test.Equal(pb.Experiment_FAILED, got.Status)
 	test.Equal("zipline exploded", got.GetError())
+}
+
+func (test *ExperimentCommandTest) TestExperimentRunStoresTheServiceSentence() {
+	experiment := test.seedExperiment("spy")
+	sentence := usercopy.ExperimentServiceNotStarted("mean-rev", "spy", "algo:local")
+	launcher := new(ss.MockExperimentLauncher)
+	launcher.On("Run", mock.Anything, mock.Anything).Return(&ss.RunOutput{}, errors.New(sentence))
+
+	msg := new(stream.MockMessage)
+	msg.On("ParsePayload", mock.Anything).Return(nil).Run(func(args mock.Arguments) {
+		cmd := args.Get(0).(*ss.ExperimentRunCommand)
+		cmd.ExperimentID = experiment.Id
+	})
+	msg.On("MustGet", stream.DBDep).Return(test.conn)
+	msg.On("MustGet", dependency.ExperimentLauncherDep).Return(launcher)
+
+	err := command.ExperimentRun(context.Background(), msg)
+	test.Require().EqualError(err, sentence)
+	test.NotContains(err.Error(), "forbidden")
+	test.NotContains(err.Error(), "dial tcp")
+	test.NotContains(err.Error(), "serviceaccount")
+	test.NotContains(err.Error(), "50055")
+	test.NotContains(err.Error(), "also removing")
+
+	experiments := repository.Experiment{Conn: test.conn}
+	got, err := experiments.Get(context.Background(), experiment.Id)
+	test.Require().NoError(err)
+	test.Equal(pb.Experiment_FAILED, got.Status)
+	test.Equal(sentence, got.GetError())
 }
 
 func (test *ExperimentCommandTest) TestExperimentRunParseFails() {

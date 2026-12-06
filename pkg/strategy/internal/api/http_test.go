@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/internal/web"
 	backtestpb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
 	servicepb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
@@ -285,6 +286,26 @@ func TestHTTP(t *testing.T) {
 
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		require.False(t, lookup.called)
+	})
+
+	t.Run("start without a strategy shows the backtest sentence", func(t *testing.T) {
+		sentence := usercopy.BacktestServiceNotStarted("spy", "algo:local")
+		lookup := &fakeServiceLookup{item: &servicepb.Service{
+			Image:     "algo:local",
+			Algorithm: &servicepb.Algorithm{FilePath: "algo.py"},
+		}}
+		launcher := &fakeLauncher{err: errors.New(sentence)}
+		mux := http.NewServeMux()
+		api.RegisterExecutionHTTP(mux, lookup, launcher)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/backtests/spy/executions", `{"service":"algo:local"}`))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.JSONEq(t, `{"error":"`+sentence+`"}`, rec.Body.String())
+		require.Empty(t, launcher.in.StrategyName)
+		require.Equal(t, "spy", launcher.in.BacktestName)
+		require.NotContains(t, rec.Body.String(), "marked FAILED")
+		require.NotContains(t, rec.Body.String(), "experiment")
 	})
 
 	t.Run("start failure hides the cause", func(t *testing.T) {

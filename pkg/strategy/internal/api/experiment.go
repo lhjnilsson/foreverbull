@@ -125,6 +125,10 @@ func (s *StrategyServer) CreateExperiment(
 	if err := s.requireBacktest(ctx, req.GetBacktestName()); err != nil {
 		return err
 	}
+	algorithm, err := stream.InterviewedAlgorithm(ctx, s.pgx, version.ServiceImage, version.Id, req.GetStrategyName())
+	if err != nil {
+		return err
+	}
 
 	rsp.QUEUED.State = common.State_STATE_RUNNING
 	if err := serverStream.Send(rsp); err != nil {
@@ -161,6 +165,10 @@ func (s *StrategyServer) CreateExperiment(
 		StrategyName: req.GetStrategyName(),
 		BacktestName: req.GetBacktestName(),
 		ServiceImage: version.ServiceImage,
+		Algorithm:    algorithm,
+		RecordPod: func(ctx context.Context, name string) error {
+			return experiments.SetPodName(ctx, experiment.Id, name)
+		},
 	})
 	if out != nil && out.ExecutionID != "" {
 		if err := experiments.SetExecutionID(ctx, experiment.Id, out.ExecutionID); err != nil {

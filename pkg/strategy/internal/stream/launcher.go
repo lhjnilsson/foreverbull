@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
+	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
@@ -15,7 +16,6 @@ import (
 	common "github.com/lhjnilsson/foreverbull/pkg/pb"
 	backtestpb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest/service"
-	service "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -46,6 +46,10 @@ type SessionLauncher struct {
 	Store  backtest.Store
 	Stream stream.Stream
 	Dial   SessionDialer
+	// Workers starts the strategy image for one run. Interview stops that
+	// pod after storing the algorithm, so the run starts another one.
+	// Unset means the caller connects workers itself.
+	Workers container.Engine
 }
 
 var _ ExperimentLauncher = (*SessionLauncher)(nil)
@@ -119,16 +123,11 @@ func (l *SessionLauncher) Run(ctx context.Context, in RunInput) (out *RunOutput,
 		}
 	}()
 
-	algo := in.Algorithm
-	if algo == nil {
-		algo = &service.Algorithm{}
-	}
-
 	created, err := client.CreateExecution(ctx, &servicePb.CreateExecutionRequest{
 		Session:   session.Id,
 		StartDate: start,
 		EndDate:   end,
-		Algorithm: algo,
+		Algorithm: in.Algorithm,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create execution: %w", err)
@@ -140,6 +139,36 @@ func (l *SessionLauncher) Run(ctx context.Context, in RunInput) (out *RunOutput,
 	out = &RunOutput{
 		SessionID:   session.Id,
 		ExecutionID: created.GetExecution().GetId(),
+	}
+
+	stopWorker, attachErr := attachServiceWorker(ctx, l.Workers, serviceAttach{
+		Image:        in.ServiceImage,
+		Provider:     bt.GetProvider(),
+		Strategy:     in.StrategyName,
+		Backtest:     in.BacktestName,
+		ExperimentID: in.ExperimentID,
+		ExecutionID:  out.ExecutionID,
+		RecordPod:    in.RecordPod,
+		Config:       created.GetConfiguration(),
+	})
+	if attachErr != nil {
+		return out, attachErr
+	}
+	if stopWorker != nil {
+		defer func() {
+			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerStopWait)
+			defer cancel()
+			stopErr := stopWorker(stopCtx)
+			if stopErr == nil {
+				return
+			}
+			// A stop that fails after the result is stored leaves the run
+			// successful. The pod may still be running; the log has the cause.
+			log.Error().Err(stopErr).
+				Str("experiment", in.ExperimentID).
+				Str("execution", out.ExecutionID).
+				Msg("strategy service was not stopped")
+		}()
 	}
 
 	if err := client.RunExecution(ctx, out.ExecutionID); err != nil {

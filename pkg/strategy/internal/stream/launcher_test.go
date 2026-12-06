@@ -11,6 +11,7 @@ import (
 	common "github.com/lhjnilsson/foreverbull/pkg/pb"
 	backtestpb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest/service"
+	servicepb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	ss "github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -115,6 +116,49 @@ func TestSessionLauncherRun(t *testing.T) {
 	client.AssertCalled(t, "RunExecution", mock.Anything, "exec-1")
 	client.AssertCalled(t, "StoreResult", mock.Anything, "exec-1")
 	eventStream.AssertCalled(t, "Publish", mock.Anything, mock.Anything, mock.Anything)
+}
+
+// The algorithm on the input is the one the session is created with.
+// A missing algorithm is not replaced with an empty one.
+func TestSessionLauncherPassesTheAlgorithm(t *testing.T) {
+	t.Parallel()
+
+	port := int64(27001)
+	store := new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{
+		Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()},
+	}, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+	store.On("GetSession", mock.Anything, "session-1").Return(&backtestpb.Session{
+		Id: "session-1", Backtest: "spy", Port: &port,
+	}, nil)
+	eventStream := new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+
+	algo := &servicepb.Algorithm{
+		FilePath:  "/rebalance.py",
+		Functions: []*servicepb.Algorithm_Function{{Name: "rebalance"}},
+	}
+	client := new(mockSessionClient)
+	client.On("CreateExecution", mock.Anything, mock.MatchedBy(func(req *servicePb.CreateExecutionRequest) bool {
+		got := req.GetAlgorithm()
+		return got.GetFilePath() == "/rebalance.py" &&
+			len(got.GetFunctions()) == 1 && got.GetFunctions()[0].GetName() == "rebalance"
+	})).Return(&servicePb.CreateExecutionResponse{
+		Execution: &backtestpb.Execution{Id: "exec-1", Session: "session-1"},
+	}, nil)
+	client.On("RunExecution", mock.Anything, "exec-1").Return(nil)
+	client.On("StoreResult", mock.Anything, "exec-1").Return(nil)
+	client.On("Close", mock.Anything).Return(nil)
+
+	launcher := &ss.SessionLauncher{
+		Store:  store,
+		Stream: eventStream,
+		Dial:   func(context.Context, int64) (ss.SessionClient, error) { return client, nil },
+	}
+	_, err := launcher.Run(context.Background(), ss.RunInput{BacktestName: "spy", Algorithm: algo})
+	require.NoError(t, err)
+	client.AssertExpectations(t)
 }
 
 func TestSessionLauncherMissingBacktest(t *testing.T) {

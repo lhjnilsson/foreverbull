@@ -33,8 +33,11 @@ type RunInput struct {
 	BacktestID   string
 	ServiceImage string
 	Algorithm    *service.Algorithm
-	StartDate    *common.Date
-	EndDate      *common.Date
+	// RecordPod stores the strategy pod name before the pod is created.
+	// Nil skips the write. The restart sweep reads the name.
+	RecordPod func(context.Context, string) error
+	StartDate *common.Date
+	EndDate   *common.Date
 }
 
 // RunOutput is the backtest session/execution created for the experiment.
