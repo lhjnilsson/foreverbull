@@ -19,10 +19,6 @@ from steps.service import register_service
 STRATEGY = "bdd-dry-run"
 CLI_CREATE = "bdd-cli-create"
 DEMO = "demo"
-# The observed FailedPrecondition sentence. Exit 1 plus this text is
-# the only xfail. The reason text lives in _XFAIL_REASONS.
-_EMPTY_ALGORITHM_SENTENCE = "The backtest run stopped early. Try again, or run `fbenv status`."
-_EMPTY_ALGORITHM_FIXED = "The empty-algorithm bug looks fixed and the guard should be removed."
 _DEPLOYMENT_COLUMNS = ("Strategy", "Mode", "Dry Run", "Status")
 _VERSION_COLUMNS = ("Strategy", "Rev")
 _EXPERIMENT_COLUMNS = ("Strategy", "Version", "Backtest", "Status", "Execution")
@@ -76,25 +72,11 @@ def add_version_from_service_image(runner, service_image):
         raise_shown("\n".join(failures) + "\n" + added.stdout, "version rev 1")
 
 
-def guard_empty_algorithm_experiment(result) -> None:
-    """Xfail only the observed stop. A success means this guard is stale.
-
-    Any other result returns. The step's own assertions then fail it.
-    """
-    from framework.xfail_reasons import _XFAIL_REASONS
-
-    if result.exit_code == 1 and _EMPTY_ALGORITHM_SENTENCE in result.output:
-        pytest.xfail(_XFAIL_REASONS["xfail_experiment_empty_algorithm"])
-    if result.exit_code == 0:
-        pytest.fail(_EMPTY_ALGORITHM_FIXED)
-
-
 @when("the strategy has a completed experiment")
 def completed_experiment(runner):
     """Run the version against the demo backtest. The CLI table is the result."""
     with wide_console():
         result = runner(strategy_cli, f"experiment {STRATEGY} --backtest {DEMO} --rev 1")
-    guard_empty_algorithm_experiment(result)
     assert result.exit_code == 0, result.output
     row = _one_row(result.stdout, _EXPERIMENT_COLUMNS)
     failures = cell_failures(

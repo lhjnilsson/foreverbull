@@ -2,8 +2,7 @@ name: nightly e2e
 
 # Full product suite on a fresh Kind cluster. Same image build and the
 # same fbenv/fbull steps as the pull-request smoke job. A failed pytest
-# fails this run. The strict xfail scenario stays xfailed until service
-# Ready is implemented, and fails the run once that scenario passes.
+# fails this run. No scenario is an expected failure.
 on:
   schedule:
     - cron: "23 5 * * *"

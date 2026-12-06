@@ -83,7 +83,7 @@ def test_smoke_collects_the_marked_scenarios():
     assert "test_start_stop" not in completed.stdout
 
 
-def test_full_collection_includes_the_strict_xfails():
+def test_full_collection_lists_every_scenario():
     completed = _collect()
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert _node_ids(completed) == [
@@ -113,21 +113,8 @@ def test_retired_service_tag_falls_through():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    assert set(module._XFAIL_REASONS) == {"xfail_experiment_empty_algorithm"}
-    reason = module._XFAIL_REASONS["xfail_experiment_empty_algorithm"]
-    assert reason == (
-        "Observed: `fbull strategy experiment bdd-dry-run --backtest demo --rev 1` "
-        "exited 1 with FailedPrecondition "
-        '"The backtest run stopped early. Try again, or run `fbenv status`." '
-        "Nightly run 47641262195."
-    )
-
-    def experiment():
-        return None
-
-    assert module.pytest_bdd_apply_tag("xfail_experiment_empty_algorithm", experiment) is None
-    assert not hasattr(experiment, "pytestmark")
-    assert "xfail_experiment_empty_algorithm" in module._STEP_XFAILS
+    assert module._XFAIL_REASONS == {}
+    assert module._STEP_XFAILS == frozenset()
 
     def scenario():
         return None
