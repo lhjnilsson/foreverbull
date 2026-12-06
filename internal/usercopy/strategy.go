@@ -152,6 +152,85 @@ func DeploymentStopFailed(strategy string) string {
 	return fmt.Sprintf("Couldn't stop deployment '%s'. %s", strategy, RetryStep("fbull strategy stop "+strategy))
 }
 
+// StrategyCreateNeedsName is a blank name on CreateStrategy.
+func StrategyCreateNeedsName() string {
+	return "A strategy needs a name, so nothing was created. " +
+		"Run `fbull strategy create <name>` with a name that isn't blank."
+}
+
+// StrategyAlreadyExists is a duplicate strategy name. The image in the
+// suggested command is a placeholder: create does not know an image.
+func StrategyAlreadyExists(name string) string {
+	return fmt.Sprintf("There's already a strategy named '%s', so nothing was created. "+
+		"Choose another name, or add a version to it with `fbull strategy version add %s --image <image>`.",
+		name, name)
+}
+
+// StrategyCreateForbidden is an account that may view strategies and may
+// not create one.
+func StrategyCreateForbidden() string {
+	return "Your account can view strategies but not create them, so nothing was created. " +
+		"Ask a foreverbull admin to give your account the editor role."
+}
+
+// VersionNeedsStrategyName is a blank strategy name on CreateVersion.
+func VersionNeedsStrategyName() string {
+	return "A version needs a strategy name, so nothing was added. " +
+		"Run `fbull strategy version add <name> --image <image>` with the strategy's name."
+}
+
+// VersionNeedsImage is a blank service image. name is the strategy.
+func VersionNeedsImage(name string) string {
+	return fmt.Sprintf("A version needs a service image, so nothing was added to '%s'. "+
+		"Run `fbull strategy version add %s --image <image>` with an image from the Services page.",
+		name, name)
+}
+
+// VersionStrategyMissing is an unknown or hidden strategy. One sentence
+// covers both, including a version row whose strategy id was null.
+func VersionStrategyMissing(name string) string {
+	return fmt.Sprintf("There's no strategy named '%s', so nothing was added. "+
+		"Create it with `fbull strategy create %s`, then add the version.", name, name)
+}
+
+// VersionImageMissing is an unknown or hidden service image.
+func VersionImageMissing(name, image string) string {
+	return fmt.Sprintf("There's no service with image '%s', so nothing was added to '%s'. "+
+		"Register the image on the Services page, wait until it shows READY, "+
+		"then run `fbull strategy version add %s --image %s` again.",
+		image, name, name, image)
+}
+
+// VersionStrategyForbidden is a visible strategy the caller cannot change.
+func VersionStrategyForbidden(name string) string {
+	return fmt.Sprintf("Your account can't add versions to '%s', so nothing was added. "+
+		"Ask the strategy's owner to give your account editor access to it.", name)
+}
+
+// VersionImageForbidden is a visible service the caller cannot use.
+func VersionImageForbidden(name, image string) string {
+	return fmt.Sprintf("Your account can't use the service with image '%s', so nothing was added to '%s'. "+
+		"Ask the service's owner to give your account viewer access to it.", image, name)
+}
+
+// VersionRevConflict is two creates that picked the same revision.
+func VersionRevConflict(name, image string) string {
+	return fmt.Sprintf("Another version of '%s' was added at the same moment, so this one wasn't saved. "+
+		"Run `fbull strategy version add %s --image %s` again to add it as the next rev.",
+		name, name, image)
+}
+
+// VersionStrategyAmbiguous is more than one visible strategy with this name.
+func VersionStrategyAmbiguous(name string) string {
+	return fmt.Sprintf("Several strategies named '%s' are visible to your account, so nothing was added.", name)
+}
+
+// VersionImageAmbiguous is more than one visible service with this image.
+func VersionImageAmbiguous(name, image string) string {
+	return fmt.Sprintf("Several services with image '%s' are visible to your account, so nothing was added to '%s'.",
+		image, name)
+}
+
 // ExecutionBacktestCheckFailed is the sentence when the check that the
 // caller may read the backtest of an execution errored. A denied read is an
 // answer, not this sentence. It surfaces only on the GetExperiment API,

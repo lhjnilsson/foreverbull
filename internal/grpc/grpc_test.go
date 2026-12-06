@@ -13,6 +13,7 @@ import (
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 )
 
 func TestPgxErrorToStatus(t *testing.T) {
@@ -113,4 +114,39 @@ func TestGetIndexIsNotAReadRPC(t *testing.T) {
 	require.NoError(t, roleAllowsMethod(editor, getIndex))
 	require.NoError(t, roleAllowsMethod(viewer, getAsset))
 	require.NoError(t, roleAllowsMethod(read, getAsset))
+}
+
+func TestCreateStrategyAndCreateVersionMethodGate(t *testing.T) {
+	t.Setenv(environment.AuthEnabled, "true")
+
+	const (
+		createStrategy = "/foreverbull.strategy.service.v1.StrategyServicer/CreateStrategy"
+		createVersion  = "/foreverbull.strategy.service.v1.StrategyServicer/CreateVersion"
+	)
+	viewer := auth.Account{ID: "a", Role: auth.RoleViewer, Scope: auth.ScopeWrite}
+	read := auth.Account{ID: "a", Role: auth.RoleEditor, Scope: auth.ScopeRead}
+	editor := auth.Account{ID: "a", Role: auth.RoleEditor, Scope: auth.ScopeWrite}
+	admin := auth.Account{ID: "a", Role: auth.RoleAdmin}
+	session := auth.Account{ID: "a", Role: auth.RoleEditor}
+
+	requireStatusMessage(t, roleAllowsMethod(viewer, createStrategy), codes.PermissionDenied, usercopy.StrategyCreateForbidden())
+	requireStatusMessage(t, roleAllowsMethod(read, createStrategy), codes.PermissionDenied, usercopy.StrategyCreateForbidden())
+	require.NoError(t, roleAllowsMethod(editor, createStrategy))
+	require.NoError(t, roleAllowsMethod(admin, createStrategy))
+	require.NoError(t, roleAllowsMethod(session, createStrategy))
+
+	requireStatusMessage(t, roleAllowsMethod(viewer, createVersion), codes.PermissionDenied, "forbidden")
+	requireStatusMessage(t, roleAllowsMethod(read, createVersion), codes.PermissionDenied, "forbidden")
+	require.NoError(t, roleAllowsMethod(editor, createVersion))
+	require.NoError(t, roleAllowsMethod(admin, createVersion))
+	require.NoError(t, roleAllowsMethod(session, createVersion))
+}
+
+func requireStatusMessage(t *testing.T, err error, code codes.Code, message string) {
+	t.Helper()
+	require.Error(t, err)
+	st, ok := status.FromError(err)
+	require.True(t, ok)
+	require.Equal(t, code, st.Code())
+	require.Equal(t, message, st.Message())
 }

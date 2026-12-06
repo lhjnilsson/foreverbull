@@ -271,6 +271,22 @@ func recvAll(stream grpc.ServerStreamingClient[servicePb.CreateExperimentRespons
 	}
 }
 
+const (
+	strategyNeedsName = "A strategy needs a name, so nothing was created. " +
+		"Run `fbull strategy create <name>` with a name that isn't blank."
+	strategyNamedMeanRev = "There's already a strategy named 'mean-rev', so nothing was created. " +
+		"Choose another name, or add a version to it with `fbull strategy version add mean-rev --image <image>`."
+	versionNeedsName = "A version needs a strategy name, so nothing was added. " +
+		"Run `fbull strategy version add <name> --image <image>` with the strategy's name."
+	versionNeedsImageMeanRev = "A version needs a service image, so nothing was added to 'mean-rev'. " +
+		"Run `fbull strategy version add mean-rev --image <image>` with an image from the Services page."
+	versionStrategyMissing = "There's no strategy named 'missing', so nothing was added. " +
+		"Create it with `fbull strategy create missing`, then add the version."
+	versionImageMissing = "There's no service with image 'missing:image', so nothing was added to 'mean-rev'. " +
+		"Register the image on the Services page, wait until it shows READY, " +
+		"then run `fbull strategy version add mean-rev --image missing:image` again."
+)
+
 func (test *StrategyServerTest) TestCreateStrategy() {
 	test.Run("success", func() {
 		description := "  mean reversion  "
@@ -304,17 +320,17 @@ func (test *StrategyServerTest) TestCreateStrategy() {
 	test.Run("blank name", func() {
 		srv := api.NewStrategyServer(test.pgx, nil, nil)
 		_, err := srv.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: ""})
-		test.requireStatus(err, codes.InvalidArgument, "name is required")
+		test.requireStatus(err, codes.InvalidArgument, strategyNeedsName)
 
 		_, err = test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "   "})
-		test.requireStatus(err, codes.InvalidArgument, "name is required")
+		test.requireStatus(err, codes.InvalidArgument, strategyNeedsName)
 	})
 
 	test.Run("duplicate name", func() {
 		_, err := test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
 		test.Require().NoError(err)
 		_, err = test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
-		test.requireStatus(err, codes.AlreadyExists, `strategy "mean-rev" already exists`)
+		test.requireStatus(err, codes.AlreadyExists, strategyNamedMeanRev)
 
 		loaded, err := test.client.GetStrategy(context.Background(), &servicePb.GetStrategyRequest{Name: "mean-rev"})
 		test.Require().NoError(err)
@@ -382,19 +398,19 @@ func (test *StrategyServerTest) TestCreateVersion() {
 			StrategyName: "",
 			ServiceImage: "algo:local",
 		})
-		test.requireStatus(err, codes.InvalidArgument, "strategy name is required")
+		test.requireStatus(err, codes.InvalidArgument, versionNeedsName)
 
 		_, err = test.client.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
 			StrategyName: "   ",
 			ServiceImage: "algo:local",
 		})
-		test.requireStatus(err, codes.InvalidArgument, "strategy name is required")
+		test.requireStatus(err, codes.InvalidArgument, versionNeedsName)
 
 		_, err = srv.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
 			StrategyName: "mean-rev",
 			ServiceImage: "   ",
 		})
-		test.requireStatus(err, codes.InvalidArgument, "service image is required")
+		test.requireStatus(err, codes.InvalidArgument, versionNeedsImageMeanRev)
 	})
 
 	test.Run("unknown strategy", func() {
@@ -402,7 +418,7 @@ func (test *StrategyServerTest) TestCreateVersion() {
 			StrategyName: "missing",
 			ServiceImage: "algo:local",
 		})
-		test.requireStatus(err, codes.NotFound, `strategy "missing" not found`)
+		test.requireStatus(err, codes.NotFound, versionStrategyMissing)
 	})
 
 	test.Run("unknown image", func() {
@@ -412,7 +428,7 @@ func (test *StrategyServerTest) TestCreateVersion() {
 			StrategyName: "mean-rev",
 			ServiceImage: "missing:image",
 		})
-		test.requireStatus(err, codes.FailedPrecondition, `service image "missing:image" not found`)
+		test.requireStatus(err, codes.FailedPrecondition, versionImageMissing)
 	})
 
 	test.Run("storage is not configured", func() {
