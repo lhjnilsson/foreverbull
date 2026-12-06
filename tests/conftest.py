@@ -131,19 +131,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     items[:] = selected
 
 
-# Observed in nightly runs 47572468366 and 47576940603, job product-e2e.
-_XFAIL_REASONS = {
-    "xfail_strategy_create_unimplemented": (
-        "Observed: `fbull strategy create bdd-cli-create` exited 1 with "
-        'UNIMPLEMENTED "method CreateStrategy not implemented". '
-        "Nightly run 47572468366."
-    ),
-    "xfail_strategy_version_add_unimplemented": (
-        "Observed: `fbull strategy version add bdd-dry-run` exited 1 with "
-        'UNIMPLEMENTED "method CreateVersion not implemented". '
-        "Nightly run 47576940603."
-    ),
-}
+# A tag in this map is a strict expected failure. The reason is the
+# observed text. Empty means every scenario has to pass.
+_XFAIL_REASONS = {}
 
 
 def pytest_bdd_apply_tag(tag: str, function):
