@@ -845,6 +845,75 @@ func (test *StrategyServerTest) seedDeployableVersion(name, image string) *pb.Ve
 	return version
 }
 
+const (
+	deployNeedsRevision = "There's no version chosen for 'mean-rev', so the deployment wasn't started. " +
+		"Run `fbull strategy deploy mean-rev` again with the same options plus `--rev <n>`, " +
+		"where <n> is the number in the Version column of `fbull strategy status mean-rev`."
+	experimentNeedsRevision = "There's no version chosen for 'mean-rev', so the experiment wasn't run. " +
+		"Run `fbull strategy experiment mean-rev` again with the same options plus `--rev <n>`, " +
+		"where <n> is the Rev shown by `fbull strategy version add`."
+)
+
+func (test *StrategyServerTest) TestDeployRefusesWhenNoRevisionIsChosen() {
+	test.Run("a stored version is not assumed", func() {
+		test.seedDeployableVersion("mean-rev", "algo:local")
+		_, err := test.client.Deploy(context.Background(), &servicePb.DeployRequest{
+			StrategyName: "mean-rev",
+		})
+		test.requireStatus(err, codes.InvalidArgument, deployNeedsRevision)
+		test.Empty(test.runner.added)
+		test.launcher.AssertNotCalled(test.T(), "Run", mock.Anything, mock.Anything)
+		var n int
+		test.Require().NoError(test.pgx.QueryRow(context.Background(), `SELECT count(*) FROM strategy_deployment`).Scan(&n))
+		test.Zero(n)
+	})
+
+	test.Run("blank name", func() {
+		_, err := test.pgx.Exec(context.Background(), `INSERT INTO strategy (name) VALUES ('')`)
+		test.Require().NoError(err)
+		srv := api.NewStrategyServer(test.pgx, test.launcher, test.runner)
+		_, err = srv.Deploy(context.Background(), &servicePb.DeployRequest{StrategyName: ""})
+		test.requireStatus(err, codes.InvalidArgument, usercopy.DeployNeedsName())
+		test.Empty(test.runner.added)
+		var n int
+		test.Require().NoError(test.pgx.QueryRow(context.Background(), `SELECT count(*) FROM strategy_deployment`).Scan(&n))
+		test.Zero(n)
+	})
+}
+
+func (test *StrategyServerTest) TestCreateExperimentRefusesWhenNoRevisionIsChosen() {
+	test.Run("a stored version is not assumed", func() {
+		test.seedVersion("mean-rev", "algo:local", service.Service_Status_READY)
+		test.insertBacktest("spy")
+		stream, err := test.client.CreateExperiment(context.Background(), &servicePb.CreateExperimentRequest{
+			StrategyName: "mean-rev",
+			BacktestName: "spy",
+		})
+		test.Require().NoError(err)
+		_, err = stream.Recv()
+		test.requireStatus(err, codes.InvalidArgument, experimentNeedsRevision)
+		test.launcher.AssertNotCalled(test.T(), "Run", mock.Anything, mock.Anything)
+		var n int
+		test.Require().NoError(test.pgx.QueryRow(context.Background(), `SELECT count(*) FROM strategy_experiment`).Scan(&n))
+		test.Zero(n)
+	})
+
+	test.Run("blank name", func() {
+		_, err := test.pgx.Exec(context.Background(), `INSERT INTO strategy (name) VALUES ('')`)
+		test.Require().NoError(err)
+		srv := api.NewStrategyServer(test.pgx, test.launcher, test.runner)
+		err = srv.CreateExperiment(&servicePb.CreateExperimentRequest{
+			StrategyName: "",
+			BacktestName: "spy",
+		}, &experimentStream{ctx: context.Background()})
+		test.requireStatus(err, codes.InvalidArgument, usercopy.ExperimentNeedsName())
+		test.launcher.AssertNotCalled(test.T(), "Run", mock.Anything, mock.Anything)
+		var n int
+		test.Require().NoError(test.pgx.QueryRow(context.Background(), `SELECT count(*) FROM strategy_experiment`).Scan(&n))
+		test.Zero(n)
+	})
+}
+
 func (test *StrategyServerTest) TestDeployRefusesALondonListing() {
 	test.Run("one symbol", func() {
 		var calls []string

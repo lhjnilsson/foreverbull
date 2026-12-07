@@ -138,6 +138,27 @@ func mustMissed(t *testing.T, strategy string, dates []string) string {
 	return sentence
 }
 
+func TestRevisionRequired(t *testing.T) {
+	require.Equal(t,
+		"A deployment needs a strategy name, so the deployment wasn't started. "+
+			"Run `fbull strategy deploy <name> --rev <n>` with the strategy's name.",
+		usercopy.DeployNeedsName())
+	require.Equal(t,
+		"There's no version chosen for 'mean-rev', so the deployment wasn't started. "+
+			"Run `fbull strategy deploy mean-rev` again with the same options plus `--rev <n>`, "+
+			"where <n> is the number in the Version column of `fbull strategy status mean-rev`.",
+		usercopy.DeployNeedsRevision("mean-rev"))
+	require.Equal(t,
+		"An experiment needs a strategy name, so the experiment wasn't run. "+
+			"Run `fbull strategy experiment <name> --rev <n>` with the strategy's name.",
+		usercopy.ExperimentNeedsName())
+	require.Equal(t,
+		"There's no version chosen for 'mean-rev', so the experiment wasn't run. "+
+			"Run `fbull strategy experiment mean-rev` again with the same options plus `--rev <n>`, "+
+			"where <n> is the Rev shown by `fbull strategy version add`.",
+		usercopy.ExperimentNeedsRevision("mean-rev"))
+}
+
 func TestDeploymentSentences(t *testing.T) {
 	require.Equal(t, "Couldn't start deployment 'mean-rev'. Run `fbenv status` to check that the environment is running, "+
 		"then run `fbull strategy deploy mean-rev` again.", usercopy.DeploymentStartFailed("mean-rev", false))

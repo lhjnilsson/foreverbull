@@ -155,6 +155,38 @@ func NoTradingProfiles(name string) string {
 		"Deploy without a trading profile to dry-run from an empty portfolio, or set up the profile, then deploy again.", name)
 }
 
+// DeployNeedsName is a blank strategy name when deploy also has no version.
+// Checked first so DeployNeedsRevision always names a strategy.
+func DeployNeedsName() string {
+	return "A deployment needs a strategy name, so the deployment wasn't started. " +
+		"Run `fbull strategy deploy <name> --rev <n>` with the strategy's name."
+}
+
+// DeployNeedsRevision is the InvalidArgument when deploy has no version id
+// and no rev. name is the strategy, already known to be non-blank.
+func DeployNeedsRevision(name string) string {
+	return fmt.Sprintf("There's no version chosen for '%s', so the deployment wasn't started. "+
+		"Run `fbull strategy deploy %s` again with the same options plus `--rev <n>`, "+
+		"where <n> is the number in the Version column of `fbull strategy status %s`.",
+		name, name, name)
+}
+
+// ExperimentNeedsName is a blank strategy name when an experiment also has
+// no version. Checked first so ExperimentNeedsRevision always names a strategy.
+func ExperimentNeedsName() string {
+	return "An experiment needs a strategy name, so the experiment wasn't run. " +
+		"Run `fbull strategy experiment <name> --rev <n>` with the strategy's name."
+}
+
+// ExperimentNeedsRevision is the InvalidArgument when an experiment has no
+// version id and no rev. name is the strategy, already known to be non-blank.
+func ExperimentNeedsRevision(name string) string {
+	return fmt.Sprintf("There's no version chosen for '%s', so the experiment wasn't run. "+
+		"Run `fbull strategy experiment %s` again with the same options plus `--rev <n>`, "+
+		"where <n> is the Rev shown by `fbull strategy version add`.",
+		name, name)
+}
+
 // MissedSessionClose is the sentence stored on a deployment that was down
 // across one or more session closes when skip-missed is off. strategy is the
 // strategy name. dates are the missed session dates, YYYY-MM-DD, oldest

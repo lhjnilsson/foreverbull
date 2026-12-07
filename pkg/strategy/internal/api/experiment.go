@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
@@ -114,7 +115,7 @@ func (s *StrategyServer) CreateExperiment(
 		COMPLETED: &common.Step{State: common.State_STATE_UNSPECIFIED},
 	}
 
-	version, err := s.resolveVersion(ctx, req.GetStrategyName(), req.GetVersionId(), req.GetVersionRev())
+	version, err := s.resolveVersion(ctx, req.GetStrategyName(), req.GetVersionId(), req.GetVersionRev(), revisionExperiment)
 	if err != nil {
 		return err
 	}
@@ -246,9 +247,46 @@ func (s *StrategyServer) ListExperiments(ctx context.Context, req *servicePb.Lis
 	return &servicePb.ListExperimentsResponse{Experiments: list}, nil
 }
 
-func (s *StrategyServer) resolveVersion(ctx context.Context, strategyName, versionID string, versionRev int32) (*pb.Version, error) {
+// revisionChoice is the command that has to name a version, so a missing
+// one is refused with that command's sentence.
+type revisionChoice int
+
+const (
+	revisionExperiment revisionChoice = iota
+	revisionDeploy
+)
+
+// missing is the InvalidArgument when neither a version id nor a rev was
+// given. A blank name is refused first, so the revision sentence always
+// names a strategy.
+func (choice revisionChoice) missing(name string) error {
+	shown := strings.TrimSpace(name)
+	if shown == "" {
+		switch choice {
+		case revisionDeploy:
+			return status.Error(codes.InvalidArgument, usercopy.DeployNeedsName())
+		case revisionExperiment:
+			return status.Error(codes.InvalidArgument, usercopy.ExperimentNeedsName())
+		default:
+			return status.Error(codes.Internal, "revision choice is not set")
+		}
+	}
+	switch choice {
+	case revisionDeploy:
+		return status.Error(codes.InvalidArgument, usercopy.DeployNeedsRevision(shown))
+	case revisionExperiment:
+		return status.Error(codes.InvalidArgument, usercopy.ExperimentNeedsRevision(shown))
+	default:
+		return status.Error(codes.Internal, "revision choice is not set")
+	}
+}
+
+func (s *StrategyServer) resolveVersion(
+	ctx context.Context, strategyName, versionID string, versionRev int32, choice revisionChoice,
+) (*pb.Version, error) {
 	strategies := repository.Strategy{Conn: s.pgx}
-	if _, err := strategies.Get(ctx, strategyName); err != nil {
+	found, err := strategies.Get(ctx, strategyName)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, status.Errorf(codes.NotFound, "strategy %q not found", strategyName)
 		}
@@ -281,7 +319,7 @@ func (s *StrategyServer) resolveVersion(ctx context.Context, strategyName, versi
 		}
 		return version, nil
 	default:
-		return nil, status.Error(codes.InvalidArgument, "version_id or version_rev is required")
+		return nil, choice.missing(found.GetName())
 	}
 }
 
