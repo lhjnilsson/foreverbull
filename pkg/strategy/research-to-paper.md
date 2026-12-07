@@ -232,8 +232,8 @@ Default new deployments stay `paper` + `dry_run=true`.
 CLI (illustrative):
 
 ```text
-fbull strategy deploy mean-rev --mode paper --dry-run
-fbull strategy deploy mean-rev --mode paper --no-dry-run --backend alpaca-paper --yes
+fbull strategy deploy mean-rev --rev 1 --mode paper --dry-run
+fbull strategy deploy mean-rev --rev 1 --mode paper --no-dry-run --backend alpaca-paper --yes
 ```
 
 `--mode live` stays rejected. Document `--yes` / `--confirm`; do not document live trading as supported.
@@ -328,4 +328,4 @@ All three chapters are in. Live is out.
 
 - **Stooq (ch. 1).** A backtest with `provider=stooq` uses Stooq for daily GetOHLC and Yahoo for metadata (`GetAsset` / `SearchAsset` / `GetIndex`). Default provider is `yahoo`. Yahoo is kept for metadata and as an explicit bar source. Stooq does not scrape search or index membership. `MARKET_DATA_PROVIDER` is not read. Bars are stored per provider.
 - **Compare (ch. 2).** `ListExperiments` JOIN-fills `Experiment.stats` from the last `backtest_execution_period` row (`portfolio_value`, `max_drawdown`, `sharpe`, `algorithm_period_return`, `benchmark_period_return`). `GetExperiment` fills `last_period` the same way. Missing `execution_id` or no period rows → empty stats. CLI `fbull strategy experiments` prints Sharpe, max drawdown, end value, and benchmark.
-- **Paper (ch. 3).** `Deploy` accepts `mode=paper` + `dry_run=false` when `confirm` is set, `TRADING_ENABLED` is true, and `backend` is a known profile name. CLI: `fbull strategy deploy … --mode paper --no-dry-run --backend alpaca-paper --yes` (or `--confirm`). Dry-run may omit `--backend`. Default deploy stays paper + dry-run. Runner calls `Trading.PlaceOrder` on paper sessions, persists attempted orders, stops on first error without retry. A missed close fails the deployment unless `--skip-missed` was set, which stores each one as `skipped_missed_close`. `mode=live` is still refused even with confirm. Credentials stay in the profiles file. Paper PlaceOrder uses `supplier.Trading` ([pkg/finance/trading.md](../finance/trading.md), [pkg/finance/profiles.md](../finance/profiles.md)).
+- **Paper (ch. 3).** `Deploy` accepts `mode=paper` + `dry_run=false` when `confirm` is set, `TRADING_ENABLED` is true, and `backend` is a known profile name. CLI: `fbull strategy deploy … --rev 1 --mode paper --no-dry-run --backend alpaca-paper --yes` (or `--confirm`). Dry-run may omit `--backend`. Default deploy stays paper + dry-run. Runner calls `Trading.PlaceOrder` on paper sessions, persists attempted orders, stops on first error without retry. A missed close fails the deployment unless `--skip-missed` was set, which stores each one as `skipped_missed_close`. `mode=live` is still refused even with confirm. Credentials stay in the profiles file. Paper PlaceOrder uses `supplier.Trading` ([pkg/finance/trading.md](../finance/trading.md), [pkg/finance/profiles.md](../finance/profiles.md)).
