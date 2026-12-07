@@ -26,7 +26,7 @@ RUN wget -qO/bin/grpc_health_probe https://github.com/grpc-ecosystem/grpc-health
  && chmod +x /bin/grpc_health_probe
 
 # Runtime only: binary, probe, and CA certs. Matches the builder's Alpine major.
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates \
  && addgroup -S -g 10001 foreverbull \
