@@ -69,7 +69,15 @@ func TestCreateExperimentRequiresTriggerOnTheBacktest(t *testing.T) {
 		WHERE domain_kind = 'backtest' AND domain_id = 'bt-spy' AND grantee_id = $1`, caller)
 	require.NoError(t, err)
 	err = server.createExperimentAuthed(req, call)
-	require.NotEqual(t, codes.PermissionDenied, status.Code(err))
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.Equal(t,
+		"There's no version chosen for 'mean-rev', so the experiment wasn't run. "+
+			"Run `fbull strategy experiment mean-rev` again with the same options plus `--rev <n>`, "+
+			"where <n> is the Rev shown by `fbull strategy version add`.",
+		status.Convert(err).Message())
+	var n int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM strategy_experiment`).Scan(&n))
+	require.Equal(t, 0, n)
 }
 
 func insertExperimentAccount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, role, username string) string {
@@ -264,6 +272,24 @@ func completedAuthedDeploy(t *testing.T) (*pgxpool.Pool, context.Context, *pb.Ve
 	require.NoError(t, err)
 	require.NoError(t, experiments.UpdateStatus(ctx, created.GetId(), pb.Experiment_COMPLETED, nil))
 	return pool, ctx, version
+}
+
+func TestDeployAuthedRefusesAMissingRevision(t *testing.T) {
+	pool, account, _ := authedStrategy(t)
+	ctx := auth.WithAccount(context.Background(), account)
+	server := &StrategyServer{pgx: pool}
+	_, err := server.deployAuthed(ctx, &servicePb.DeployRequest{StrategyName: "mean-rev"})
+	st, ok := status.FromError(err)
+	require.True(t, ok)
+	require.Equal(t, codes.InvalidArgument, st.Code())
+	require.Equal(t,
+		"There's no version chosen for 'mean-rev', so the deployment wasn't started. "+
+			"Run `fbull strategy deploy mean-rev` again with the same options plus `--rev <n>`, "+
+			"where <n> is the number in the Version column of `fbull strategy status mean-rev`.",
+		st.Message())
+	var n int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM strategy_deployment`).Scan(&n))
+	require.Equal(t, 0, n)
 }
 
 func TestDeployAuthedRefusesALondonListing(t *testing.T) {

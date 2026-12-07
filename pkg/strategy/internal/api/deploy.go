@@ -67,7 +67,7 @@ func (s *StrategyServer) Deploy(ctx context.Context, req *servicePb.DeployReques
 		}
 	}
 
-	version, err := s.resolveVersion(ctx, req.GetStrategyName(), req.GetVersionId(), req.GetVersionRev())
+	version, err := s.resolveVersion(ctx, req.GetStrategyName(), req.GetVersionId(), req.GetVersionRev(), revisionDeploy)
 	if err != nil {
 		return nil, err
 	}

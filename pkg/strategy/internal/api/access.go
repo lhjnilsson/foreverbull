@@ -185,7 +185,9 @@ func (s *StrategyServer) createExperimentAuthed(
 	if err != nil {
 		return auth.GRPCStatus(err)
 	}
-	version, err := s.resolveVersionOwned(ctx, strategyID, req.GetVersionId(), req.GetVersionRev())
+	version, err := s.resolveVersionOwned(
+		ctx, strategyID, req.GetStrategyName(), req.GetVersionId(), req.GetVersionRev(), revisionExperiment,
+	)
 	if err != nil {
 		return err
 	}
@@ -375,7 +377,9 @@ func (s *StrategyServer) listExperimentsAuthed(ctx context.Context, req *service
 	return &servicePb.ListExperimentsResponse{Experiments: all}, nil
 }
 
-func (s *StrategyServer) resolveVersionOwned(ctx context.Context, strategyID, versionID string, versionRev int32) (*pb.Version, error) {
+func (s *StrategyServer) resolveVersionOwned(
+	ctx context.Context, strategyID, strategyName, versionID string, versionRev int32, choice revisionChoice,
+) (*pb.Version, error) {
 	versions := repository.Version{Conn: s.pgx}
 	switch {
 	case versionID != "":
@@ -400,7 +404,7 @@ func (s *StrategyServer) resolveVersionOwned(ctx context.Context, strategyID, ve
 		}
 		return version, nil
 	default:
-		return nil, status.Error(codes.InvalidArgument, "version_id or version_rev is required")
+		return nil, choice.missing(strategyName)
 	}
 }
 
@@ -437,7 +441,9 @@ func (s *StrategyServer) deployAuthed(ctx context.Context, req *servicePb.Deploy
 	if err != nil {
 		return nil, auth.GRPCStatus(err)
 	}
-	version, err := s.resolveVersionOwned(ctx, strategyID, req.GetVersionId(), req.GetVersionRev())
+	version, err := s.resolveVersionOwned(
+		ctx, strategyID, req.GetStrategyName(), req.GetVersionId(), req.GetVersionRev(), revisionDeploy,
+	)
 	if err != nil {
 		return nil, err
 	}
