@@ -285,15 +285,27 @@ def experiment(
         str,
         typer.Option("--backtest", help="backtest universe (spy, eu-small, commodities, ...)"),
     ],
-    rev: Annotated[int | None, typer.Option("--rev", help="strategy version revision")] = None,
+    rev: Annotated[
+        int | None,
+        typer.Option("--rev", help="strategy version revision to run (required unless --version is given)"),
+    ] = None,
     version: Annotated[str | None, typer.Option("--version", help="strategy version id")] = None,
 ):
+    """Run a strategy version against an existing backtest.
+
+    It needs --rev:
+
+        fbull strategy experiment mean-rev --rev 1 --backtest spy
+        fbull strategy experiment mean-rev --rev 1 --backtest eu-small
+    """
     created: strategy_pb.Experiment | None = None
     failed: str | None = None
     received = False
     # Set when the stream drops after a response. Printed after the progress
     # display, which borrows stderr while it is open.
     dropped = False
+    # A refusal before any response is the broker's sentence, as is.
+    refused: grpc.RpcError | None = None
     with LiveProgress() as progress:
         try:
             for rsp in broker.strategy.create_experiment(
@@ -314,14 +326,23 @@ def experiment(
                     dropped = True
                 else:
                     raise
+            elif not received:
+                progress.transient = True
+                refused = exc
             else:
                 # The failed step carries the launcher's error as is; the status
                 # details wrap it in a "run experiment:" prefix.
                 details = getattr(exc, "details", None)
                 failed = progress.failure or (str(details()) if callable(details) else str(exc))
                 progress.transient = True
-        if dropped or (failed is None and created is None):
+        if refused is None and (dropped or (failed is None and created is None)):
             progress.transient = True
+
+    if refused is not None:
+        _report_rpc(
+            refused,
+            opening=f"Couldn't run experiment '{name}' because foreverbull hit an internal error:",
+        )
 
     if dropped:
         raise stderr_exit(experiment_maybe_saved_sentence(resolve_broker_address(), name)) from None
@@ -381,7 +402,10 @@ def deploy(
             ),
         ),
     ] = False,
-    rev: Annotated[int | None, typer.Option("--rev", help="strategy version revision")] = None,
+    rev: Annotated[
+        int | None,
+        typer.Option("--rev", help="strategy version revision to deploy (required unless --version is given)"),
+    ] = None,
     version: Annotated[str | None, typer.Option("--version", help="strategy version id")] = None,
     backend: Annotated[
         str | None,
@@ -396,13 +420,13 @@ def deploy(
     """Deploy a strategy version onto paper trading.
 
     Dry-run (default) records Process orders without PlaceOrder.
-    It may omit --backend:
+    It needs --rev and may omit --backend:
 
-        fbull strategy deploy mean-rev --mode paper --dry-run
+        fbull strategy deploy mean-rev --rev 1 --mode paper --dry-run
 
     Paper PlaceOrder requires TRADING_ENABLED, --backend <profile>, and --yes (or --confirm):
 
-        fbull strategy deploy mean-rev --mode paper --no-dry-run --backend alpaca-paper --yes
+        fbull strategy deploy mean-rev --rev 1 --mode paper --no-dry-run --backend alpaca-paper --yes
 
     Live mode is not supported.
     """
@@ -414,17 +438,23 @@ def deploy(
     if not dry_run and not profile:
         _fail("Paper PlaceOrder requires --backend <profile>.")
 
-    entity = broker.strategy.deploy(
-        strategy_name=name,
-        version_id=version,
-        version_rev=rev,
-        dry_run=dry_run,
-        confirm=yes,
-        skip_missed=skip_missed,
-        backend=profile or None,
-        calendar_code=calendar,
-        symbols=_parse_symbols(symbols),
-    )
+    try:
+        entity = broker.strategy.deploy(
+            strategy_name=name,
+            version_id=version,
+            version_rev=rev,
+            dry_run=dry_run,
+            confirm=yes,
+            skip_missed=skip_missed,
+            backend=profile or None,
+            calendar_code=calendar,
+            symbols=_parse_symbols(symbols),
+        )
+    except grpc.RpcError as exc:
+        _report_rpc(
+            exc,
+            opening=f"Couldn't start deployment '{name}' because foreverbull hit an internal error:",
+        )
     _print_deployment(entity)
 
 
