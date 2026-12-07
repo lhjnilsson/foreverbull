@@ -272,9 +272,9 @@ CLI (later, not all in PoC):
 ```text
 fbull strategy create mean-rev
 fbull strategy version add mean-rev --image lhjnilsson/my-algo:local
-fbull strategy experiment mean-rev --backtest sp100-2018
+fbull strategy experiment mean-rev --rev 1 --backtest sp100-2018
 fbull strategy experiments mean-rev
-fbull strategy deploy mean-rev --mode paper --dry-run
+fbull strategy deploy mean-rev --rev 1 --mode paper --dry-run
 fbull strategy status mean-rev
 fbull strategy stop mean-rev
 ```

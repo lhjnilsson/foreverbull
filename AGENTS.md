@@ -342,11 +342,11 @@ uv run fbenv --help
 ```bash
 uv run fbull strategy create mean-rev
 uv run fbull strategy version add mean-rev --image lhjnilsson/my-algo:local
-uv run fbull strategy experiment mean-rev --backtest spy
-uv run fbull strategy experiment mean-rev --backtest eu-small
+uv run fbull strategy experiment mean-rev --rev 1 --backtest spy
+uv run fbull strategy experiment mean-rev --rev 1 --backtest eu-small
 uv run fbull strategy experiments mean-rev
-uv run fbull strategy deploy mean-rev --mode paper --dry-run
-uv run fbull strategy deploy mean-rev --mode paper --no-dry-run --backend alpaca-paper --yes
+uv run fbull strategy deploy mean-rev --rev 1 --mode paper --dry-run
+uv run fbull strategy deploy mean-rev --rev 1 --mode paper --no-dry-run --backend alpaca-paper --yes
 uv run fbull strategy status mean-rev
 uv run fbull strategy stop mean-rev
 ```
