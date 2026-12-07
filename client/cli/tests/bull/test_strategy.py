@@ -880,6 +880,61 @@ def test_strategy_deploy_no_dry_run_rejects_blank_backend(monkeypatch):
     mock_deploy.assert_not_called()
 
 
+_DEPLOY_NO_REV = (
+    "There's no version chosen for 'mean-rev', so the deployment wasn't started. "
+    "Run `fbull strategy deploy mean-rev` again with the same options plus `--rev <n>`, "
+    "where <n> is the number in the Version column of `fbull strategy status mean-rev`."
+)
+_EXPERIMENT_NO_REV = (
+    "There's no version chosen for 'mean-rev', so the experiment wasn't run. "
+    "Run `fbull strategy experiment mean-rev` again with the same options plus `--rev <n>`, "
+    "where <n> is the Rev shown by `fbull strategy version add`."
+)
+
+
+def test_strategy_deploy_without_rev_prints_the_broker_sentence(monkeypatch):
+    monkeypatch.setenv("TTY_COMPATIBLE", "0")
+    monkeypatch.setenv("NO_COLOR", "1")
+    with patch(
+        "foreverbull.broker.strategy.deploy", side_effect=_Rpc(_DEPLOY_NO_REV, grpc.StatusCode.INVALID_ARGUMENT)
+    ):
+        result = CliRunner().invoke(strategy, ["deploy", "mean-rev", "--mode", "paper", "--dry-run"])
+
+    assert result.exit_code == 1
+    assert result.stderr == _DEPLOY_NO_REV + "\n"
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert "version_id or version_rev is required" not in result.stderr
+
+
+def test_strategy_experiment_without_rev_prints_the_broker_sentence(monkeypatch):
+    monkeypatch.setenv("TTY_COMPATIBLE", "0")
+    monkeypatch.setenv("NO_COLOR", "1")
+    with patch(
+        "foreverbull.broker.strategy.create_experiment",
+        side_effect=_Rpc(_EXPERIMENT_NO_REV, grpc.StatusCode.INVALID_ARGUMENT),
+    ):
+        result = CliRunner().invoke(strategy, ["experiment", "mean-rev", "--backtest", "spy"])
+
+    assert result.exit_code == 1
+    assert result.stderr == _EXPERIMENT_NO_REV + "\n"
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert "version_id or version_rev is required" not in result.stderr
+
+
+def test_strategy_experiment_help_requires_rev(runner):
+    result = runner(strategy, ["experiment", "--help"])
+
+    assert result.exit_code == 0
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", result.stdout)
+    help_text = " ".join(plain.replace("│", " ").split())
+    assert "strategy version revision to run (required unless --version is given)" in help_text
+    assert "It needs --rev:" in help_text
+    assert "fbull strategy experiment mean-rev --rev 1 --backtest spy" in help_text
+    assert "fbull strategy experiment mean-rev --rev 1 --backtest eu-small" in help_text
+
+
 def test_strategy_deploy_help_refuses_live(runner):
     result = runner(strategy, ["deploy", "--help"])
 
@@ -892,6 +947,10 @@ def test_strategy_deploy_help_refuses_live(runner):
     assert "live is not supported" in help_text
     assert "--backend" in help_text
     assert "Required with --no-dry-run" in help_text
+    assert "strategy version revision to deploy (required unless --version is given)" in help_text
+    assert "It needs --rev and may omit --backend:" in help_text
+    assert "fbull strategy deploy mean-rev --rev 1 --mode paper --dry-run" in help_text
+    assert "fbull strategy deploy mean-rev --rev 1 --mode paper --no-dry-run --backend alpaca-paper --yes" in help_text
     assert (
         "Skip missed closes and keep trading. Each skipped close is listed in `fbull strategy status`. "
         "Off by default, so a missed close stops the deployment with an error."
