@@ -1,9 +1,12 @@
 """Dry-run deployment. The service step registers the image."""
 
+import grpc
 import pytest
 
 from foreverbull_cli.bull.strategy import strategy as strategy_cli
+from framework.asserting import cli_text
 from framework.asserting import raise_shown
+from framework.cluster import StoredReadError
 from framework.http_api import wait_for_service_status
 from framework.rich_table import _plain
 from framework.rich_table import cell_failures
@@ -13,11 +16,14 @@ from pytest_bdd import given
 from pytest_bdd import then
 from pytest_bdd import when
 
+from foreverbull import broker
 from steps.service import register_service
 
 
 STRATEGY = "bdd-dry-run"
 CLI_CREATE = "bdd-cli-create"
+DEPLOY_NO_REV = "bdd-deploy-norev"
+EXPERIMENT_NO_REV = "bdd-experiment-norev"
 DEMO = "demo"
 _DEPLOYMENT_COLUMNS = ("Strategy", "Mode", "Dry Run", "Status")
 _VERSION_COLUMNS = ("Strategy", "Rev")
@@ -48,16 +54,60 @@ def service_is_registered():
     return image
 
 
+def _create_named_strategy(runner, name: str) -> None:
+    """fbull strategy create. The name is the only argument."""
+    with wide_console():
+        created = runner(strategy_cli, f"create {name}")
+    assert created.exit_code == 0, created.output
+    row = _one_row(created.stdout, ("Name",))
+    failures = cell_failures(row, {"Name": name})
+    if failures:
+        raise_shown("\n".join(failures) + "\n" + created.stdout, "Created Strategy")
+
+
+def _stored_strategy(name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Experiment ids and deployment ids. A refused command must leave both unchanged."""
+    try:
+        experiments = broker.strategy.list_experiments(strategy_name=name)
+        deployments = broker.strategy.list_deployments(name)
+    except (grpc.RpcError, OSError) as exc:
+        raise StoredReadError(str(exc)) from exc
+    return (
+        tuple(sorted(row.id for row in experiments)),
+        tuple(sorted(row.id for row in deployments)),
+    )
+
+
+def _revision_sentence(name: str, *, deploy: bool) -> str:
+    if deploy:
+        return (
+            f"There's no version chosen for '{name}', so the deployment wasn't started. "
+            f"Run `fbull strategy deploy {name}` again with the same options plus `--rev <n>`, "
+            f"where <n> is the number in the Version column of `fbull strategy status {name}`."
+        )
+    return (
+        f"There's no version chosen for '{name}', so the experiment wasn't run. "
+        f"Run `fbull strategy experiment {name}` again with the same options plus `--rev <n>`, "
+        f"where <n> is the Rev shown by `fbull strategy version add`."
+    )
+
+
 @given("the strategy bdd-dry-run is created with `fbull strategy create`")
 def strategy_is_created(runner):
     """fbull strategy create. The name is the only argument."""
-    with wide_console():
-        created = runner(strategy_cli, f"create {STRATEGY}")
-    assert created.exit_code == 0, created.output
-    row = _one_row(created.stdout, ("Name",))
-    failures = cell_failures(row, {"Name": STRATEGY})
-    if failures:
-        raise_shown("\n".join(failures) + "\n" + created.stdout, "Created Strategy")
+    _create_named_strategy(runner, STRATEGY)
+
+
+@given("the strategy bdd-deploy-norev is created with `fbull strategy create`")
+def deploy_norev_strategy_is_created(runner):
+    """The strategy exists, and it has no version, so deploy can be refused for that."""
+    _create_named_strategy(runner, DEPLOY_NO_REV)
+
+
+@given("the strategy bdd-experiment-norev is created with `fbull strategy create`")
+def experiment_norev_strategy_is_created(runner):
+    """The strategy exists, and it has no version, so the experiment can be refused for that."""
+    _create_named_strategy(runner, EXPERIMENT_NO_REV)
 
 
 @when("I add a version of bdd-dry-run from the service image")
@@ -139,6 +189,74 @@ def cli_create_shows_table(cli_create_result):
     failures = cell_failures(row, {"Name": CLI_CREATE})
     if failures:
         raise_shown("\n".join(failures) + "\n" + cli_create_result.stdout, "Created Strategy")
+
+
+@when("I deploy bdd-deploy-norev without --rev", target_fixture="norev_deploy")
+def deploy_without_rev(runner, nothing_saved):
+    """fbull strategy deploy with no --rev and no --version. The broker refuses it."""
+    nothing_saved.capture(_stored_strategy(DEPLOY_NO_REV))
+    with wide_console():
+        result = runner(strategy_cli, f"deploy {DEPLOY_NO_REV} --mode paper --dry-run")
+    return {
+        "exit_code": result.exit_code,
+        "stdout": result.stdout,
+        "stderr": result.stderr or "",
+        "sentence": _revision_sentence(DEPLOY_NO_REV, deploy=True),
+        "name": DEPLOY_NO_REV,
+        "stored": nothing_saved,
+    }
+
+
+@then("the deployment is refused because no version was chosen")
+def deployment_refused_for_no_version(norev_deploy):
+    """Exit 1, and the broker's sentence is the whole of stderr."""
+    raise_shown(norev_deploy["exit_code"], 1)
+    raise_shown(cli_text(norev_deploy["stderr"]), norev_deploy["sentence"])
+    raise_shown(norev_deploy["stdout"], "")
+
+
+@then("the refused deployment stored nothing")
+def refused_deployment_stored_nothing(norev_deploy):
+    """No deployment and no experiment was stored."""
+    try:
+        norev_deploy["stored"].assert_unchanged(_stored_strategy(norev_deploy["name"]))
+    except AssertionError as exc:
+        print(str(exc))
+        raise
+
+
+@when("I run an experiment of bdd-experiment-norev without --rev", target_fixture="norev_experiment")
+def experiment_without_rev(runner, nothing_saved):
+    """fbull strategy experiment with a backtest and no --rev. The version check is first."""
+    nothing_saved.capture(_stored_strategy(EXPERIMENT_NO_REV))
+    with wide_console():
+        result = runner(strategy_cli, f"experiment {EXPERIMENT_NO_REV} --backtest demo")
+    return {
+        "exit_code": result.exit_code,
+        "stdout": result.stdout,
+        "stderr": result.stderr or "",
+        "sentence": _revision_sentence(EXPERIMENT_NO_REV, deploy=False),
+        "name": EXPERIMENT_NO_REV,
+        "stored": nothing_saved,
+    }
+
+
+@then("the experiment is refused because no version was chosen")
+def experiment_refused_for_no_version(norev_experiment):
+    """Exit 1, and the broker's sentence is the whole of stderr."""
+    raise_shown(norev_experiment["exit_code"], 1)
+    raise_shown(cli_text(norev_experiment["stderr"]), norev_experiment["sentence"])
+    raise_shown(norev_experiment["stdout"], "")
+
+
+@then("the refused experiment stored nothing")
+def refused_experiment_stored_nothing(norev_experiment):
+    """No experiment and no deployment was stored."""
+    try:
+        norev_experiment["stored"].assert_unchanged(_stored_strategy(norev_experiment["name"]))
+    except AssertionError as exc:
+        print(str(exc))
+        raise
 
 
 @then("the bdd-dry-run deployment is stopped")

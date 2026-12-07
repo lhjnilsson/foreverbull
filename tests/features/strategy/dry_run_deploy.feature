@@ -19,3 +19,17 @@ Feature: Dry-run paper deployment
     Given foreverbull is running
     When I run fbull strategy create bdd-cli-create
     Then the command exits 0 and shows the Created Strategy table for bdd-cli-create
+
+  Scenario: Deploying a strategy without --rev is refused and stores nothing
+    Given foreverbull is running
+    And the strategy bdd-deploy-norev is created with `fbull strategy create`
+    When I deploy bdd-deploy-norev without --rev
+    Then the deployment is refused because no version was chosen
+    And the refused deployment stored nothing
+
+  Scenario: Running an experiment without --rev is refused and stores nothing
+    Given foreverbull is running
+    And the strategy bdd-experiment-norev is created with `fbull strategy create`
+    When I run an experiment of bdd-experiment-norev without --rev
+    Then the experiment is refused because no version was chosen
+    And the refused experiment stored nothing
