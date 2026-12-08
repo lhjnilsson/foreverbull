@@ -254,6 +254,23 @@ On success it prints a results summary (return, benchmark return, Sharpe, Sortin
 
 The generated project README shows `fbull backtest create` and `fbull backtest run` for local-file hacking. When the algorithm is a READY service image, use `fbull strategy` instead of a one-shot live run.
 
+### Service registration
+
+Registering a service image starts that image and reads the algorithm it reports. Foreverbull stores the algorithm and marks the service READY only when every limit below holds. The check stops at the first limit that does not hold: the function count, then each function in order (its name, its parameter count, then each parameter's name, type, and default), then the namespace count, each namespace name, the file path, and the encoded size. The service is marked ERROR with a sentence that names that limit, nothing is stored, and the image that was started is stopped.
+
+- 256 functions
+- 256 characters in a function name
+- 256 parameters on one function. Asset, Assets, and Portfolio arguments are not in this count
+- 256 characters in a parameter name
+- 256 characters in a parameter type
+- 4096 characters in a default value
+- 256 namespaces
+- 256 characters in a namespace name
+- 4096 characters in the algorithm file's path
+- 256 KB for the encoded algorithm (262144 bytes is allowed; one more byte is not)
+
+A length is characters. The encoded size is the algorithm as it would be stored.
+
 ### Strategy lifecycle
 
 A strategy is a lifecycle: register it, pin a READY service image as a version, experiment that version on any number of existing backtests, then paper deploy. The `--backtest` value is the name from `fbull backtest create` (the demo quickstart above stores `demo`). The same version is runnable against different universes via separate `--backtest` experiments. Live is off. Contracts: [pkg/strategy/implementation.md](pkg/strategy/implementation.md), [pkg/strategy/research-to-paper.md](pkg/strategy/research-to-paper.md).
