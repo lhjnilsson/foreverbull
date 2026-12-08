@@ -1,6 +1,7 @@
 package usercopy_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +133,107 @@ func TestReregisterRefusals(t *testing.T) {
 	require.Equal(t,
 		"'ghcr.io/acme/algo:local' is still being checked, so it wasn't registered again. The check takes up to about 30 seconds after the image starts. Wait until the Services page shows it as READY or ERROR. Use it if it's READY. If it's in ERROR, read the reason there and register it again.",
 		usercopy.ServiceBeingChecked(image),
+	)
+}
+
+func TestAlgorithmLimitSentences(t *testing.T) {
+	const image = "algo:local"
+	require.Equal(t,
+		"The algorithm in 'algo:local' is 257 KB, over foreverbull's limit of 256 KB, so the service isn't ready. Make the algorithm smaller, for example with fewer functions, fewer parameters or shorter default values, rebuild the image, then register it again.",
+		usercopy.AlgorithmTooLarge(image, 257),
+	)
+	require.Equal(t,
+		"The algorithm in 'algo:local' has 257 functions, over foreverbull's limit of 256, so the service isn't ready. Pass at most 256 functions to `Algorithm(functions=[...])`, rebuild the image, then register it again.",
+		usercopy.AlgorithmTooManyFunctions(image, 257, 256),
+	)
+	require.Equal(t,
+		"Function 'rebalance' in the algorithm in 'algo:local' has 257 parameters, over foreverbull's limit of 256, so the service isn't ready. Give 'rebalance' at most 256 parameters, not counting its Asset, Assets or Portfolio argument, rebuild the image, then register it again.",
+		usercopy.AlgorithmTooManyParameters(image, "rebalance", 257, 256),
+	)
+	require.Equal(t,
+		"Function 'rebalance' in the algorithm in 'algo:local' has a name that's 257 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the function to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmFunctionNameTooLong(image, "rebalance", 257, 256),
+	)
+	require.Equal(t,
+		"Parameter 'lookback' of function 'rebalance' in the algorithm in 'algo:local' has a name that's 257 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the parameter to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmParameterKeyTooLong(image, "rebalance", "lookback", 257, 256),
+	)
+	require.Equal(t,
+		"Parameter 'lookback' of function 'rebalance' in the algorithm in 'algo:local' has a type that's 257 characters long, over foreverbull's limit of 256, so the service isn't ready. Annotate 'lookback' as int, float, bool or str, rebuild the image, then register it again.",
+		usercopy.AlgorithmParameterTypeTooLong(image, "rebalance", "lookback", 257, 256),
+	)
+	require.Equal(t,
+		"The default value of parameter 'lookback' of function 'rebalance' in the algorithm in 'algo:local' is 4097 characters long, over foreverbull's limit of 4096, so the service isn't ready. Give 'lookback' a default of 4096 characters or fewer, or no default, rebuild the image, then register it again.",
+		usercopy.AlgorithmDefaultTooLong(image, "rebalance", "lookback", 4097, 4096),
+	)
+	require.Equal(t,
+		"The algorithm in 'algo:local' has 257 namespaces, over foreverbull's limit of 256, so the service isn't ready. Pass at most 256 names to `Algorithm(namespaces=[...])`, rebuild the image, then register it again.",
+		usercopy.AlgorithmTooManyNamespaces(image, 257, 256),
+	)
+	require.Equal(t,
+		"Namespace 'signals' in the algorithm in 'algo:local' has a name that's 257 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the namespace to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmNamespaceTooLong(image, "signals", 257, 256),
+	)
+	require.Equal(t,
+		"The algorithm file's path in 'algo:local' is 4097 characters long, over foreverbull's limit of 4096, so the service isn't ready. Move the algorithm file to a shorter path in the image, rebuild the image, then register it again.",
+		usercopy.AlgorithmFilePathTooLong(image, 4097, 4096),
+	)
+	require.NotContains(t, usercopy.AlgorithmTooManyFunctions(image, 1000, 256), "1,000")
+	require.NotContains(t, usercopy.AlgorithmTooLarge(image, 257), "fbenv status")
+}
+
+func TestAlgorithmLimitSentencesClipNamesPastFortyCharacters(t *testing.T) {
+	const image = "algo:local"
+	exact := strings.Repeat("n", 40)
+	over := strings.Repeat("n", 41)
+	clipped := strings.Repeat("n", 40) + "..."
+	require.Equal(t,
+		"Function '"+exact+"' in the algorithm in 'algo:local' has a name that's 40 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the function to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmFunctionNameTooLong(image, exact, 40, 256),
+	)
+	require.Equal(t,
+		"Function '"+clipped+"' in the algorithm in 'algo:local' has a name that's 41 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the function to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmFunctionNameTooLong(image, over, 41, 256),
+	)
+
+	exactKey := strings.Repeat("k", 40)
+	overKey := strings.Repeat("k", 41)
+	clippedKey := strings.Repeat("k", 40) + "..."
+	require.Equal(t,
+		"Parameter '"+exactKey+"' of function 'rebalance' in the algorithm in 'algo:local' has a name that's 40 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the parameter to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmParameterKeyTooLong(image, "rebalance", exactKey, 40, 256),
+	)
+	require.Equal(t,
+		"Parameter '"+clippedKey+"' of function '"+clipped+"' in the algorithm in 'algo:local' has a name that's 41 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the parameter to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmParameterKeyTooLong(image, over, overKey, 41, 256),
+	)
+
+	exactNamespace := strings.Repeat("s", 40)
+	overNamespace := strings.Repeat("s", 41)
+	clippedNamespace := strings.Repeat("s", 40) + "..."
+	require.Equal(t,
+		"Namespace '"+exactNamespace+"' in the algorithm in 'algo:local' has a name that's 40 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the namespace to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmNamespaceTooLong(image, exactNamespace, 40, 256),
+	)
+	require.Equal(t,
+		"Namespace '"+clippedNamespace+"' in the algorithm in 'algo:local' has a name that's 41 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the namespace to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmNamespaceTooLong(image, overNamespace, 41, 256),
+	)
+
+	exactRune := strings.Repeat("é", 40)
+	overRune := strings.Repeat("é", 41)
+	clippedRune := strings.Repeat("é", 40) + "..."
+	require.Equal(t,
+		"Function '"+exactRune+"' in the algorithm in 'algo:local' has a name that's 40 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the function to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmFunctionNameTooLong(image, exactRune, 40, 256),
+	)
+	require.Equal(t,
+		"Function '"+clippedRune+"' in the algorithm in 'algo:local' has a name that's 257 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the function to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmFunctionNameTooLong(image, strings.Repeat("é", 257), 257, 256),
+	)
+	require.Equal(t,
+		"Function '"+clippedRune+"' in the algorithm in 'algo:local' has a name that's 41 characters long, over foreverbull's limit of 256, so the service isn't ready. Rename the function to 256 characters or fewer, rebuild the image, then register it again.",
+		usercopy.AlgorithmFunctionNameTooLong(image, overRune, 41, 256),
 	)
 }
 
