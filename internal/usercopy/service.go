@@ -126,6 +126,80 @@ func InterviewNotReady() string {
 	return "foreverbull saved the image's algorithm and stopped the image it started, but couldn't mark the service ready. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
 }
 
+// displayedNameRunes is the longest function, parameter, or namespace name
+// a sentence quotes in full. A longer name is the first 40 characters and
+// then "...". The character count in the sentence is still the full name.
+const displayedNameRunes = 40
+
+func displayedName(name string) string {
+	runes := []rune(name)
+	if len(runes) <= displayedNameRunes {
+		return name
+	}
+	return string(runes[:displayedNameRunes]) + "..."
+}
+
+// AlgorithmTooLarge is the ERROR text when the stored encoding is over 256 KB.
+// sizeKB is that encoding's length in KB, rounded up, so it is never 256.
+func AlgorithmTooLarge(image string, sizeKB int) string {
+	return fmt.Sprintf("The algorithm in '%s' is %d KB, over foreverbull's limit of 256 KB, so the service isn't ready. Make the algorithm smaller, for example with fewer functions, fewer parameters or shorter default values, rebuild the image, then register it again.", image, sizeKB)
+}
+
+// AlgorithmTooManyFunctions is the ERROR text when the algorithm declares too many functions.
+func AlgorithmTooManyFunctions(image string, n, max int) string {
+	return fmt.Sprintf("The algorithm in '%s' has %d functions, over foreverbull's limit of %d, so the service isn't ready. Pass at most %d functions to `Algorithm(functions=[...])`, rebuild the image, then register it again.", image, n, max, max)
+}
+
+// AlgorithmTooManyParameters is the ERROR text when one function declares too many parameters.
+// The count is the parameters the image sent. Asset, Assets, and Portfolio are not in it.
+func AlgorithmTooManyParameters(image, function string, n, max int) string {
+	function = displayedName(function)
+	return fmt.Sprintf("Function '%s' in the algorithm in '%s' has %d parameters, over foreverbull's limit of %d, so the service isn't ready. Give '%s' at most %d parameters, not counting its Asset, Assets or Portfolio argument, rebuild the image, then register it again.", function, image, n, max, function, max)
+}
+
+// AlgorithmFunctionNameTooLong is the ERROR text when a function name is over the character cap.
+func AlgorithmFunctionNameTooLong(image, function string, n, max int) string {
+	function = displayedName(function)
+	return fmt.Sprintf("Function '%s' in the algorithm in '%s' has a name that's %d characters long, over foreverbull's limit of %d, so the service isn't ready. Rename the function to %d characters or fewer, rebuild the image, then register it again.", function, image, n, max, max)
+}
+
+// AlgorithmParameterKeyTooLong is the ERROR text when a parameter name is over the character cap.
+func AlgorithmParameterKeyTooLong(image, function, key string, n, max int) string {
+	function = displayedName(function)
+	key = displayedName(key)
+	return fmt.Sprintf("Parameter '%s' of function '%s' in the algorithm in '%s' has a name that's %d characters long, over foreverbull's limit of %d, so the service isn't ready. Rename the parameter to %d characters or fewer, rebuild the image, then register it again.", key, function, image, n, max, max)
+}
+
+// AlgorithmParameterTypeTooLong is the ERROR text when a parameter type is over the character cap.
+func AlgorithmParameterTypeTooLong(image, function, key string, n, max int) string {
+	function = displayedName(function)
+	key = displayedName(key)
+	return fmt.Sprintf("Parameter '%s' of function '%s' in the algorithm in '%s' has a type that's %d characters long, over foreverbull's limit of %d, so the service isn't ready. Annotate '%s' as int, float, bool or str, rebuild the image, then register it again.", key, function, image, n, max, key)
+}
+
+// AlgorithmDefaultTooLong is the ERROR text when a parameter default is over the character cap.
+func AlgorithmDefaultTooLong(image, function, key string, n, max int) string {
+	function = displayedName(function)
+	key = displayedName(key)
+	return fmt.Sprintf("The default value of parameter '%s' of function '%s' in the algorithm in '%s' is %d characters long, over foreverbull's limit of %d, so the service isn't ready. Give '%s' a default of %d characters or fewer, or no default, rebuild the image, then register it again.", key, function, image, n, max, key, max)
+}
+
+// AlgorithmTooManyNamespaces is the ERROR text when the algorithm declares too many namespaces.
+func AlgorithmTooManyNamespaces(image string, n, max int) string {
+	return fmt.Sprintf("The algorithm in '%s' has %d namespaces, over foreverbull's limit of %d, so the service isn't ready. Pass at most %d names to `Algorithm(namespaces=[...])`, rebuild the image, then register it again.", image, n, max, max)
+}
+
+// AlgorithmNamespaceTooLong is the ERROR text when a namespace name is over the character cap.
+func AlgorithmNamespaceTooLong(image, namespace string, n, max int) string {
+	namespace = displayedName(namespace)
+	return fmt.Sprintf("Namespace '%s' in the algorithm in '%s' has a name that's %d characters long, over foreverbull's limit of %d, so the service isn't ready. Rename the namespace to %d characters or fewer, rebuild the image, then register it again.", namespace, image, n, max, max)
+}
+
+// AlgorithmFilePathTooLong is the ERROR text when the algorithm file path is over the character cap.
+func AlgorithmFilePathTooLong(image string, n, max int) string {
+	return fmt.Sprintf("The algorithm file's path in '%s' is %d characters long, over foreverbull's limit of %d, so the service isn't ready. Move the algorithm file to a shorter path in the image, rebuild the image, then register it again.", image, n, max)
+}
+
 // ServiceAlreadyReady is the 409 text when the image is already READY.
 // <strategy> stays literal: this call does not know which strategy will use the image.
 func ServiceAlreadyReady(image string) string {

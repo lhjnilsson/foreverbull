@@ -280,10 +280,23 @@ func (db *Service) Get(ctx context.Context, image string) (*pb.Service, error) {
 	return &service, nil
 }
 
-func (db *Service) SetAlgorithm(ctx context.Context, image string, a *pb.Algorithm) error {
-	algorithm, err := json.Marshal(a)
+// AlgorithmJSON is the encoding stored on service.algorithm.
+// The register interview measures this length and refuses past the cap
+// before SetAlgorithm runs, so a refusal writes nothing.
+func AlgorithmJSON(a *pb.Algorithm) ([]byte, error) {
+	encoded, err := json.Marshal(a)
 	if err != nil {
-		return fmt.Errorf("failed to encode algorithm: %w", err)
+		return nil, fmt.Errorf("failed to encode algorithm: %w", err)
+	}
+	return encoded, nil
+}
+
+// SetAlgorithm stores AlgorithmJSON. The interview has already refused an
+// algorithm past the register caps, including that encoding's length.
+func (db *Service) SetAlgorithm(ctx context.Context, image string, a *pb.Algorithm) error {
+	algorithm, err := AlgorithmJSON(a)
+	if err != nil {
+		return err
 	}
 
 	_, err = db.Conn.Exec(ctx,

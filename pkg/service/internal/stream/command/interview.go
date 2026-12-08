@@ -125,6 +125,15 @@ func runInterview(ctx context.Context, db postgres.Query, runtime container.Engi
 	if !algorithmHasFunction(algo) {
 		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNoFunctions(), errors.New("algorithm has no functions"), instanceID)
 	}
+	// Field caps, then the stored encoding. The first limit broken is the
+	// sentence. Nothing is stored, and failRegistration stops the pod.
+	sentence, err := algorithmLimit(image, algo)
+	if err != nil {
+		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNotStored(), err, instanceID)
+	}
+	if sentence != "" {
+		return failRegistration(ctx, db, runtime, image, sentence, errors.New("algorithm is over a register limit"), instanceID)
+	}
 	services := repository.Service{Conn: db}
 	if err = services.SetAlgorithm(ctx, image, algo); err != nil {
 		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNotStored(), err, instanceID)
