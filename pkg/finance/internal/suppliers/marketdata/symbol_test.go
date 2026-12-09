@@ -108,10 +108,10 @@ func TestYahooGetAssetKeepsTheAskedShareClassTicker(t *testing.T) {
 	quote := `{"quoteSummary":{"result":[{"quoteType":{"exchange":"NYQ","symbol":"BRK-B",
 "quoteType":"EQUITY","shortName":"Berkshire Hathaway Inc. New","longName":"Berkshire Hathaway Inc."}}]}}`
 	srv, paths := recordingServer(t, quote)
-	isin, _ := recordingServer(t, `{"stocks":[{"keywords":"BRK-B|US0846707026"}]}`)
+	isin, _ := recordingServer(t, onvistaEquityBody(t, "BRK-B", "US0846707026"))
 	classes := mapping.NewClasses()
 	classes.Learn("BRK-B")
-	client := &YahooClient{crumb: "test", quoteURL: srv.URL + "/", isinURL: isin.URL + "/", classes: classes}
+	client := &YahooClient{crumb: "test", quoteURL: srv.URL + "/", isinURL: isin.URL + "/", isinAllowHTTP: true, classes: classes}
 
 	asset, err := client.GetAsset(context.Background(), "BRKB")
 	require.NoError(t, err)

@@ -1,0 +1,111 @@
+{
+  "searchValue": "BRK.B",
+  "list": [
+    {
+      "entityType": "STOCK",
+      "entityValue": "27651144",
+      "name": "Berkshire Hathaway B",
+      "isin": "US0846707026",
+      "symbol": "BRYN",
+      "homeSymbol": "BRK.B",
+      "displayType": "Aktie",
+      "underlyingEntity": {
+        "type": "STOCK",
+        "value": "27651144"
+      }
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "85732",
+      "name": "Berkshire Hathaway A",
+      "isin": "US0846701086",
+      "symbol": "BRH",
+      "homeSymbol": "BRK.A",
+      "displayType": "Aktie",
+      "underlyingEntity": {
+        "type": "STOCK",
+        "value": "85732"
+      }
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "212294099",
+      "name": "Berkshire Hathaway (CDR)",
+      "isin": "CA08465W1005",
+      "symbol": "BRHF",
+      "homeSymbol": "BRK",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "62612501",
+      "name": "Burkhalter",
+      "isin": "CH0212255803",
+      "symbol": "BKMA",
+      "homeSymbol": "BRKN",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "8760992",
+      "name": "Bruker",
+      "isin": "US1167941087",
+      "symbol": "BKD",
+      "homeSymbol": "BRKR",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "7815723",
+      "name": "BRASKEM PRF'A'",
+      "isin": "BRBRKMACNPA4",
+      "symbol": "BRDA",
+      "homeSymbol": "BRKM5",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "7401276",
+      "name": "Brooks MacDonald",
+      "isin": "GB00B067N833",
+      "symbol": "B1M",
+      "homeSymbol": "BRK",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "93602133",
+      "name": "Brookside Energy",
+      "isin": "AU000000BRK4",
+      "symbol": "8F3",
+      "homeSymbol": "BRK",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "FUTURE",
+      "entityValue": "314242967",
+      "name": "Berkshire Hathaway Inc. Future (BRKF) - EUX/202812",
+      "isin": null,
+      "symbol": "BRKFZ28",
+      "homeSymbol": null,
+      "displayType": "Future",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "307582649",
+      "name": "BRUKER CO.MA.CON.PFD A",
+      "isin": "US1167942077",
+      "symbol": null,
+      "homeSymbol": "BRKRP",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    }
+  ]
+}

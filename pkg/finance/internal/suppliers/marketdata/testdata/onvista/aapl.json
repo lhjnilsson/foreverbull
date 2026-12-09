@@ -1,0 +1,114 @@
+{
+  "searchValue": "AAPL",
+  "list": [
+    {
+      "entityType": "STOCK",
+      "entityValue": "86627",
+      "name": "Apple",
+      "isin": "US0378331005",
+      "symbol": "APC",
+      "homeSymbol": "AAPL",
+      "displayType": "Aktie",
+      "underlyingEntity": {
+        "type": "STOCK",
+        "value": "86627"
+      }
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "205648841",
+      "name": "Apple (CDR)",
+      "isin": "CA03785Y1007",
+      "symbol": "APC8",
+      "homeSymbol": "AAPL",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "INDEX",
+      "entityValue": "287671186",
+      "name": "VONT 10X L AAPL V2 INDEX",
+      "isin": "CH0506678488",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Index",
+      "underlyingEntity": {
+        "type": "STOCK",
+        "value": "86627"
+      }
+    },
+    {
+      "entityType": "INDEX",
+      "entityValue": "180288692",
+      "name": "VONT 2X LONG AAPL V2 INDEX",
+      "isin": "CH0354235563",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Index",
+      "underlyingEntity": {
+        "type": "STOCK",
+        "value": "86627"
+      }
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "306283788",
+      "name": "13.6% BBVA-COIN/ARM/AAPL -RCV- 16.02.27(125638440)",
+      "isin": "XS3095823731",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "INDEX",
+      "entityValue": "544998303",
+      "name": "ISTX AAPL NET EQUITY DIVIDEND INDEX (PRICE RETURN) (USD)",
+      "isin": "CH1487684511",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Index",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "319737580",
+      "name": "BBVA-GOOGL/AMZN/AAPL CCP -BRCV- 28.01.28(148074950",
+      "isin": "XS3250135327",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "321098832",
+      "name": "BBVA-PEP/AMZN/AAPL CCP -RCV- 12.02.29(153550975)",
+      "isin": "XS3260426419",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "311070838",
+      "name": "10% BBVA-AIR/BARC/AMD/AAPL/AZN-RCV-18.04.28(144133",
+      "isin": "XS3148619144",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "313388617",
+      "name": "BBVA-AAPL/AMZN/GOOG/MSFT CCP -BRCV- 13.11.28(14413",
+      "isin": "XS3184669391",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    }
+  ]
+}

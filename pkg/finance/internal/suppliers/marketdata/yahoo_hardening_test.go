@@ -2,10 +2,10 @@ package marketdata
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -47,18 +47,18 @@ func TestYahooEscapesSymbolInEveryURL(t *testing.T) {
 		quote := `{"quoteSummary":{"result":[{"quoteType":{"exchange":"NYQ","symbol":"` + symbol +
 			`","quoteType":"EQUITY","shortName":"Test","longName":"Test Inc."}}]}}`
 		quoteSrv, quoteURIs := uriServer(t, quote)
-		isinSrv, isinURIs := uriServer(t, `{"stocks":[{"keywords":"`+symbol+`|US0000000001"}]}`)
+		isinSrv, isinURIs := uriServer(t, onvistaEquityBody(t, symbol, "US5949181045"))
 		chartSrv, chartURIs := uriServer(t, `{"chart":{"result":[{"meta":{"currency":"USD","symbol":"X"},
 "timestamp":[1704205800],"indicators":{"quote":[{"open":[1.0],"high":[1.0],"low":[1.0],"close":[1.0],"volume":[1]}]}}]}}`)
 		client := &YahooClient{
-			crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/", chartURL: chartSrv.URL + "/",
+			crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/", isinAllowHTTP: true, chartURL: chartSrv.URL + "/",
 		}
 
 		_, err := client.GetAsset(context.Background(), symbol)
 		require.NoError(t, err, symbol)
 		require.Len(t, quoteURIs(), 1, symbol)
 		require.True(t, strings.HasPrefix(quoteURIs()[0], "/"+escaped+"?crumb=test&modules=quoteType"), quoteURIs()[0])
-		require.Equal(t, []string{"/" + escaped}, isinURIs(), symbol)
+		require.Equal(t, []string{"/?searchValue=" + url.QueryEscape(symbol)}, isinURIs(), symbol)
 
 		start := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 		end := time.Date(2024, 1, 3, 0, 0, 0, 0, time.UTC)
@@ -99,13 +99,16 @@ func TestGetISINTimesOutOnSlowServer(t *testing.T) {
 		close(release)
 		srv.Close()
 	})
-	client := &YahooClient{isinURL: srv.URL + "/", httpClient: &http.Client{Timeout: 50 * time.Millisecond}}
+	client := &YahooClient{isinURL: srv.URL + "/", isinAllowHTTP: true, httpClient: &http.Client{Timeout: 50 * time.Millisecond}}
 
 	began := time.Now()
 	_, err := client.getISIN(context.Background(), "AAPL")
 	require.Error(t, err)
 	var netErr net.Error
-	require.True(t, errors.As(err, &netErr) && netErr.Timeout(), "want a timeout, got %v", err)
+	require.ErrorAs(t, err, &netErr)
+	require.True(t, netErr.Timeout(), "want a timeout, got %v", err)
+	require.ErrorContains(t, err, onvistaHost)
+	require.NotContains(t, err.Error(), "searchValue")
 	require.Less(t, time.Since(began), 5*time.Second)
 }
 
@@ -125,11 +128,11 @@ func TestYahooGetAssetFailsWhenEquityISINLookupFails(t *testing.T) {
 		noISIN bool
 	}{
 		{name: "isin service 503", isinStatus: http.StatusServiceUnavailable, isinBody: "Service Unavailable",
-			wantErr: "error getting isin for symbol META: failed to get index data for symbol META: status 503 Service Unavailable"},
-		{name: "isin not listed", isinStatus: http.StatusOK, isinBody: `{"stocks":[]}`,
-			wantErr: "error getting isin for symbol META: ISIN not found for symbol META", noISIN: true},
-		{name: "empty isin", isinStatus: http.StatusOK, isinBody: `{"stocks":[{"keywords":"META|"}]}`,
-			wantErr: "error getting isin for symbol META: empty ISIN", noISIN: true},
+			wantErr: "error getting isin for symbol META: isin lookup on api.onvista.de for META: HTTP 503 Service Unavailable"},
+		{name: "isin not listed", isinStatus: http.StatusOK, isinBody: `{"list":[]}`,
+			wantErr: "error getting isin for symbol META: isin lookup on api.onvista.de for META: no stock with that ticker", noISIN: true},
+		{name: "empty isin", isinStatus: http.StatusOK, isinBody: onvistaEquityBody(t, "META", ""),
+			wantErr: "error getting isin for symbol META: isin lookup on api.onvista.de for META: empty ISIN", noISIN: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -140,7 +143,7 @@ func TestYahooGetAssetFailsWhenEquityISINLookupFails(t *testing.T) {
 				_, _ = w.Write([]byte(tc.isinBody))
 			}))
 			t.Cleanup(isinSrv.Close)
-			client := &YahooClient{crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/"}
+			client := &YahooClient{crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/", isinAllowHTTP: true}
 
 			asset, err := client.GetAsset(context.Background(), "META")
 			require.Nil(t, asset)
@@ -157,8 +160,8 @@ func TestYahooGetAssetFailsWhenEquityISINLookupFails(t *testing.T) {
 		t.Parallel()
 		quoteSrv, _ := uriServer(t, `{"quoteSummary":{"result":[{"quoteType":{"exchange":"PCX","symbol":"SPY",
 "quoteType":"ETF","shortName":"SPDR","longName":"SPDR S&P 500 ETF Trust"}}]}}`)
-		isinSrv, isinURIs := uriServer(t, `{"stocks":[]}`)
-		client := &YahooClient{crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/"}
+		isinSrv, isinURIs := uriServer(t, `{"list":[]}`)
+		client := &YahooClient{crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/", isinAllowHTTP: true}
 
 		asset, err := client.GetAsset(context.Background(), "SPY")
 		require.NoError(t, err)
@@ -188,7 +191,7 @@ func searchServers(t *testing.T, quotes []string, isinBody map[string]string) *Y
 	}))
 	t.Cleanup(quote.Close)
 	isin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, ok := isinBody[strings.TrimPrefix(r.URL.Path, "/")]
+		body, ok := isinBody[r.URL.Query().Get("searchValue")]
 		if !ok {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -196,7 +199,7 @@ func searchServers(t *testing.T, quotes []string, isinBody map[string]string) *Y
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(isin.Close)
-	return &YahooClient{crumb: "test", searchURL: search.URL + "/", quoteURL: quote.URL + "/", isinURL: isin.URL + "/"}
+	return &YahooClient{crumb: "test", searchURL: search.URL + "/", quoteURL: quote.URL + "/", isinURL: isin.URL + "/", isinAllowHTTP: true}
 }
 
 // A quote the ISIN lookup answers has no ISIN can't match the search by
@@ -204,8 +207,8 @@ func searchServers(t *testing.T, quotes []string, isinBody map[string]string) *Y
 func TestYahooSearchAssetSkipsQuoteWithNoISIN(t *testing.T) {
 	t.Parallel()
 	client := searchServers(t, []string{"META", "META.DE"}, map[string]string{
-		"META":    `{"stocks":[{"keywords":"META|US30303M1027"}]}`,
-		"META.DE": `{"stocks":[]}`,
+		"META":    onvistaEquityBody(t, "META", "US30303M1027"),
+		"META.DE": `{"list":[]}`,
 	})
 
 	assets, err := client.SearchAsset(context.Background(), "US30303M1027")
@@ -220,13 +223,13 @@ func TestYahooSearchAssetSkipsQuoteWithNoISIN(t *testing.T) {
 func TestYahooSearchAssetFailsWhenAQuoteLookupFails(t *testing.T) {
 	t.Parallel()
 	client := searchServers(t, []string{"META", "META.DE"}, map[string]string{
-		"META": `{"stocks":[{"keywords":"META|US30303M1027"}]}`,
+		"META": onvistaEquityBody(t, "META", "US30303M1027"),
 	})
 
 	assets, err := client.SearchAsset(context.Background(), "US30303M1027")
 	require.Nil(t, assets)
 	require.EqualError(t, err, "error getting asset: error getting isin for symbol META.DE: "+
-		"failed to get index data for symbol META.DE: status 503 Service Unavailable")
+		"isin lookup on api.onvista.de for META.DE: HTTP 503 Service Unavailable")
 	require.NotErrorIs(t, err, ErrNoISIN)
 }
 
@@ -234,7 +237,7 @@ func TestYahooSearchAssetFailsWhenAQuoteLookupFails(t *testing.T) {
 func TestYahooSearchAssetReturnsSymbolNameAndISIN(t *testing.T) {
 	t.Parallel()
 	client := searchServers(t, []string{"META"}, map[string]string{
-		"META": `{"stocks":[{"keywords":"META|US30303M1027"}]}`,
+		"META": onvistaEquityBody(t, "META", "US30303M1027"),
 	})
 
 	assets, err := client.SearchAsset(context.Background(), "US30303M1027")

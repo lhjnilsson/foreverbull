@@ -33,9 +33,6 @@ const defaultYahooQuoteURL = "https://query2.finance.yahoo.com/v10/finance/quote
 // defaultYahooSearchURL is the asset search endpoint; the query goes in q.
 const defaultYahooSearchURL = "https://query2.finance.yahoo.com/v1/finance/search"
 
-// defaultISINSearchURL is the ISIN lookup; the symbol is appended to it.
-const defaultISINSearchURL = "https://markets.businessinsider.com/ajax/markets-insider/search/"
-
 // yahooHTTPTimeout bounds every Yahoo and ISIN request, so a provider that
 // stops answering fails the symbol instead of hanging the download.
 const yahooHTTPTimeout = 30 * time.Second
@@ -50,11 +47,15 @@ type YahooClient struct {
 	cookie string
 	crumb  string
 	// chartURL, quoteURL, isinURL and searchURL replace the defaults so unit
-	// tests stay off the network.
-	chartURL  string
-	quoteURL  string
-	isinURL   string
-	searchURL string
+	// tests stay off the network. isinURL is the onvista search. isinLookup
+	// replaces that lookup entirely. isinAllowHTTP is only for an httptest
+	// search server; the real search is https.
+	chartURL      string
+	quoteURL      string
+	isinURL       string
+	searchURL     string
+	isinLookup    ISINLookup
+	isinAllowHTTP bool
 	// httpClient replaces the shared client, so tests can use a short timeout.
 	httpClient *http.Client
 	// now replaces the clock, so tests can fix today's session.
@@ -69,7 +70,7 @@ type YahooClient struct {
 }
 
 // baseClient sends without the Yahoo limiter. The ISIN lookup goes to
-// another site, so it doesn't use Yahoo's request budget.
+// api.onvista.de, so it doesn't use Yahoo's request budget.
 func (y *YahooClient) baseClient() *http.Client {
 	if y.httpClient != nil {
 		return y.httpClient
@@ -184,57 +185,10 @@ type AssetResponse struct {
 }
 
 func (y *YahooClient) getISIN(ctx context.Context, symbol string) (string, error) {
-	isinURL := y.isinURL
-	if isinURL == "" {
-		isinURL = defaultISINSearchURL
+	if y.isinLookup != nil {
+		return y.isinLookup.Lookup(ctx, symbol)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, isinURL+url.PathEscape(symbol), nil)
-	if err != nil {
-		return "", fmt.Errorf("error creating request: %w", err)
-	}
-	resp, err := y.baseClient().Do(req)
-	if err != nil {
-		return "", fmt.Errorf("error making HTTP request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to get index data for symbol %s: status %s", symbol, resp.Status)
-	}
-
-	var data map[string]interface{}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, isinBodyLimit)).Decode(&data); err != nil {
-		return "", fmt.Errorf("error decoding response: %w", err)
-	}
-
-	stocks, ok := data["stocks"]
-	if !ok {
-		return "", fmt.Errorf("response missing 'stocks' field")
-	}
-	stocksSlice, ok := stocks.([]interface{})
-	if !ok {
-		return "", fmt.Errorf("'stocks' field is not an array")
-	}
-
-	for _, stock := range stocksSlice {
-		stockData, ok := stock.(map[string]interface{})
-		if !ok {
-			continue // Skip invalid stock entries
-		}
-		keywords, ok := stockData["keywords"].(string)
-		if !ok {
-			continue
-		}
-
-		parts := strings.Split(keywords, "|")
-		if len(parts) < 2 {
-			return "", fmt.Errorf("invalid keywords format for stock %s", symbol)
-		}
-		if strings.Compare(parts[0], symbol) == 0 {
-			return parts[1], nil
-		}
-	}
-	return "", noISIN(fmt.Sprintf("ISIN not found for symbol %s", symbol))
+	return (&onvistaLookup{endpoint: y.isinURL, client: y.baseClient(), allowHTTP: y.isinAllowHTTP}).Lookup(ctx, symbol)
 }
 
 // GetAsset looks the symbol up under Yahoo's ticker (BRK-B for BRKB). A

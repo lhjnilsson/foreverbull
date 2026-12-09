@@ -1,0 +1,108 @@
+{
+  "searchValue": "MSFT",
+  "list": [
+    {
+      "entityType": "STOCK",
+      "entityValue": "87089",
+      "name": "Microsoft",
+      "isin": "US5949181045",
+      "symbol": "MSF",
+      "homeSymbol": "MSFT",
+      "displayType": "Aktie",
+      "underlyingEntity": {
+        "type": "STOCK",
+        "value": "87089"
+      }
+    },
+    {
+      "entityType": "STOCK",
+      "entityValue": "208491342",
+      "name": "Microsoft (CDR)",
+      "isin": "CA59516M1041",
+      "symbol": "MSF0",
+      "homeSymbol": "MSFT",
+      "displayType": "Aktie",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "306646654",
+      "name": "BBVA-MSFT/ORCL/NVDA CCP -BRCV- 19.02.27(144132707)",
+      "isin": "XS3095864339",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "306769212",
+      "name": "MAREX-NFLX/TSLA/MSFT CCP -BRCV- 20.08.27(147372377",
+      "isin": "XS3082746085",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "319885449",
+      "name": "10% BBVA-SMH/QQQ/MSFT -BRCV- 31.01.28(148074979)",
+      "isin": "XS3250148494",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "320066586",
+      "name": "10% BBVA-SMH/QQQ/MSFT -BRCV- 31.01.28(148075012)",
+      "isin": "XS3250162214",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "320312554",
+      "name": "15% BBVA-MSFT/ORCL -RCV- 03.02.27(148075075)",
+      "isin": "XS3260503779",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "322997761",
+      "name": "GS-MSFT BONUS CT. 05.03.29(153212577)",
+      "isin": "XS3292811836",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "312457842",
+      "name": "10% CITI-META/AVGO/MSFT -BRCV- 15.11.27(149021622)",
+      "isin": "XS3132838445",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    },
+    {
+      "entityType": "BOND",
+      "entityValue": "312680645",
+      "name": "8.64% BBVA-PYPL/BA/MSFT -BRCV- 01.11.27(150345511)",
+      "isin": "US05556NMU71",
+      "symbol": null,
+      "homeSymbol": null,
+      "displayType": "Anleihe",
+      "underlyingEntity": null
+    }
+  ]
+}
