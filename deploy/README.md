@@ -157,7 +157,12 @@ which isn't a chart value; build the index before the upgrade (see
 ### Credentials
 
 Postgres and MinIO credentials live in Secret `foreverbull-credentials` (keys
-`postgres-password`, `minio-accessKey`, `minio-secretKey`). Pods read them with
+`postgres-password`, `minio-accessKey`, `minio-secretKey`). The broker also
+reads optional key `openfigi-api-key` into `OPENFIGI_API_KEY`. The chart does
+not generate that key and `values.yaml` does not carry it. When the key is
+absent the pod still starts and OpenFIGI is called without an API key. On a
+Kind cluster, `fbenv` copies `.foreverbull/openfigi-api-key` onto the Secret
+when that file exists, and does not print it. Pods read them with
 `secretKeyRef`; `POSTGRES_PASSWORD` is expanded into `POSTGRES_URL` and
 `DATABASE_URL`. Leave `postgres.password`, `minio.accessKey`, and
 `minio.secretKey` empty and the chart picks them:

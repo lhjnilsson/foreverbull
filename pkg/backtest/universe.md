@@ -95,6 +95,10 @@ Source of truth for a holdings row is iShares `row[8]` (`dependency.Asset.ISIN`)
 
 `asset.symbol` stays the finance primary key. Ingest (`repository.Asset.Store(symbol, name)`, `ohlc.Store(symbol, …)`, `DownloadHistoricalDataRequest.symbols`) does not change. Yahoo `GetAsset(symbol)` and Alpaca `GetAsset(symbol)` stay symbol-keyed.
 
+### 4.1.1 📝 FIGI gate
+
+An equity is accepted only when OpenFIGI `/v3/mapping` resolves it to exactly one share-class FIGI and one `exchCode US` composite. That check replaces the old ISIN lookup. The FIGI is not stored on `asset`. A holdings row with an ISIN is resolved ISIN → current ticker; the file's ticker stays the dated alias and is not sent to Yahoo. An explicit ticker is also checked against Yahoo's listing date: `firstTradeDate` must be on or before the window start. A disagreement fails create and stores no backtest. Every OpenFIGI call is written to `resolver_observation`. A stored ticker, name, or Yahoo chart meta younger than 24 hours is used with no network call. An older row is refreshed. When OpenFIGI or Yahoo is unreachable or answers 429, the newest stored row is used at any age and that fallback is logged. The FIGI is kept. Only the ticker and the name are refreshed after 24 hours. A later-ticker lookup uses that same 24-hour rule. `OPENFIGI_API_KEY` is optional and comes from Secret `foreverbull-credentials` key `openfigi-api-key`. Without a key the client sends no `X-OPENFIGI-APIKEY` header.
+
 ### 4.2 `instrument`
 
 Stable identity. One iShares ISIN is one instrument. `id` equals `isin` (text, not uuid). `name` is the issuer string from iShares; it is not identity.
