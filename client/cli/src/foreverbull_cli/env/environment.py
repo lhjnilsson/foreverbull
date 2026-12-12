@@ -1,3 +1,4 @@
+import base64
 import copy
 import importlib.metadata
 import json
@@ -6,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 
 from collections.abc import Callable
@@ -357,6 +359,26 @@ def pull_error_platform(output: str) -> str:
     """Return the platform Docker named in "no matching manifest for <platform>", or an empty string."""
     match = re.search(r"no matching manifest for (\S+)", output, re.IGNORECASE)
     return match.group(1).rstrip(".,") if match else ""
+
+
+class OpenFIGIKeyFileError(Exception):
+    """The OpenFIGI key file cannot be applied. The message is the one line the user sees."""
+
+
+# Helm answered, but the body is not the chart's values object. The user
+# cannot fix that by editing a file.
+_helm_settings_unreadable = (
+    "fbenv didn't apply the OpenFIGI key because helm returned settings fbenv couldn't read. "
+    "Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+)
+
+# The chart's secretNameError: a Kubernetes Secret name, at most 253
+# characters. Same pattern as foreverbull.secretNameError.
+_SECRET_NAME = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
+
+
+def _valid_secret_name(name: str) -> bool:
+    return 0 < len(name) <= 253 and _SECRET_NAME.fullmatch(name) is not None
 
 
 class ImagePullError(RuntimeError):
@@ -919,6 +941,7 @@ class ClusterManager:
         self.port_probe = port_probe
         self.sleep = sleep
         self.clock = clock
+        self.openfigi_command = ""
         self._status_cache: dict[str, WorkloadRow] | None = None
         self.postgres = Workload("Postgres", "postgres", self)
         self.nats = Workload("NATS", "nats", self)
@@ -1323,7 +1346,139 @@ class ClusterManager:
         if reuse_values:
             cmd.append("--reuse-values")
         self.runner.run(cmd)
+        self._apply_openfigi_key()
         self._status_cache = None
+
+    def _apply_openfigi_key(self) -> None:
+        # Absent file is not an error. The key is patched onto the credentials
+        # Secret after Helm creates it. kubectl reads a temp file; the key is
+        # not printed and is not a Helm value.
+        path = self.environment.path / "openfigi-api-key"
+        if not path.is_file():
+            return
+        command = self._openfigi_command_text()
+        mode = path.stat().st_mode
+        if mode & 0o077:
+            raise OpenFIGIKeyFileError(
+                f"fbenv didn't apply the OpenFIGI key because {path} is readable by other users. "
+                f"Run `chmod 600 {path}`, then run `{command}` again with the same options."
+            )
+        key = path.read_text(encoding="utf-8").strip()
+        if key == "":
+            raise OpenFIGIKeyFileError(
+                f"fbenv didn't apply the OpenFIGI key because {path} is empty. "
+                "Put the key in that file, or delete the file to use OpenFIGI without a key, "
+                f"then run `{command}` again with the same options."
+            )
+        secret = self._credentials_secret_name(command)
+        encoded = base64.b64encode(key.encode("utf-8")).decode("ascii")
+        patch = json.dumps({"data": {"openfigi-api-key": encoded}})
+        self.require_tools("kubectl")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as handle:
+            handle.write(patch)
+            patch_path = handle.name
+        try:
+            try:
+                self.runner.run(
+                    [
+                        "kubectl",
+                        *self._kube_flags(),
+                        "patch",
+                        "secret",
+                        secret,
+                        "--type",
+                        "merge",
+                        f"--patch-file={patch_path}",
+                    ]
+                )
+            except CommandError as exc:
+                raise OpenFIGIKeyFileError(
+                    "fbenv didn't apply the OpenFIGI key because it couldn't save the key to the environment's "
+                    f"credentials. Run `{command}` again with the same options."
+                ) from exc
+            try:
+                self.runner.run(
+                    [
+                        "kubectl",
+                        *self._kube_flags(),
+                        "rollout",
+                        "restart",
+                        "deployment/foreverbull",
+                    ]
+                )
+            except CommandError as exc:
+                raise OpenFIGIKeyFileError(
+                    "fbenv saved the OpenFIGI key but couldn't restart foreverbull, so foreverbull still runs "
+                    f"without the new key. Run `{command}` again with the same options."
+                ) from exc
+        finally:
+            Path(patch_path).unlink(missing_ok=True)
+
+    def _credentials_secret_name(self, command: str) -> str:
+        self.require_tools("helm")
+        try:
+            completed = self.runner.run(
+                [
+                    "helm",
+                    "get",
+                    "values",
+                    self.config.release_name,
+                    "-o",
+                    "json",
+                    *self._kube_flags(helm=True),
+                ]
+            )
+        except CommandError as exc:
+            raise OpenFIGIKeyFileError(
+                "fbenv didn't apply the OpenFIGI key because it couldn't read the environment's settings from helm. "
+                f"Run `{command}` again with the same options."
+            ) from exc
+        text = (completed.stdout or "").strip()
+        if text == "":
+            raise OpenFIGIKeyFileError(_helm_settings_unreadable)
+        try:
+            values = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise OpenFIGIKeyFileError(_helm_settings_unreadable) from exc
+        if not isinstance(values, dict):
+            raise OpenFIGIKeyFileError(_helm_settings_unreadable)
+        credentials = values.get("credentials")
+        if credentials is None:
+            return "foreverbull-credentials"
+        if not isinstance(credentials, dict):
+            raise OpenFIGIKeyFileError(_helm_settings_unreadable)
+        if "existingSecret" not in credentials or credentials.get("existingSecret") in (None, ""):
+            return "foreverbull-credentials"
+        secret = credentials.get("existingSecret")
+        if not isinstance(secret, str) or not _valid_secret_name(secret.strip()):
+            raise OpenFIGIKeyFileError(_helm_settings_unreadable)
+        return secret.strip()
+
+    def _openfigi_command_text(self) -> str:
+        # The CLI sets this to the command the user typed, including flags.
+        typed = (self.openfigi_command or "").strip()
+        if typed:
+            return typed
+        # The key is applied after Helm has run. An existing release is
+        # updated, not created. `fbenv create` is only for a release Helm
+        # says is absent.
+        if self._helm_release_is_absent():
+            return "fbenv create"
+        return "fbenv update"
+
+    def _helm_release_is_absent(self) -> bool:
+        try:
+            self.require_tools("helm")
+        except MissingToolError:
+            return False
+        result = self.runner.run(
+            ["helm", "status", self.config.release_name, *self._kube_flags(helm=True)],
+            check=False,
+        )
+        if result.returncode == 0:
+            return False
+        combined = f"{result.stdout} {result.stderr}".lower()
+        return _helm_says_release_absent(combined)
 
     def _apply_trading_profiles(self) -> None:
         # Absent file is not an error. kubectl reads the path; do not print the file.
