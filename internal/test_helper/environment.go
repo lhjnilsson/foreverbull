@@ -6,8 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	dockerNetwork "github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
@@ -51,17 +50,14 @@ func (c *Containers) requested() bool {
 }
 
 func getOrCreateNetwork() error {
-	c, err := client.NewClientWithOpts(
-		client.FromEnv,
-		client.WithAPIVersionNegotiation(),
-	)
+	c, err := client.New(client.FromEnv)
 	if err != nil {
 		return err
 	}
 
-	_, err = c.NetworkInspect(context.TODO(), NetworkID, dockerNetwork.InspectOptions{})
+	_, err = c.NetworkInspect(context.TODO(), NetworkID, client.NetworkInspectOptions{})
 	if err != nil && strings.Contains(err.Error(), "not found") {
-		nc := dockerNetwork.CreateOptions{
+		nc := client.NetworkCreateOptions{
 			Driver: "bridge",
 			Labels: testcontainers.GenericLabels(),
 		}
