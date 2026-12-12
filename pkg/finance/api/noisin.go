@@ -2,18 +2,17 @@ package api
 
 import "strings"
 
-// NoISINPrefix starts the finance service's text for an asked equity that
-// the provider has no ISIN for: the GetAsset NotFound status message and the
-// DownloadHistoricalData STATUS_ERROR. The rest is the requested symbol,
-// never provider text. A retry can't fix it.
-const NoISINPrefix = "no ISIN for "
+// NoIdentityPrefix starts the finance service's text for an asked equity
+// that does not resolve to one US share class. The rest is the requested
+// symbol, never provider text. A retry can't fix it.
+const NoIdentityPrefix = "no identity for "
 
-// NoISINMessage is the finance service's no-ISIN text for symbol.
-func NoISINMessage(symbol string) string {
-	return NoISINPrefix + symbol
+// NoIdentityMessage is the finance service's no-identity text for symbol.
+func NoIdentityMessage(symbol string) string {
+	return NoIdentityPrefix + symbol
 }
 
-// IsNoISIN reports whether text is the finance service's no-ISIN text.
-func IsNoISIN(text string) bool {
-	return strings.HasPrefix(text, NoISINPrefix)
+// IsNoIdentity reports whether text is the finance service's no-identity text.
+func IsNoIdentity(text string) bool {
+	return strings.HasPrefix(text, NoIdentityPrefix)
 }

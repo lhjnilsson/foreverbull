@@ -122,7 +122,7 @@ func (suite *MarketdataTest) TestGetAsset() {
 // with the shared no-ISIN text naming only the requested symbol.
 func (suite *MarketdataTest) TestGetAssetNoISINIsNotFound() {
 	suite.marketdata.On("GetAsset", mock.Anything, "XYZ").Return(nil, fmt.Errorf("error getting isin for symbol XYZ: %w",
-		fmt.Errorf("ISIN not found for symbol XYZ: %w", marketdata.ErrNoISIN)))
+		fmt.Errorf("ISIN not found for symbol XYZ: %w", marketdata.ErrNoIdentity)))
 
 	req := &servicePb.GetAssetRequest{Identifier: &servicePb.GetAssetRequest_Symbol{Symbol: "XYZ"}}
 	rsp, err := suite.client.GetAsset(context.Background(), req)
@@ -131,8 +131,8 @@ func (suite *MarketdataTest) TestGetAssetNoISINIsNotFound() {
 	st, ok := status.FromError(err)
 	suite.Require().True(ok)
 	suite.Equal(codes.NotFound, st.Code())
-	suite.Equal("no ISIN for XYZ", st.Message())
-	suite.True(financeapi.IsNoISIN(st.Message()))
+	suite.Equal("no identity for XYZ", st.Message())
+	suite.True(financeapi.IsNoIdentity(st.Message()))
 }
 
 // A failed ISIN request is not a no-ISIN answer: it keeps the generic
@@ -152,7 +152,7 @@ func (suite *MarketdataTest) TestGetAssetFailedISINRequestIsNotNotFound() {
 	suite.Require().True(ok)
 	suite.NotEqual(codes.NotFound, st.Code())
 	suite.Equal(codes.Internal, st.Code())
-	suite.False(financeapi.IsNoISIN(st.Message()))
+	suite.False(financeapi.IsNoIdentity(st.Message()))
 	for _, raw := range []string{"crumb", "s3cr3tcrumb", "http", "yahoo.com", "search?q"} {
 		suite.NotContains(st.Message(), raw)
 	}
@@ -961,7 +961,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataIgnoresSearchHitWithoutIS
 // download-failed sentence, and no bars are fetched.
 func (suite *MarketdataTest) TestDownloadHistoricalDataReportsAskedSymbolWithoutISIN() {
 	suite.marketdata.On("GetAsset", mock.Anything, "XYZ").Return(nil, fmt.Errorf("error getting isin for symbol XYZ: %w",
-		fmt.Errorf("ISIN not found for symbol XYZ: %w", marketdata.ErrNoISIN)))
+		fmt.Errorf("ISIN not found for symbol XYZ: %w", marketdata.ErrNoIdentity)))
 
 	rsp, err := suite.client.DownloadHistoricalData(context.Background(), &servicePb.DownloadHistoricalDataRequest{
 		Symbols:   []string{"XYZ"},
@@ -973,7 +973,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataReportsAskedSymbolWithout
 
 	msg, err := rsp.Recv()
 	suite.Require().NoError(err)
-	suite.requireOnlyText(msg, "XYZ", "no ISIN for XYZ")
+	suite.requireOnlyText(msg, "XYZ", "no identity for XYZ")
 	suite.NotContains(msg.GetError(), "not found")
 	_, err = rsp.Recv()
 	suite.Require().ErrorIs(err, io.EOF)

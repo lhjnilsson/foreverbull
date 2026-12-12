@@ -216,6 +216,7 @@ func TestChartStaleOK(t *testing.T) {
 	require.True(t, chartStaleOK(&marketdata.StatusError{Code: http.StatusTooManyRequests}))
 	require.True(t, chartStaleOK(&marketdata.StatusError{Code: http.StatusBadGateway}))
 	require.True(t, chartStaleOK(errors.New("yahoo is down")))
+	require.False(t, chartStaleOK(&marketdata.ChartFieldError{Symbol: "AAPL", Field: "longName"}))
 }
 
 func TestFailedChartIsNotStored(t *testing.T) {

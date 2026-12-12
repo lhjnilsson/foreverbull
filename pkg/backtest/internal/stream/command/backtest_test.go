@@ -1190,7 +1190,7 @@ func (test *BacktestCommandTest) TestDownloadFinancialDataNoISINExactSentence() 
 	clientStreamMock.On("Recv", mock.Anything).Return(&financeServicePB.DownloadHistoricalDataResponse{
 		Symbol: "XYZ",
 		Status: financeServicePB.DownloadHistoricalDataResponse_STATUS_ERROR,
-		Error:  "no ISIN for XYZ",
+		Error:  "no identity for XYZ",
 	}, nil).Once()
 	test.mdclient.On("DownloadHistoricalData", mock.Anything, mock.Anything).Return(clientStreamMock, nil)
 

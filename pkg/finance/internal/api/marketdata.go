@@ -53,15 +53,15 @@ func (fs *MarketdataServer) GetAsset(ctx context.Context, req *servicePb.GetAsse
 	case *servicePb.GetAssetRequest_Symbol:
 		asset, err = fs.marketdata.GetAsset(ctx, identifier.Symbol)
 		if err != nil {
-			if errors.Is(err, marketdata.ErrNoISIN) {
-				// The provider served the lookup and has no ISIN, so the
-				// equity can't be followed across ticker changes. Callers
-				// branch on NotFound plus the shared prefix; the message
-				// names only the requested symbol and the cause stays in the
-				// log.
+			if errors.Is(err, marketdata.ErrNoIdentity) {
+				// The provider served the lookup and the equity does not
+				// resolve to one US share class, so it can't be followed
+				// across ticker changes. Callers branch on NotFound plus
+				// the shared prefix; the message names only the requested
+				// symbol and the cause stays in the log.
 				log.Error().Err(redact.URLError(err)).Str("symbol", identifier.Symbol).
-					Msg("getting asset failed: no ISIN")
-				return nil, status.Error(codes.NotFound, financeapi.NoISINMessage(identifier.Symbol))
+					Msg("getting asset failed: no identity")
+				return nil, status.Error(codes.NotFound, financeapi.NoIdentityMessage(identifier.Symbol))
 			}
 			if errors.Is(err, marketdata.ErrUnknownSymbol) {
 				// Yahoo answered that it has no quote for the ticker. Callers
@@ -297,13 +297,13 @@ func tickerHistoryError(symbol string) error {
 	return fmt.Errorf("couldn't read ticker history for %s", symbol)
 }
 
-// noISINError is the STATUS_ERROR text when the provider answered that the
-// asked equity has no ISIN, so it can't be followed across ticker changes.
-// DownloadFinancialData matches financeapi.NoISINPrefix for its own
+// noIdentityError is the STATUS_ERROR text when the equity does not resolve
+// to one US share class, so it can't be followed across ticker changes.
+// DownloadFinancialData matches financeapi.NoIdentityPrefix for its own
 // sentence; a retry can't fix it. symbol is the requested symbol, never
 // provider text.
-func noISINError(symbol string) error {
-	return errors.New(financeapi.NoISINMessage(symbol))
+func noIdentityError(symbol string) error {
+	return errors.New(financeapi.NoIdentityMessage(symbol))
 }
 
 // unknownSymbolError is the STATUS_ERROR text when Yahoo answered that it
@@ -458,12 +458,12 @@ func (fs *MarketdataServer) downloadSymbol(
 
 	asset, err := fs.marketdata.GetAsset(ctx, symbol)
 	if err != nil {
-		if errors.Is(err, marketdata.ErrNoISIN) {
+		if errors.Is(err, marketdata.ErrNoIdentity) {
 			// A retry can't help: the provider can't identify the
 			// symbol. The cause stays in the log.
 			log.Error().Err(redact.URLError(err)).Str("symbol", symbol).Str("step", "get asset").
-				Msg("historical data download failed: no ISIN")
-			failSymbol(ctx, sender, rsp, noISINError(symbol))
+				Msg("historical data download failed: no identity")
+			failSymbol(ctx, sender, rsp, noIdentityError(symbol))
 			return nil
 		}
 		if errors.Is(err, marketdata.ErrUnknownSymbol) {

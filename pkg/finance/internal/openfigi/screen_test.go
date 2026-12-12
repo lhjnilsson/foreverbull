@@ -261,6 +261,20 @@ func newMappingServer(t *testing.T, down *bool, hits *int) *httptest.Server {
 	return srv
 }
 
+func TestScreenNamesAMissingChartField(t *testing.T) {
+	t.Parallel()
+	openFIGI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(mustRead(t, "testdata/aapl.json"))
+	}))
+	t.Cleanup(openFIGI.Close)
+	client, err := NewClient(ClientOptions{BaseURL: openFIGI.URL})
+	require.NoError(t, err)
+	quotes := &fixedChart{err: &marketdata.ChartFieldError{Symbol: "AAPL", Field: "longName"}}
+	screen := NewScreen(NewResolver(client, &Memory{}), quotes)
+	err = screen.ScreenTicker(context.Background(), "demo", "AAPL", time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), usercopy.RoleFile)
+	require.EqualError(t, err, usercopy.ChartAnswerMissing("demo", "AAPL", "longName"))
+}
+
 func TestStaleChartIsUsedWhenYahooIsDown(t *testing.T) {
 	t.Parallel()
 	openFIGI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

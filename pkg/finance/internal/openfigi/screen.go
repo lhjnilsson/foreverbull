@@ -196,6 +196,10 @@ func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol st
 	// One chart read covers the type, the name, and the listing date.
 	chart, err := s.readChart(ctx, yahooSymbol)
 	if err != nil {
+		var missing *marketdata.ChartFieldError
+		if errors.As(err, &missing) {
+			return errors.New(usercopy.ChartAnswerMissing(backtest, yahooSymbol, missing.Field))
+		}
 		return errors.New(usercopy.QuoteUnavailable(backtest, yahooSymbol))
 	}
 	match, typeErr := TypesMatch(chart.QuoteType, id.SecurityType, id.SecurityType2)
@@ -272,6 +276,10 @@ func (s *Screen) readChart(ctx context.Context, symbol string) (ChartMeta, error
 }
 
 func chartStaleOK(err error) bool {
+	var missing *marketdata.ChartFieldError
+	if errors.As(err, &missing) {
+		return false
+	}
 	var status *marketdata.StatusError
 	if errors.As(err, &status) {
 		return status.Code == http.StatusTooManyRequests || status.Code >= 500

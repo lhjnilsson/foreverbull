@@ -33,15 +33,12 @@ const defaultYahooQuoteURL = "https://query2.finance.yahoo.com/v10/finance/quote
 // defaultYahooSearchURL is the asset search endpoint; the query goes in q.
 const defaultYahooSearchURL = "https://query2.finance.yahoo.com/v1/finance/search"
 
-// defaultISINSearchURL is the ISIN lookup; the symbol is appended to it.
-const defaultISINSearchURL = "https://markets.businessinsider.com/ajax/markets-insider/search/"
-
-// yahooHTTPTimeout bounds every Yahoo and ISIN request, so a provider that
-// stops answering fails the symbol instead of hanging the download.
+// yahooHTTPTimeout bounds every Yahoo request, so a provider that stops
+// answering fails the symbol instead of hanging the download.
 const yahooHTTPTimeout = 30 * time.Second
 
-// isinBodyLimit caps the ISIN search answer read into memory.
-const isinBodyLimit = 1 << 20
+// quoteBodyLimit caps a quote or search body read into memory.
+const quoteBodyLimit = 1 << 20
 
 // yahooHTTPClient is shared by every YahooClient that does not set its own.
 var yahooHTTPClient = &http.Client{Timeout: yahooHTTPTimeout}
@@ -49,12 +46,14 @@ var yahooHTTPClient = &http.Client{Timeout: yahooHTTPTimeout}
 type YahooClient struct {
 	cookie string
 	crumb  string
-	// chartURL, quoteURL, isinURL and searchURL replace the defaults so unit
+	// chartURL, quoteURL and searchURL replace the defaults so unit
 	// tests stay off the network.
 	chartURL  string
 	quoteURL  string
-	isinURL   string
 	searchURL string
+	// openfigi is the equity identity gate. Nil refuses an equity: the
+	// process sets it before serving.
+	openfigi OpenFIGIGate
 	// httpClient replaces the shared client, so tests can use a short timeout.
 	httpClient *http.Client
 	// now replaces the clock, so tests can fix today's session.
@@ -68,8 +67,32 @@ type YahooClient struct {
 	classes *mapping.Classes
 }
 
-// baseClient sends without the Yahoo limiter. The ISIN lookup goes to
-// another site, so it doesn't use Yahoo's request budget.
+// OpenFIGIGate is the equity identity check and the ISIN-to-current-ticker
+// lookup. The process sets one on the Yahoo client before serving.
+type OpenFIGIGate interface {
+	Gate(ctx context.Context, symbol, quoteType, name string) error
+	CurrentTicker(ctx context.Context, isin string) (ticker, name string, err error)
+	// WarmTickers resolves every ticker in one batched lookup before a
+	// download asks for each symbol.
+	WarmTickers(ctx context.Context, tickers []string) error
+}
+
+// WarmTickers resolves the download's tickers in one batched lookup.
+func (y *YahooClient) WarmTickers(ctx context.Context, tickers []string) error {
+	if y == nil || y.openfigi == nil {
+		return errors.New("openfigi is not configured")
+	}
+	return y.openfigi.WarmTickers(ctx, tickers)
+}
+
+// UseOpenFIGI sets the identity gate used by GetAsset and by an ISIN search.
+func (y *YahooClient) UseOpenFIGI(gate OpenFIGIGate) {
+	if y != nil {
+		y.openfigi = gate
+	}
+}
+
+// baseClient sends without the Yahoo limiter.
 func (y *YahooClient) baseClient() *http.Client {
 	if y.httpClient != nil {
 		return y.httpClient
@@ -183,60 +206,6 @@ type AssetResponse struct {
 	} `json:"quoteSummary"`
 }
 
-func (y *YahooClient) getISIN(ctx context.Context, symbol string) (string, error) {
-	isinURL := y.isinURL
-	if isinURL == "" {
-		isinURL = defaultISINSearchURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, isinURL+url.PathEscape(symbol), nil)
-	if err != nil {
-		return "", fmt.Errorf("error creating request: %w", err)
-	}
-	resp, err := y.baseClient().Do(req)
-	if err != nil {
-		return "", fmt.Errorf("error making HTTP request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to get index data for symbol %s: status %s", symbol, resp.Status)
-	}
-
-	var data map[string]interface{}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, isinBodyLimit)).Decode(&data); err != nil {
-		return "", fmt.Errorf("error decoding response: %w", err)
-	}
-
-	stocks, ok := data["stocks"]
-	if !ok {
-		return "", fmt.Errorf("response missing 'stocks' field")
-	}
-	stocksSlice, ok := stocks.([]interface{})
-	if !ok {
-		return "", fmt.Errorf("'stocks' field is not an array")
-	}
-
-	for _, stock := range stocksSlice {
-		stockData, ok := stock.(map[string]interface{})
-		if !ok {
-			continue // Skip invalid stock entries
-		}
-		keywords, ok := stockData["keywords"].(string)
-		if !ok {
-			continue
-		}
-
-		parts := strings.Split(keywords, "|")
-		if len(parts) < 2 {
-			return "", fmt.Errorf("invalid keywords format for stock %s", symbol)
-		}
-		if strings.Compare(parts[0], symbol) == 0 {
-			return parts[1], nil
-		}
-	}
-	return "", noISIN(fmt.Sprintf("ISIN not found for symbol %s", symbol))
-}
-
 // GetAsset looks the symbol up under Yahoo's ticker (BRK-B for BRKB). A
 // share class is returned under the asked ticker, so it is stored and
 // reported the way the universe names it.
@@ -251,7 +220,7 @@ func (y *YahooClient) GetAsset(ctx context.Context, symbol string) (*pb.Asset, e
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, isinBodyLimit))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, quoteBodyLimit))
 	if err != nil {
 		return nil, fmt.Errorf("error reading response: %w", err)
 	}
@@ -293,16 +262,15 @@ func (y *YahooClient) GetAsset(ctx context.Context, symbol string) (*pb.Asset, e
 		ISIN:   "",
 	}
 
-	// An equity is matched across renames by its ISIN, so an equity without
-	// one fails the lookup instead of being stored without it. Other quote
-	// types (ETF, index, fund) have no ISIN lookup.
-	if data.QuoteSummary.Result[0].QuoteType.QuoteType == "EQUITY" {
-		asset.ISIN, err = y.getISIN(ctx, asset.Symbol)
-		if err != nil {
-			return nil, fmt.Errorf("error getting isin for symbol %s: %w", asset.Symbol, err)
+	// An equity is accepted only when it resolves to one US share class and
+	// the Yahoo name and type agree. The FIGI is not stored on the asset.
+	quoteType := data.QuoteSummary.Result[0].QuoteType.QuoteType
+	if quoteType == "EQUITY" {
+		if y.openfigi == nil {
+			return nil, fmt.Errorf("error identifying symbol %s: openfigi is not configured", asset.Symbol)
 		}
-		if strings.TrimSpace(asset.ISIN) == "" {
-			return nil, fmt.Errorf("error getting isin for symbol %s: %w", asset.Symbol, noISIN("empty ISIN"))
+		if err := y.openfigi.Gate(ctx, asset.Symbol, quoteType, asset.Name); err != nil {
+			return nil, fmt.Errorf("error identifying symbol %s: %w", asset.Symbol, err)
 		}
 	}
 	if y.yahooTicker(symbol) != strings.ToUpper(strings.TrimSpace(symbol)) || parseShareClass(symbol) {
@@ -312,7 +280,34 @@ func (y *YahooClient) GetAsset(ctx context.Context, symbol string) (*pb.Asset, e
 	return &asset, nil
 }
 
+// canonicalISIN reports a 12-character ISIN. A ticker is not one.
+func canonicalISIN(value string) (string, bool) {
+	value = strings.ToUpper(strings.TrimSpace(value))
+	if len(value) != 12 {
+		return "", false
+	}
+	for _, r := range value[:11] {
+		if (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return "", false
+		}
+	}
+	if value[11] < '0' || value[11] > '9' {
+		return "", false
+	}
+	return value, true
+}
+
 func (m *YahooClient) SearchAsset(ctx context.Context, q string) ([]*pb.Asset, error) {
+	if isin, ok := canonicalISIN(q); ok && m.openfigi != nil {
+		ticker, name, err := m.openfigi.CurrentTicker(ctx, isin)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(ticker) == "" {
+			return nil, fmt.Errorf("openfigi returned no ticker for %s", isin)
+		}
+		return []*pb.Asset{{Symbol: ticker, Name: name, ISIN: isin}}, nil
+	}
 	symbols, err := m.searchSymbols(ctx, q)
 	if err != nil {
 		return nil, err
@@ -321,7 +316,7 @@ func (m *YahooClient) SearchAsset(ctx context.Context, q string) ([]*pb.Asset, e
 	assets := make([]*pb.Asset, 0)
 	for _, symbol := range symbols {
 		a, err := m.GetAsset(ctx, symbol)
-		if errors.Is(err, ErrNoISIN) {
+		if errors.Is(err, ErrNoIdentity) {
 			// An equity without an ISIN can't match the search by
 			// identity, so it is a known non-match, not a failure.
 			continue
@@ -437,6 +432,80 @@ func (y *YahooClient) FirstTradeDate(ctx context.Context, symbol string) (time.T
 // FirstTradeDateFromChart reads meta.firstTradeDate from a recorded chart body.
 func FirstTradeDateFromChart(symbol string, body []byte) (time.Time, error) {
 	return firstTradeDate(symbol, body)
+}
+
+// ChartIdentity reads one chart and returns the instrument type, the long
+// name, and the first trade date. The chart call does not send a crumb:
+// chart meta carries the same three fields quoteSummary would, and a bad
+// crumb must not fail the identity check.
+func (y *YahooClient) ChartIdentity(ctx context.Context, symbol string) (quoteType, longName string, listed time.Time, err error) {
+	chartURL := y.chartURL
+	if chartURL == "" {
+		chartURL = defaultYahooChartURL
+	}
+	asked := strings.ToUpper(strings.TrimSpace(symbol))
+	raw := chartURL + url.PathEscape(y.yahooTicker(symbol)) + "?interval=1d&range=5d"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return "", "", time.Time{}, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
+	}
+	req.Header.Add("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	resp, err := y.client().Do(req)
+	if err != nil {
+		return "", "", time.Time{}, lookupTransport("chart", asked, ctx, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		log.Warn().Err(err).Str("symbol", asked).Msg("yahoo chart response couldn't be read")
+		return "", "", time.Time{}, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
+	}
+	if err := blockedError("yahoo", asked, resp.Header.Get("Content-Type"), body); err != nil {
+		log.Warn().Str("symbol", asked).Msg("yahoo chart answered with a bot check")
+		return "", "", time.Time{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", time.Time{}, lookupStatus("chart", asked, resp.StatusCode, resp.Status)
+	}
+	return chartIdentity(asked, body)
+}
+
+// ChartIdentityFromChart reads type, name, and firstTradeDate from a chart body.
+func ChartIdentityFromChart(symbol string, body []byte) (quoteType, longName string, listed time.Time, err error) {
+	return chartIdentity(symbol, body)
+}
+
+func chartIdentity(symbol string, body []byte) (quoteType, longName string, listed time.Time, err error) {
+	var data OHLCResponse
+	if err := json.Unmarshal(body, &data); err != nil {
+		return "", "", time.Time{}, fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+	}
+	if data.Chart.Error.Code != "" || len(data.Chart.Result) == 0 {
+		return "", "", time.Time{}, fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+	}
+	meta := data.Chart.Result[0].Meta
+	switch {
+	case meta.InstrumentType == "":
+		return "", "", time.Time{}, &ChartFieldError{Symbol: symbol, Field: "instrumentType"}
+	case strings.TrimSpace(meta.LongName) == "":
+		return "", "", time.Time{}, &ChartFieldError{Symbol: symbol, Field: "longName"}
+	case meta.FirstTradeDate == nil:
+		return "", "", time.Time{}, &ChartFieldError{Symbol: symbol, Field: "firstTradeDate"}
+	}
+	return meta.InstrumentType, meta.LongName, unixTradeDate(*meta.FirstTradeDate), nil
+}
+
+// ChartFieldError is a chart body that arrived without one identity field.
+type ChartFieldError struct {
+	Symbol string
+	Field  string
+}
+
+func (e *ChartFieldError) Error() string {
+	if e == nil {
+		return "yahoo chart is missing a field"
+	}
+	return fmt.Sprintf("yahoo chart for %s has no %s", e.Symbol, e.Field)
 }
 
 // firstTradeDate reads meta.firstTradeDate. The field is unix seconds
@@ -603,6 +672,8 @@ type OHLCResponse struct {
 				Currency       string `json:"currency"`
 				Symbol         string `json:"symbol"`
 				FirstTradeDate *int64 `json:"firstTradeDate"`
+				InstrumentType string `json:"instrumentType"`
+				LongName       string `json:"longName"`
 			} `json:"meta"`
 			Timestamp  []int64 `json:"timestamp"`
 			Indicators struct {
@@ -834,7 +905,7 @@ func (y *YahooClient) Listing(ctx context.Context, symbol string) (exchange, cur
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, isinBodyLimit))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, quoteBodyLimit))
 	if err != nil {
 		return "", "", fmt.Errorf("error reading response: %w", err)
 	}

@@ -625,7 +625,7 @@ func isNoISINLookupError(err error) bool {
 	if !ok {
 		return false
 	}
-	return st.Code() == codes.NotFound && financeapi.IsNoISIN(st.Message())
+	return st.Code() == codes.NotFound && financeapi.IsNoIdentity(st.Message())
 }
 
 // isUnknownSymbolLookupError reports whether a GetAsset error is Yahoo's
@@ -1289,7 +1289,7 @@ func symbolDownloadMessage(name, provider, symbol string, start, end *pb.Date, e
 		lead = fmt.Sprintf("%s has no prices for %s between %s and %s.", strings.ToLower(provider), symbol,
 			pb.DateToDateString(start), pb.DateToDateString(end))
 		next = noPriceDataNextStep
-	case financeapi.IsNoISIN(errText):
+	case financeapi.IsNoIdentity(errText):
 		lead = noISINLead(symbol)
 		next = fmt.Sprintf(noISINNextStep, symbol)
 	case financeapi.IsUnknownSymbol(errText):

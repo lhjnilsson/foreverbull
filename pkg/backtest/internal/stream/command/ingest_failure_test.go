@@ -195,7 +195,7 @@ func TestSymbolDownloadMessage(t *testing.T) {
 				"run `fbull backtest create` again.",
 		},
 		{
-			errText: "no ISIN for XYZ",
+			errText: "no identity for XYZ",
 			removed: "Couldn't load data for backtest 'oef-2024q1': yahoo doesn't identify XYZ well enough to follow " +
 				"ticker changes, so it can't be used. The backtest wasn't saved. Remove XYZ, then run " +
 				"`fbull backtest create` again.",

@@ -130,11 +130,11 @@ func TestClientFacingKeepsNoISINNotFound(t *testing.T) {
 	t.Parallel()
 
 	handler := func(context.Context, interface{}) (interface{}, error) {
-		return nil, status.Error(codes.NotFound, "no ISIN for XYZ")
+		return nil, status.Error(codes.NotFound, "no identity for XYZ")
 	}
 	_, err := clientFacingUnary(context.Background(), nil, &grpc.UnaryServerInfo{}, handler)
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	require.Equal(t, codes.NotFound, st.Code())
-	require.Equal(t, "no ISIN for XYZ", st.Message())
+	require.Equal(t, "no identity for XYZ", st.Message())
 }
