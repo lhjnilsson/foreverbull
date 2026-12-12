@@ -2,9 +2,12 @@ package command_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
@@ -68,6 +71,77 @@ func (test *BacktestCommandTest) assertNothingStored(name string) {
 	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT count(*) FROM ohlc`).Scan(&bars))
 	test.Zero(assets)
 	test.Zero(bars)
+}
+
+type screenNotAsked struct {
+	asked []string
+}
+
+func (s *screenNotAsked) ScreenHolding(context.Context, string, string, string, string) error {
+	return errors.New("the identity screen ran")
+}
+
+func (s *screenNotAsked) ScreenHoldings(context.Context, string, []usercopy.HoldingLine) error {
+	return errors.New("the identity screen ran")
+}
+
+func (s *screenNotAsked) ScreenTicker(_ context.Context, _, symbol string, _ time.Time, _ usercopy.Role) error {
+	s.asked = append(s.asked, symbol)
+	return errors.New("the identity screen ran")
+}
+
+func (s *screenNotAsked) ScreenTickers(_ context.Context, _ string, symbols []string, _ time.Time, _ usercopy.Role) error {
+	s.asked = append(s.asked, symbols...)
+	return errors.New("the identity screen ran")
+}
+
+func (test *BacktestCommandTest) TestCreateRefusesWhenTheFirstPeriodHasNoStart() {
+	var asked []string
+	restore := financepkg.SetQuoteReader(func(_ context.Context, _, _, symbol string) (financepkg.Quote, error) {
+		asked = append(asked, symbol)
+		return financepkg.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+	})
+	defer restore()
+	err := test.createFile(&backtest.Backtest{
+		Name: "late-start", Benchmark: "SPY", Provider: "yahoo",
+		Periods: []*backtest.Backtest_Period{
+			{
+				EndDate: &pb.Date{Year: 2024, Month: 3, Day: 31},
+				Assets:  []*backtest.Backtest_Period_Asset{{Symbol: "AAPL", Enabled: true}},
+			},
+			{
+				StartDate: &pb.Date{Year: 2024, Month: 4, Day: 1},
+				EndDate:   &pb.Date{Year: 2024, Month: 6, Day: 30},
+				Assets:    []*backtest.Backtest_Period_Asset{{Symbol: "AAPL", Enabled: true}},
+			},
+		},
+	})
+	test.Require().EqualError(err, "Couldn't create backtest 'late-start': it has no start date, so foreverbull can't check the symbols. The backtest wasn't saved. Check that the backtest file has at least one period and that each period has a `start_date`, then run `fbull backtest create` again.")
+	test.Empty(asked)
+	test.assertNothingStored("late-start")
+}
+
+func (test *BacktestCommandTest) TestCreateRefusesABacktestWithNoStartDate() {
+	err := test.createFile(&backtest.Backtest{
+		Name: "no-start", Benchmark: "SPY", Provider: "yahoo",
+	})
+	test.Require().EqualError(err, "Couldn't create backtest 'no-start': it has no start date, so foreverbull can't check the symbols. The backtest wasn't saved. Check that the backtest file has at least one period and that each period has a `start_date`, then run `fbull backtest create` again.")
+	test.assertNothingStored("no-start")
+}
+
+func (test *BacktestCommandTest) TestCreateRefusesALondonListingBeforeTheIdentityScreen() {
+	restore := test.quoteLondon()
+	defer restore()
+	screen := &screenNotAsked{}
+	undo := financepkg.SetIdentityScreen(screen)
+	defer undo()
+	err := test.createFile(&backtest.Backtest{
+		Name: "uk-2024", Benchmark: "SPY", Provider: "yahoo",
+		Periods: test.periodAssets("VOD.L"),
+	})
+	test.Require().EqualError(err, "Couldn't create backtest 'uk-2024': VOD.L is listed outside the US (London, GBP). Global markets aren't supported yet. The backtest wasn't saved. Remove VOD.L, then run `fbull backtest create` again.")
+	test.Empty(screen.asked)
+	test.assertNothingStored("uk-2024")
 }
 
 func (test *BacktestCommandTest) TestCreateRefusesALondonListing() {
@@ -145,6 +219,31 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFRefusesALondonListing(
 	test.Require().EqualError(err, "Couldn't create backtest 'uk-2024': VOD.L is listed outside the US (London, GBP). Global markets aren't supported yet. The backtest wasn't saved. Remove VOD.L, then run `fbull backtest create` again.")
 	test.assertNothingStored("uk-2024")
 	test.mdclient.AssertNotCalled(test.T(), "GetAsset", mock.Anything, mock.Anything)
+}
+
+func (test *BacktestCommandTest) TestDownloadRefusesABacktestWithNoStartDate() {
+	var asked []string
+	restore := financepkg.SetQuoteReader(func(_ context.Context, _, _, symbol string) (financepkg.Quote, error) {
+		asked = append(asked, symbol)
+		return financepkg.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+	})
+	defer restore()
+	// A period start is NOT NULL in the database, so the stored shape of
+	// "no start" is a backtest row with no periods. The loop over every
+	// period is covered by TestPeriodsAllHaveStart.
+	_, err := test.db.Exec(context.Background(),
+		`INSERT INTO backtest (name, benchmark, provider) VALUES ('no-start', 'SPY', 'yahoo')`)
+	test.Require().NoError(err)
+	err = command.DownloadFinancialData(context.Background(), test.downloadMessage("no-start"))
+	test.Require().EqualError(err, "Couldn't create backtest 'no-start': it has no start date, so foreverbull can't check the symbols. The backtest wasn't saved. Check that the backtest file has at least one period and that each period has a `start_date`, then run `fbull backtest create` again.")
+	test.Empty(asked)
+	test.mdclient.AssertNotCalled(test.T(), "DownloadHistoricalData", mock.Anything, mock.Anything)
+	test.mdclient.AssertNotCalled(test.T(), "GetAsset", mock.Anything, mock.Anything)
+	var assets, bars int
+	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT count(*) FROM asset`).Scan(&assets))
+	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT count(*) FROM ohlc`).Scan(&bars))
+	test.Zero(assets)
+	test.Zero(bars)
 }
 
 func (test *BacktestCommandTest) TestDownloadAndIngestRefuseALondonListing() {

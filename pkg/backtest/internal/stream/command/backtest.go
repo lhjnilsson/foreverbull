@@ -54,22 +54,33 @@ func CreateBacktestFromBacktest(ctx context.Context, msg stream.Message) error {
 		return err
 	}
 
-	// A universe file may spell a share class BRK.B, BRK-B or BRKB; all are
-	// stored as BRKB. ETF holdings keep their own names (aliases).
-	if err = storeShareClassesOnce(&b); err != nil {
-		return fmt.Errorf("error creating backtest: %w", err)
-	}
-
 	// Over the download cap: refuse before anything is stored.
 	if err := tooManySymbols(b.GetName(), fileBacktestSymbols(&b)); err != nil {
 		return err
 	}
 	// Before the row, the price download, and ingest. A start before the
 	// calendar's first session never becomes a stored backtest.
-	if start, ok := earliestPeriodStart(b.GetPeriods()); ok {
-		if err := refuseStartBeforeFirstSession(ctx, msg, b.GetName(), start); err != nil {
-			return err
-		}
+	// Keep the file spellings for the identity screen. storeShareClassesOnce
+	// then stores BRK-B as BRKB, which OpenFIGI does not know.
+	originalMembers, originalBenchmark := backtestMembers(&b)
+	// A later period's start does not stand in for a missing one. The
+	// download uses the same rule.
+	if !periodsAllHaveStart(b.GetPeriods()) {
+		return plainSentence(usercopy.NoStartDate(b.GetName()))
+	}
+	start, ok := earliestPeriodStart(b.GetPeriods())
+	if !ok {
+		return plainSentence(usercopy.NoStartDate(b.GetName()))
+	}
+	if err := refuseStartBeforeFirstSession(ctx, msg, b.GetName(), start); err != nil {
+		return err
+	}
+	screenStart := start
+
+	// A universe file may spell a share class BRK.B, BRK-B or BRKB; all are
+	// stored as BRKB. ETF holdings keep their own names (aliases).
+	if err = storeShareClassesOnce(&b); err != nil {
+		return fmt.Errorf("error creating backtest: %w", err)
 	}
 
 	db := msg.MustGet(stream.DBDep).(*pgxpool.Pool)
@@ -78,9 +89,19 @@ func CreateBacktestFromBacktest(ctx context.Context, msg stream.Message) error {
 	}
 	// Before the row. A non-US listing or a non-USD price is not saved,
 	// and the lookup is not retried and does not follow a later ticker.
+	// The market sentence wins over the identity screen: VOD.L is refused
+	// here, and the screen is not asked about it.
 	members, benchmark := backtestMembers(&b)
 	if err := refuseCreateMarkets(ctx, b.GetName(), b.GetProvider(), b.GetProfile(), benchmark, members, true, false); err != nil {
 		return err
+	}
+	if err := screenTickers(ctx, b.GetName(), originalMembers, screenStart, usercopy.RoleFile); err != nil {
+		return err
+	}
+	if originalBenchmark != "" {
+		if err := screenTickers(ctx, b.GetName(), []string{originalBenchmark}, screenStart, usercopy.RoleBenchmark); err != nil {
+			return err
+		}
 	}
 	backtests := repository.Backtest{Conn: db}
 	if err = createStoredBacktest(repository.WithCreateMessage(ctx, command.CreateMessageID), backtests, command.OwnerID, &b); err != nil {
@@ -152,6 +173,16 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 	marketdataClient, isMarketdataClient := msg.MustGet(dependency.GetMarketdataClient).(financeServicePB.MarketdataClient)
 	if !isMarketdataClient {
 		return errors.New("error casting marketdata client")
+	}
+
+	if err := screenSnapshot(ctx, command.BacktestName, snapshots); err != nil {
+		return err
+	}
+	if screen := finance.CurrentIdentityScreen(); screen != nil {
+		// The ETF benchmark comes from the fund catalog, not the backtest file.
+		if err := screen.ScreenTicker(ctx, command.BacktestName, benchmark, start, usercopy.RoleFundBenchmark); err != nil {
+			return err
+		}
 	}
 
 	symbols := uniqueAliasSymbols(result.Aliases)
@@ -577,6 +608,11 @@ func lookupMemberAssets(ctx context.Context, db *pgxpool.Pool, client financeSer
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		// A holding with an ISIN was already resolved from that ISIN. Asking
+		// Yahoo for the file's ticker would name today's listing instead.
+		if finance.CurrentIdentityScreen() != nil && strings.TrimSpace(memberISIN[symbol]) != "" {
+			continue
+		}
 		_, err := client.GetAsset(ctx, &financeServicePB.GetAssetRequest{
 			Identifier: &financeServicePB.GetAssetRequest_Symbol{Symbol: symbol},
 		})
@@ -609,18 +645,18 @@ func lookupMemberAssets(ctx context.Context, db *pgxpool.Pool, client financeSer
 		log.Error().Str("symbol", symbol).Str("code", status.Code(err).String()).
 			Str("error", redactURLQuery(rpcErrorText(err))).Msg("member asset lookup failed")
 		failures = append(failures, memberLookupFailure{
-			symbol: symbol, noISIN: isNoISINLookupError(err), unknown: isUnknownSymbolLookupError(err),
+			symbol: symbol, noISIN: isNoIdentityLookupError(err), unknown: isUnknownSymbolLookupError(err),
 		})
 	}
 	return failures, nil
 }
 
-// isNoISINLookupError reports whether a GetAsset error is the provider's
-// answer that the equity has no ISIN: a NotFound status whose message is
-// the finance service's no-ISIN text (financeapi.IsNoISIN). Without an ISIN
+// isNoIdentityLookupError reports whether a GetAsset error is the provider's
+// answer that the equity has no US share class: a NotFound status whose
+// message is the finance service's no-identity text. Without that identity
 // the member can't be followed across ticker changes. Anything else is a
 // failed lookup.
-func isNoISINLookupError(err error) bool {
+func isNoIdentityLookupError(err error) bool {
 	st, ok := status.FromError(err)
 	if !ok {
 		return false
@@ -858,6 +894,59 @@ func instrumentNames(snaps []universe.Snapshot) map[string]string {
 	return names
 }
 
+// screenTickers runs the FIGI gate for an explicit ticker list. A nil
+// screen is the unit-test path; the process sets one before it serves.
+func screenTickers(ctx context.Context, name string, symbols []string, start time.Time, role usercopy.Role) error {
+	screen := finance.CurrentIdentityScreen()
+	if screen == nil {
+		return nil
+	}
+	return screen.ScreenTickers(ctx, name, symbols, start, role)
+}
+
+// screenSnapshot resolves each ISIN in the window once. The file ticker is
+// not sent to Yahoo. Rows already checked are not checked again.
+func screenSnapshot(ctx context.Context, name string, snaps []universe.Snapshot) error {
+	screen := finance.CurrentIdentityScreen()
+	if screen == nil {
+		return nil
+	}
+	type holding struct{ symbol, isin, company string }
+	order := make([]string, 0)
+	rows := make(map[string]holding)
+	for _, snap := range snaps {
+		for _, row := range snap.Holdings {
+			isin := strings.ToUpper(strings.TrimSpace(row.ISIN))
+			if isin == "" || isin == "-" {
+				continue
+			}
+			if _, ok := rows[isin]; ok {
+				continue
+			}
+			rows[isin] = holding{symbol: row.Symbol, isin: isin, company: row.Name}
+			order = append(order, isin)
+		}
+	}
+	lines := make([]usercopy.HoldingLine, 0, len(order))
+	for _, isin := range order {
+		row := rows[isin]
+		lines = append(lines, usercopy.HoldingLine{FileSymbol: row.symbol, ISIN: row.isin, Company: row.company})
+	}
+	var sentences []string
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// One batched ISIN lookup. Yahoo's chart endpoint is still one symbol
+	// per request; it has no batch meta call.
+	if err := screen.ScreenHoldings(ctx, name, lines); err != nil {
+		sentences = append(sentences, err.Error())
+	}
+	if len(sentences) == 0 {
+		return nil
+	}
+	return plainSentence(strings.Join(sentences, "\n"))
+}
+
 func dateOnly(t time.Time) time.Time {
 	year, month, day := t.Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
@@ -918,6 +1007,20 @@ func ingestSymbols(ctx context.Context, db *pgxpool.Pool, b *backtest.Backtest, 
 	return symbols, nil
 }
 
+// periodsAllHaveStart reports whether every period has a start date.
+// One period without one is enough to refuse the download.
+func periodsAllHaveStart(periods []*backtest.Backtest_Period) bool {
+	if len(periods) == 0 {
+		return false
+	}
+	for _, period := range periods {
+		if period.GetStartDate() == nil {
+			return false
+		}
+	}
+	return true
+}
+
 func DownloadFinancialData(ctx context.Context, msg stream.Message) error {
 	command := ss.DownloadFinancialDataCommand{}
 
@@ -936,6 +1039,9 @@ func DownloadFinancialData(ctx context.Context, msg stream.Message) error {
 	if err != nil {
 		return fmt.Errorf("error getting backtest: %w", err)
 	}
+	if !periodsAllHaveStart(b.GetPeriods()) {
+		return plainSentence(usercopy.NoStartDate(command.BacktestName))
+	}
 
 	symbols, err := ingestSymbols(ctx, db, b, backtestID)
 	if err != nil {
@@ -944,12 +1050,10 @@ func DownloadFinancialData(ctx context.Context, msg stream.Message) error {
 	// asset_symbol was written at create, before this download. A restart
 	// has an empty Classes, so the joined ticker is taught again from the
 	// stored ISIN before the listing check asks the provider.
-	if len(b.GetPeriods()) > 0 {
-		start := pb.DateToTime(b.Periods[0].StartDate)
-		end := pb.DateToTime(b.Periods[len(b.Periods)-1].EndDate)
-		if err := teachStoredJoinedShareClasses(ctx, db, financeClient, symbols, start, end); err != nil {
-			return err
-		}
+	startDate := b.Periods[0].StartDate
+	endDate := b.Periods[len(b.Periods)-1].EndDate
+	if err := teachStoredJoinedShareClasses(ctx, db, financeClient, symbols, pb.DateToTime(startDate), pb.DateToTime(endDate)); err != nil {
+		return err
 	}
 	if count := finance.DownloadSymbolCount(symbols); count > finance.MaxDownloadSymbols {
 		return discardOversizedBacktest(ctx, backtests, command.BacktestName, backtestID, count)
@@ -968,8 +1072,6 @@ func DownloadFinancialData(ctx context.Context, msg stream.Message) error {
 		return err
 	}
 
-	startDate := b.Periods[0].StartDate
-	endDate := b.Periods[len(b.Periods)-1].EndDate
 	period, err := readClosedPeriod(ctx, msg, backtests, command.BacktestName, backtestID,
 		pb.DateToTime(startDate), pb.DateToTime(endDate))
 	if err != nil {

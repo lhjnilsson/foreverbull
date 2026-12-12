@@ -463,6 +463,11 @@ func isProductDataHoldings(body []byte) bool {
 // caller can walk back. A cached file is read with matchAsOf false: it was
 // stored under the requested day, and its own as-of can be the earlier
 // session it came from.
+// ParseRecordedProductData reads a stored product-data holdings file.
+func ParseRecordedProductData(body []byte, etf string) ([]Asset, string, error) {
+	return parseProductDataHoldings(body, etf, time.Time{}, false)
+}
+
 func parseProductDataHoldings(body []byte, etf string, asOf time.Time, matchAsOf bool) ([]Asset, string, error) {
 	var payload struct {
 		Components map[string]struct {

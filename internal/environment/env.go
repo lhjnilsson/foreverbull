@@ -114,6 +114,11 @@ const (
 	// download or trading session fails until STOOQ_EXCHANGE is US.
 	StooqExchange = "STOOQ_EXCHANGE"
 
+	// OpenFIGIAPIKey is optional. Empty sends no API-key header. The value
+	// comes from the credentials Secret. It is not given a default and it
+	// is not logged.
+	OpenFIGIAPIKey = "OPENFIGI_API_KEY"
+
 	// AuthEnabled defaults false. Empty is false. Helm and fbenv leave it
 	// unset. Any value other than true, false, 1, or 0 stops startup.
 	AuthEnabled        = "AUTH_ENABLED"
@@ -680,6 +685,12 @@ func GetTradingListingsFile() string {
 // is not configured. The marketdata package decides which values are valid.
 func GetStooqExchange() string {
 	return strings.TrimSpace(os.Getenv(StooqExchange))
+}
+
+// GetOpenFIGIAPIKey returns the optional OpenFIGI key. Empty means the
+// client sends no API-key header. The value is not logged.
+func GetOpenFIGIAPIKey() string {
+	return strings.TrimSpace(os.Getenv(OpenFIGIAPIKey))
 }
 
 // GetAuthEnabled reports whether authentication and authorization are on.

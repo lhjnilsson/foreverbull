@@ -192,6 +192,12 @@ func ChartAnswerMissing(name, symbol, field string) string {
 		name, symbol, field, ReportIt)
 }
 
+// NoStartDate is the create failure when the backtest has no period start,
+// so the listing check and the download have no day to use.
+func NoStartDate(name string) string {
+	return fmt.Sprintf("Couldn't create backtest '%s': it has no start date, so foreverbull can't check the symbols. The backtest wasn't saved. Check that the backtest file has at least one period and that each period has a `start_date`, then run `fbull backtest create` again.", name)
+}
+
 // QuoteUnavailable is the create failure when Yahoo does not answer the
 // cross-check. The provider's own text stays in the log.
 func QuoteUnavailable(name, symbol string) string {

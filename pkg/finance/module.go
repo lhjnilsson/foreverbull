@@ -10,6 +10,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/api"
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/openfigi"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/repository"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/stream/command"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/stream/dependency"
@@ -18,6 +19,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/finance/service"
 	"go.uber.org/fx"
+	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
 )
 
@@ -27,12 +29,32 @@ type Subscriber stream.Subscriber
 
 var Module = fx.Options( //nolint: gochecknoglobals
 	fx.Provide(
-		func() (supplier.Marketdata, error) {
+		func(conn *pgxpool.Pool) (supplier.Marketdata, error) {
 			// Search, GetAsset, and GetIndex stay on Yahoo. Bar download picks the backtest provider.
+			// Equities are accepted only after OpenFIGI resolves one US share class.
 			marketData, err := marketdata.NewYahooClient()
 			if err != nil {
 				return nil, fmt.Errorf("failed to create Yahoo client: %w", err)
 			}
+			key := environment.GetOpenFIGIAPIKey()
+			interval := time.Minute / 25
+			if key != "" {
+				interval = 6 * time.Second / 25
+			}
+			client, err := openfigi.NewClient(openfigi.ClientOptions{
+				APIKey: key,
+				Pace:   rate.NewLimiter(rate.Every(interval), 1),
+			})
+			if err != nil {
+				return nil, fmt.Errorf("failed to create OpenFIGI client: %w", err)
+			}
+			resolver := openfigi.NewResolver(client, openfigi.PG{Conn: conn})
+			yahoo, ok := marketData.(*marketdata.YahooClient)
+			if !ok {
+				return nil, fmt.Errorf("yahoo client is %T", marketData)
+			}
+			yahoo.UseOpenFIGI(resolver)
+			SetIdentityScreen(openfigi.NewScreen(resolver, yahooQuotes{client: yahoo}))
 			return marketData, nil
 		},
 		func(conn *pgxpool.Pool) (supplier.Registry, error) {

@@ -36,10 +36,11 @@ func TestTeachJoinedShareClassFromHoldingsISIN(t *testing.T) {
 	require.Equal(t, isin, client.gotISIN)
 	require.Equal(t, "BRK-B", finance.YahooSymbol("BRKB"))
 
-	// An empty ISIN on the hit does not teach a second ticker.
-	client.symbol = "BF-B"
+	// An empty ISIN on the hit does not teach a second ticker. QQB is not a
+	// class the create tests teach, so a previous test cannot make this pass.
+	client.symbol = "QQ-B"
 	client.isin = ""
-	err = teachJoinedShareClasses(context.Background(), client, map[string]string{"BFB": "US1156372096"})
+	err = teachJoinedShareClasses(context.Background(), client, map[string]string{"QQB": "US1156372096"})
 	require.NoError(t, err)
-	require.Equal(t, "BFB", finance.YahooSymbol("BFB"))
+	require.Equal(t, "QQB", finance.YahooSymbol("QQB"))
 }

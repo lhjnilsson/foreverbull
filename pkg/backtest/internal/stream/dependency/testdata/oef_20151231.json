@@ -1,0 +1,18 @@
+{
+  "componentsByNameMap": {
+    "holdings": {
+      "containersByNameMap": {
+        "all": {
+          "dataPointsByNameMap": {
+            "asOfDate": {"value": 20151231},
+            "ticker": {"value": ["AAPL", "FB"]},
+            "issueName": {"value": ["APPLE INC", "FACEBOOK CLASS A  INC"]},
+            "sectorName": {"value": ["Information Technology", "Information Technology"]},
+            "assetClass": {"value": ["Equity", "Equity"]},
+            "isin": {"value": ["US0378331005", "US30303M1027"]}
+          }
+        }
+      }
+    }
+  }
+}

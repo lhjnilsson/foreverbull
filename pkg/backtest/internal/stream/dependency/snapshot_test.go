@@ -720,6 +720,40 @@ func TestParseHoldingsAllowsNullSector(t *testing.T) {
 	}}, assets)
 }
 
+func TestRecordedOEF2015HoldingsContainFB(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("testdata/oef_20151231.json")
+	require.NoError(t, err)
+	asOf := testDate(t, "2015-12-31")
+	assets, published, err := parseProductDataHoldings(body, "iShares S&P 100", asOf, true)
+	require.NoError(t, err)
+	require.Equal(t, "20151231", published)
+	var fb Asset
+	for _, asset := range assets {
+		if asset.Symbol == "FB" {
+			fb = asset
+		}
+	}
+	require.Equal(t, Asset{
+		Symbol: "FB", Name: "FACEBOOK CLASS A  INC", Sector: "Information Technology",
+		AssetType: "Equity", ISIN: "US30303M1027",
+	}, fb)
+}
+
+func TestRecordedIVV2022HoldingsContainATVI(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("testdata/ivv_20220630_atvi.json")
+	require.NoError(t, err)
+	asOf := testDate(t, "2022-06-30")
+	assets, published, err := parseProductDataHoldings(body, "iShares Core S&P 500", asOf, true)
+	require.NoError(t, err)
+	require.Equal(t, "20220630", published)
+	require.Equal(t, []Asset{{
+		Symbol: "ATVI", Name: "ACTIVISION BLIZZARD INC", Sector: "Communication",
+		AssetType: "Equity", ISIN: "US00507V1098",
+	}}, assets)
+}
+
 func TestParseHoldingsNoDateNoISINReportsIt(t *testing.T) {
 	t.Parallel()
 
