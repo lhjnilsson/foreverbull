@@ -6,11 +6,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 )
 
@@ -108,17 +106,17 @@ func pingPostgres(t *testing.T, connString string) {
 func namedContainerCount(t *testing.T, name string) int {
 	t.Helper()
 
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_ = cli.Close()
 	})
 
-	list, err := cli.ContainerList(context.Background(), container.ListOptions{
+	list, err := cli.ContainerList(context.Background(), client.ContainerListOptions{
 		All:     true,
-		Filters: filters.NewArgs(filters.Arg("name", name)),
+		Filters: make(client.Filters).Add("name", name),
 	})
 	require.NoError(t, err)
 
-	return len(list)
+	return len(list.Items)
 }

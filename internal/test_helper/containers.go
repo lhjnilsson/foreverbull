@@ -15,14 +15,12 @@ import (
 	"testing"
 	"time"
 
-	dockercontainer "github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	mobycontainer "github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
@@ -43,14 +41,14 @@ func WaitTillContainersAreRemoved(t *testing.T, networkID string, timeout time.D
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	require.NoError(t, err)
 
-	opts := dockercontainer.ListOptions{
-		Filters: filters.NewArgs(filters.Arg("network", networkID)),
+	opts := client.ContainerListOptions{
+		Filters: make(client.Filters).
+			Add("network", networkID).
+			Add("label", "platform=foreverbull", "type=service"),
 	}
-	opts.Filters.Add("label", "platform=foreverbull")
-	opts.Filters.Add("label", "type=service")
 
 	for {
 		select {
@@ -63,7 +61,7 @@ func WaitTillContainersAreRemoved(t *testing.T, networkID string, timeout time.D
 				t.Error("Failed to list containers:", err)
 			}
 
-			if len(containers) == 0 {
+			if len(containers.Items) == 0 {
 				return
 			}
 
