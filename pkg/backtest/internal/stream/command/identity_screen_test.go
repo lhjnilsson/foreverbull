@@ -1,0 +1,418 @@
+package command_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lhjnilsson/foreverbull/internal/stream"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
+	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/repository"
+	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/stream/command"
+	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/stream/dependency"
+	bs "github.com/lhjnilsson/foreverbull/pkg/backtest/stream"
+	financepkg "github.com/lhjnilsson/foreverbull/pkg/finance"
+	"github.com/lhjnilsson/foreverbull/pkg/pb"
+	"github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
+	"github.com/stretchr/testify/mock"
+	"google.golang.org/protobuf/proto"
+)
+
+// openFIGIFixture is a recorded mapping response, one job.
+func openFIGIFixture(t interface{ Helper() }, name string) json.RawMessage {
+	body := readFixture(name)
+	var list []json.RawMessage
+	if err := json.Unmarshal(body, &list); err != nil || len(list) != 1 {
+		panic("fixture " + name)
+	}
+	return list[0]
+}
+
+func chartLookup(base string) financepkg.ChartLookup {
+	return func(ctx context.Context, symbol string) (string, string, time.Time, error) {
+		raw := strings.TrimRight(base, "/") + "/" + url.PathEscape(symbol) + "?interval=1d&range=5d"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+		if err != nil {
+			return "", "", time.Time{}, err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", "", time.Time{}, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return "", "", time.Time{}, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", "", time.Time{}, errors.New(resp.Status)
+		}
+		return financepkg.ParseChartIdentity(symbol, body)
+	}
+}
+
+func readFixture(name string) []byte {
+	body, err := os.ReadFile(filepath.Join("../../../../finance/internal/openfigi/testdata", name))
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+// recordedIdentity is the real resolver and screen, with recorded transports
+// and the suite's Postgres. chartFor overrides a recorded chart body.
+type recordedIdentity struct {
+	restore func()
+	values  []string
+	mu      sync.Mutex
+}
+
+func (test *BacktestCommandTest) useRecordedIdentity(charts map[string][]byte, mappings map[string]json.RawMessage) *recordedIdentity {
+	test.T().Helper()
+	rec := &recordedIdentity{}
+	openSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "read", http.StatusBadRequest)
+			return
+		}
+		var jobs []struct {
+			IDValue string `json:"idValue"`
+		}
+		if err := json.Unmarshal(body, &jobs); err != nil || len(jobs) == 0 {
+			http.Error(w, "jobs", http.StatusBadRequest)
+			return
+		}
+		rec.mu.Lock()
+		for _, job := range jobs {
+			rec.values = append(rec.values, job.IDValue)
+		}
+		rec.mu.Unlock()
+		out := make([]json.RawMessage, len(jobs))
+		for i, job := range jobs {
+			raw, ok := mappings[job.IDValue]
+			if !ok {
+				raw = json.RawMessage(`{"warning":"No identifier found."}`)
+			}
+			out[i] = raw
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	chartSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		symbol := strings.Trim(r.URL.Path, "/")
+		if i := strings.LastIndex(symbol, "/"); i >= 0 {
+			symbol = symbol[i+1:]
+		}
+		body, ok := charts[symbol]
+		if !ok {
+			http.Error(w, "chart", http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	screen, err := financepkg.NewIdentityScreen(test.db, openSrv.URL, chartLookup(chartSrv.URL))
+	test.Require().NoError(err)
+	restore := financepkg.SetIdentityScreen(screen)
+	rec.restore = func() {
+		restore()
+		openSrv.Close()
+		chartSrv.Close()
+	}
+	test.T().Cleanup(rec.restore)
+	return rec
+}
+
+func (rec *recordedIdentity) saw(value string) bool {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for _, got := range rec.values {
+		if got == value {
+			return true
+		}
+	}
+	return false
+}
+
+func (test *BacktestCommandTest) createFileBacktest(name, benchmark, start, end string, symbols ...string) error {
+	assets := make([]*backtest.Backtest_Period_Asset, len(symbols))
+	for i, symbol := range symbols {
+		assets[i] = &backtest.Backtest_Period_Asset{Symbol: symbol, Enabled: true}
+	}
+	message := new(stream.MockMessage)
+	message.On("ParsePayload", &bs.CreateBacktestFromBacktestCommand{}).Return(nil).Run(func(args mock.Arguments) {
+		payload := args.Get(0).(*bs.CreateBacktestFromBacktestCommand)
+		startDate := test.date(start)
+		endDate := test.date(end)
+		item := backtest.Backtest{
+			Name: name, Benchmark: benchmark, Provider: "yahoo",
+			Periods: []*backtest.Backtest_Period{{
+				StartDate: &pb.Date{Year: int32(startDate.Year()), Month: int32(startDate.Month()), Day: int32(startDate.Day())},
+				EndDate:   &pb.Date{Year: int32(endDate.Year()), Month: int32(endDate.Month()), Day: int32(endDate.Day())},
+				Assets:    assets,
+			}},
+		}
+		raw, err := proto.Marshal(&item)
+		test.Require().NoError(err)
+		payload.Backtest = raw
+	})
+	message.On("MustGet", stream.DBDep).Return(test.db)
+	allowCalendar(message)
+	return command.CreateBacktestFromBacktest(context.TODO(), message)
+}
+
+func (test *BacktestCommandTest) TestCreateFromFileFailsOnAListingDateAndStoresNothing() {
+	charts := map[string][]byte{
+		"FB":  readFixture("yahoo/fb.json"),
+		"SPY": readFixture("yahoo/spy.json"),
+	}
+	mappings := map[string]json.RawMessage{
+		"FB":  openFIGIFixture(test.T(), "fb.json"),
+		"SPY": openFIGIFixture(test.T(), "spy.json"),
+	}
+	test.useRecordedIdentity(charts, mappings)
+	err := test.createFileBacktest("fb-2015", "SPY", "2015-01-02", "2015-12-31", "FB")
+	test.Require().EqualError(err, usercopy.ListedAfterWindow("fb-2015", "FB", "2025-06-26", "2015-01-02"))
+	test.Contains(err.Error(), "META")
+	test.requireNothingStored("fb-2015")
+}
+
+func (test *BacktestCommandTest) TestShareClassesAreScreenedAsWritten() {
+	// The chart bodies are the hand-built files named in testdata/yahoo/README.md.
+	charts := map[string][]byte{
+		"BRK-B": readFixture("yahoo/brk_b_handbuilt.json"),
+		"BF.B":  readFixture("yahoo/bf_b_handbuilt.json"),
+		"SPY":   readFixture("yahoo/spy.json"),
+	}
+	mappings := map[string]json.RawMessage{
+		"BRK/B": openFIGIFixture(test.T(), "brk_b.json"),
+		"BF/B":  openFIGIFixture(test.T(), "bf_b.json"),
+		"SPY":   openFIGIFixture(test.T(), "spy.json"),
+	}
+	rec := test.useRecordedIdentity(charts, mappings)
+	test.Require().NoError(test.createFileBacktest("share-file", "SPY", "2024-01-02", "2024-03-28", "BRK-B", "BF.B"))
+	test.True(rec.saw("BRK/B"))
+	test.True(rec.saw("BF/B"))
+	test.False(rec.saw("BRKB"))
+	test.False(rec.saw("BFB"))
+	backtests := repository.Backtest{Conn: test.db}
+	stored, err := backtests.Get(context.TODO(), "share-file")
+	test.Require().NoError(err)
+	got := make([]string, 0)
+	for _, period := range stored.GetPeriods() {
+		for _, asset := range period.GetAssets() {
+			got = append(got, asset.GetSymbol())
+		}
+	}
+	test.ElementsMatch([]string{"BRKB", "BFB"}, got)
+}
+
+func (test *BacktestCommandTest) TestCreateFromETFResolvesTheRecorded2015File() {
+	body, err := os.ReadFile("../dependency/testdata/oef_20151231.json")
+	test.Require().NoError(err)
+	assets, _, err := dependency.ParseRecordedProductData(body, "iShares S&P 100")
+	test.Require().NoError(err)
+	test.NotEmpty(assets)
+	charts := map[string][]byte{
+		"AAPL": readFixture("yahoo/aapl.json"),
+		"META": readFixture("yahoo/meta.json"),
+		"OEF":  readFixture("yahoo/oef.json"),
+	}
+	mappings := map[string]json.RawMessage{
+		aaplISIN: openFIGIFixture(test.T(), "isin_aapl.json"),
+		metaISIN: openFIGIFixture(test.T(), "isin_meta.json"),
+		"OEF":    openFIGIFixture(test.T(), "oef.json"),
+	}
+	test.useRecordedIdentity(charts, mappings)
+	asOf := test.date("2015-12-31")
+	test.Require().NoError(test.createETFBacktest("oef-2015", "2015-12-31", "2015-12-31", map[time.Time][]dependency.Asset{
+		asOf: assets,
+	}))
+	instruments := repository.Instrument{Conn: test.db}
+	symbol, err := instruments.SymbolAt(context.TODO(), metaISIN, asOf)
+	test.Require().NoError(err)
+	test.Equal("FB", symbol)
+}
+
+func (test *BacktestCommandTest) TestCreateFromETFDelistedHoldingStoresNothing() {
+	test.useATVI(map[string][]byte{"OEF": readFixture("yahoo/oef.json")})
+	asOf := test.date("2022-06-30")
+	atvi := dependency.Asset{Symbol: "ATVI", Name: "ACTIVISION BLIZZARD INC", AssetType: "Equity", ISIN: "US00507V1098"}
+	err := test.createETFBacktest("atvi-2022", "2022-06-30", "2022-06-30", map[time.Time][]dependency.Asset{
+		asOf: {atvi},
+	})
+	test.Require().EqualError(err, usercopy.NoLongerListed("atvi-2022", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC"))
+	test.requireNothingStored("atvi-2022")
+}
+
+func (test *BacktestCommandTest) useATVI(charts map[string][]byte) {
+	test.T().Helper()
+	listed := openFIGIFixture(test.T(), "atvi_listed.json")
+	unlisted := openFIGIFixture(test.T(), "atvi_unlisted.json")
+	oef := openFIGIFixture(test.T(), "oef.json")
+	openSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		var jobs []struct {
+			IDValue  string `json:"idValue"`
+			Unlisted bool   `json:"includeUnlistedEquities"`
+		}
+		_ = json.Unmarshal(body, &jobs)
+		out := make([]json.RawMessage, len(jobs))
+		for i, job := range jobs {
+			switch {
+			case job.IDValue == "OEF":
+				out[i] = oef
+			case job.Unlisted:
+				out[i] = unlisted
+			default:
+				out[i] = listed
+			}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	chartSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(charts["OEF"])
+	}))
+	screen, err := financepkg.NewIdentityScreen(test.db, openSrv.URL, chartLookup(chartSrv.URL))
+	test.Require().NoError(err)
+	restore := financepkg.SetIdentityScreen(screen)
+	test.T().Cleanup(func() {
+		restore()
+		openSrv.Close()
+		chartSrv.Close()
+	})
+}
+
+func (test *BacktestCommandTest) TestAmbiguousAndEmptyAnswersStoreNothing() {
+	two := json.RawMessage(`{"data":[
+		{"figi":"BBG000000001","name":"BERKSHIRE HATHAWAY INC-CL A","ticker":"BRK/A","exchCode":"US","compositeFIGI":"BBG000000001","shareClassFIGI":"BBG0000000A1","securityType2":"Common Stock"},
+		{"figi":"BBG000000002","name":"BERKSHIRE HATHAWAY INC-CL B","ticker":"BRK/B","exchCode":"US","compositeFIGI":"BBG000000002","shareClassFIGI":"BBG0000000B1","securityType2":"Common Stock"}
+	]}`)
+	none := json.RawMessage(`{"warning":"No identifier found."}`)
+	noComposite := json.RawMessage(`{"data":[
+		{"figi":"BBG000000003","name":"EXAMPLE INC","ticker":"EXMPL","exchCode":"US","compositeFIGI":"","shareClassFIGI":"BBG0000000C1","securityType2":"Common Stock"}
+	]}`)
+	charts := map[string][]byte{"SPY": readFixture("yahoo/spy.json")}
+	for _, tc := range []struct {
+		name, symbol, want string
+		body               json.RawMessage
+	}{
+		{name: "two-classes", symbol: "BRK", body: two, want: usercopy.AmbiguousIdentity("two-classes", "BRK", usercopy.RoleFile, "", "")},
+		{name: "empty", symbol: "ZZZZ", body: none, want: usercopy.NoIdentity("empty", "ZZZZ", usercopy.RoleFile, "", "")},
+		{name: "no-composite", symbol: "EXMPL", body: noComposite, want: usercopy.AmbiguousIdentity("no-composite", "EXMPL", usercopy.RoleFile, "", "")},
+	} {
+		test.Run(tc.name, func() {
+			mappings := map[string]json.RawMessage{"SPY": openFIGIFixture(test.T(), "spy.json"), tc.symbol: tc.body}
+			test.useRecordedIdentity(charts, mappings)
+			err := test.createFileBacktest(tc.name, "SPY", "2024-01-02", "2024-03-28", tc.symbol)
+			test.Require().EqualError(err, tc.want)
+			test.requireNothingStored(tc.name)
+		})
+	}
+}
+
+func (test *BacktestCommandTest) TestTypeAndNameMismatchStoreNothing() {
+	equity := openFIGIFixture(test.T(), "aapl.json")
+	spy := openFIGIFixture(test.T(), "spy.json")
+	etfChart := []byte(`{"chart":{"result":[{"meta":{"currency":"USD","symbol":"AAPL","firstTradeDate":345479400,"instrumentType":"ETF","longName":"Apple Inc."}}],"error":null}}`)
+	badName := []byte(`{"chart":{"result":[{"meta":{"currency":"USD","symbol":"AAPL","firstTradeDate":345479400,"instrumentType":"EQUITY","longName":"Totally Unrelated Holdings"}}],"error":null}}`)
+	for _, tc := range []struct {
+		name, want string
+		chart      []byte
+	}{
+		{name: "type-mismatch", chart: etfChart, want: usercopy.TypeDisagreement("type-mismatch", "AAPL", "ETF", "Common Stock", usercopy.RoleFile, "AAPL", "AAPL")},
+		{name: "name-mismatch", chart: badName, want: usercopy.NameDisagreement("name-mismatch", "AAPL", "Totally Unrelated Holdings", "APPLE INC", usercopy.RoleFile, "AAPL", "AAPL")},
+	} {
+		test.Run(tc.name, func() {
+			_, err := test.db.Exec(context.Background(), `DELETE FROM resolver_observation WHERE resolver = 'yahoo:chart'`)
+			test.Require().NoError(err)
+			charts := map[string][]byte{"AAPL": tc.chart, "SPY": readFixture("yahoo/spy.json")}
+			mappings := map[string]json.RawMessage{"AAPL": equity, "SPY": spy}
+			test.useRecordedIdentity(charts, mappings)
+			err = test.createFileBacktest(tc.name, "SPY", "2024-01-02", "2024-03-28", "AAPL")
+			test.Require().EqualError(err, tc.want)
+			test.requireNothingStored(tc.name)
+		})
+	}
+}
+
+func (test *BacktestCommandTest) TestCreateFromETFKeepsTheFirstBatchWhenTheNextFails() {
+	const (
+		name = "batch-11"
+		late = "LATE"
+	)
+	assets := make([]dependency.Asset, 11)
+	for i := range assets {
+		symbol := fmt.Sprintf("S%02d", i)
+		if i == len(assets)-1 {
+			symbol = late
+		}
+		assets[i] = dependency.Asset{
+			Symbol: symbol, Name: "Stub Company", AssetType: "Equity",
+			ISIN: fmt.Sprintf("USBT%08d", i),
+		}
+	}
+	var requests int
+	openSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests > 1 {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "read", http.StatusBadRequest)
+			return
+		}
+		var jobs []struct {
+			IDValue string `json:"idValue"`
+		}
+		if err := json.Unmarshal(body, &jobs); err != nil || len(jobs) == 0 {
+			http.Error(w, "jobs", http.StatusBadRequest)
+			return
+		}
+		out := make([]json.RawMessage, len(jobs))
+		for i, job := range jobs {
+			figi := fmt.Sprintf("BBG9%08d", i+1)
+			out[i] = json.RawMessage(fmt.Sprintf(
+				`{"data":[{"figi":"%s","name":"Stub Company","ticker":"STUB","exchCode":"US","compositeFIGI":"%s","shareClassFIGI":"%s","securityType":"Common Stock","securityType2":"Common Stock","securityDescription":"%s"}]}`,
+				figi, figi, figi, job.IDValue))
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	chart := []byte(`{"chart":{"result":[{"meta":{"currency":"USD","symbol":"STUB","firstTradeDate":345479400,"instrumentType":"EQUITY","longName":"Stub Company"}}],"error":null}}`)
+	chartSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(chart)
+	}))
+	screen, err := financepkg.NewIdentityScreen(test.db, openSrv.URL, chartLookup(chartSrv.URL))
+	test.Require().NoError(err)
+	restore := financepkg.SetIdentityScreen(screen)
+	test.T().Cleanup(func() {
+		restore()
+		openSrv.Close()
+		chartSrv.Close()
+	})
+	asOf := test.date("2022-06-30")
+	err = test.createETFBacktest(name, "2022-06-30", "2022-06-30", map[time.Time][]dependency.Asset{asOf: assets})
+	test.Require().EqualError(err, "Couldn't create backtest 'batch-11': OpenFIGI (api.openfigi.com) didn't respond when foreverbull asked it to identify LATE. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.")
+	test.requireNothingStored(name)
+	var stored int
+	test.Require().NoError(test.db.QueryRow(context.Background(), `
+		SELECT count(*) FROM resolver_observation
+		 WHERE resolver = 'openfigi:v3/mapping' AND status = 'ok' AND request_key LIKE 'ID_ISIN|USBT%'`).Scan(&stored))
+	test.Equal(10, stored)
+	var failed int
+	test.Require().NoError(test.db.QueryRow(context.Background(), `
+		SELECT count(*) FROM resolver_observation
+		 WHERE request_key = 'ID_ISIN|USBT00000010|US'`).Scan(&failed))
+	test.Equal(0, failed)
+}

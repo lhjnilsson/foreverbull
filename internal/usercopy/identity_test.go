@@ -121,4 +121,7 @@ func TestIdentitySentences(t *testing.T) {
 	require.Equal(t,
 		"Couldn't create backtest 'demo': yahoo's answer for AAPL has no firstTradeDate, so foreverbull can't check it. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
 		ChartAnswerMissing("demo", "AAPL", "firstTradeDate"))
+	require.Equal(t,
+		"Couldn't create backtest 'demo': it has no start date, so foreverbull can't check the symbols. The backtest wasn't saved. Check that the backtest file has at least one period and that each period has a `start_date`, then run `fbull backtest create` again.",
+		NoStartDate("demo"))
 }

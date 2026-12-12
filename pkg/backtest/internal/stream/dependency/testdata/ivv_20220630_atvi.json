@@ -1,0 +1,18 @@
+{
+  "componentsByNameMap": {
+    "holdings": {
+      "containersByNameMap": {
+        "all": {
+          "dataPointsByNameMap": {
+            "asOfDate": {"value": 20220630},
+            "ticker": {"value": ["ATVI"]},
+            "issueName": {"value": ["ACTIVISION BLIZZARD INC"]},
+            "sectorName": {"value": ["Communication"]},
+            "assetClass": {"value": ["Equity"]},
+            "isin": {"value": ["US00507V1098"]}
+          }
+        }
+      }
+    }
+  }
+}
