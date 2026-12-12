@@ -62,10 +62,10 @@ func failedRequest(symbol string) error {
 		symbol+"?modules=quoteType&crumb=s3cr3tCrumb\": 503 Service Unavailable")
 }
 
-// noISIN is the NotFound status the finance service returns for an equity
-// it has no ISIN for.
-func noISIN(symbol string) error {
-	return status.Error(codes.NotFound, "no ISIN for "+symbol)
+// noIdentity is the NotFound status the finance service returns for an equity
+// that does not resolve to one US share class.
+func noIdentity(symbol string) error {
+	return status.Error(codes.NotFound, "no identity for "+symbol)
 }
 
 // unknownSymbol is the NotFound status the finance service returns when
@@ -119,7 +119,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFFailsWhenMemberLookupF
 // An equity the provider has no ISIN for can't be followed across ticker
 // changes. A retry won't help, so the sentence doesn't say "try again".
 func (test *BacktestCommandTest) TestCreateBacktestFromETFFailsWhenMemberHasNoISIN() {
-	client := lookupClient(map[string]error{"AAA": nil, "XYZ": noISIN("XYZ")})
+	client := lookupClient(map[string]error{"AAA": nil, "XYZ": noIdentity("XYZ")})
 	err := test.createETFBacktestWith(context.TODO(), client, "oef-2024q1", "2024-01-02", "2024-03-28",
 		test.lookupFixture("AAA", "XYZ"))
 
@@ -137,8 +137,8 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFOtherErrorsAreFailedLo
 		"Wait a few minutes, then run `fbull backtest create` again."
 	causes := map[string]error{
 		"not-found":   status.Error(codes.NotFound, "asset not found: XYZ"),
-		"internal":    status.Error(codes.Internal, "no ISIN for XYZ"),
-		"err-no-isin": status.Error(codes.Internal, "error getting asset: provider has no ISIN for the equity"),
+		"internal":    status.Error(codes.Internal, "no identity for XYZ"),
+		"err-no-isin": status.Error(codes.Internal, "error getting asset: provider has no identity for the equity"),
 	}
 	for name, cause := range causes {
 		test.Run(name, func() {
@@ -173,18 +173,18 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFNamesEveryFailedMember
 		},
 		{
 			name:    "two-no-isin",
-			results: map[string]error{"QQQ": noISIN("QQQ"), "XYZ": noISIN("XYZ")},
+			results: map[string]error{"QQQ": noIdentity("QQQ"), "XYZ": noIdentity("XYZ")},
 			want:    fmt.Sprintf(header, 2) + noISINTwo + footer,
 		},
 		{
 			name:    "one-of-each",
-			results: map[string]error{"AAA": failedRequest("AAA"), "XYZ": noISIN("XYZ")},
+			results: map[string]error{"AAA": failedRequest("AAA"), "XYZ": noIdentity("XYZ")},
 			want:    fmt.Sprintf(header, 2) + lookupOne + noISINOne + footer,
 		},
 		{
 			name: "two-lookup-failures-one-no-isin",
 			results: map[string]error{
-				"AAA": failedRequest("AAA"), "BBB": failedRequest("BBB"), "XYZ": noISIN("XYZ"),
+				"AAA": failedRequest("AAA"), "BBB": failedRequest("BBB"), "XYZ": noIdentity("XYZ"),
 			},
 			want: fmt.Sprintf(header, 3) + lookupTwo + noISINOne + footer,
 		},
@@ -192,7 +192,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFNamesEveryFailedMember
 			name: "two-of-each",
 			results: map[string]error{
 				"AAA": failedRequest("AAA"), "BBB": failedRequest("BBB"),
-				"QQQ": noISIN("QQQ"), "XYZ": noISIN("XYZ"),
+				"QQQ": noIdentity("QQQ"), "XYZ": noIdentity("XYZ"),
 			},
 			want: fmt.Sprintf(header, 4) + lookupTwo + noISINTwo + footer,
 		},
@@ -253,7 +253,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFFailsWhenYahooDoesNotK
 		{
 			name: "after no-isin",
 			results: map[string]error{
-				"QQQ": unknownSymbol("QQQ"), "XYZ": noISIN("XYZ"),
+				"QQQ": unknownSymbol("QQQ"), "XYZ": noIdentity("XYZ"),
 			},
 			symbols: []string{"QQQ", "XYZ"},
 			want: fmt.Sprintf(header, 2) +

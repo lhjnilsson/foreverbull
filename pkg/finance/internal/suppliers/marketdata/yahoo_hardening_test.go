@@ -47,18 +47,16 @@ func TestYahooEscapesSymbolInEveryURL(t *testing.T) {
 		quote := `{"quoteSummary":{"result":[{"quoteType":{"exchange":"NYQ","symbol":"` + symbol +
 			`","quoteType":"EQUITY","shortName":"Test","longName":"Test Inc."}}]}}`
 		quoteSrv, quoteURIs := uriServer(t, quote)
-		isinSrv, isinURIs := uriServer(t, `{"stocks":[{"keywords":"`+symbol+`|US0000000001"}]}`)
 		chartSrv, chartURIs := uriServer(t, `{"chart":{"result":[{"meta":{"currency":"USD","symbol":"X"},
 "timestamp":[1704205800],"indicators":{"quote":[{"open":[1.0],"high":[1.0],"low":[1.0],"close":[1.0],"volume":[1]}]}}]}}`)
 		client := &YahooClient{
-			crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/", chartURL: chartSrv.URL + "/",
+			crumb: "test", quoteURL: quoteSrv.URL + "/", chartURL: chartSrv.URL + "/", openfigi: acceptEquity{},
 		}
 
 		_, err := client.GetAsset(context.Background(), symbol)
 		require.NoError(t, err, symbol)
 		require.Len(t, quoteURIs(), 1, symbol)
 		require.True(t, strings.HasPrefix(quoteURIs()[0], "/"+escaped+"?crumb=test&modules=quoteType"), quoteURIs()[0])
-		require.Equal(t, []string{"/" + escaped}, isinURIs(), symbol)
 
 		start := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 		end := time.Date(2024, 1, 3, 0, 0, 0, 0, time.UTC)
@@ -84,9 +82,8 @@ func TestYahooChartEscapesIndexCaret(t *testing.T) {
 	require.True(t, strings.HasPrefix(chartURIs()[0], "/%5EDJI?crumb=test&period1="), chartURIs()[0])
 }
 
-// getISIN uses the client's timeout; a server that never answers fails the
-// lookup instead of hanging the download.
-func TestGetISINTimesOutOnSlowServer(t *testing.T) {
+// A quote that never answers fails the lookup instead of hanging it.
+func TestYahooQuoteTimesOutOnSlowServer(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -99,79 +96,54 @@ func TestGetISINTimesOutOnSlowServer(t *testing.T) {
 		close(release)
 		srv.Close()
 	})
-	client := &YahooClient{isinURL: srv.URL + "/", httpClient: &http.Client{Timeout: 50 * time.Millisecond}}
+	client := &YahooClient{quoteURL: srv.URL + "/", httpClient: &http.Client{Timeout: 50 * time.Millisecond}, openfigi: acceptEquity{}}
 
 	began := time.Now()
-	_, err := client.getISIN(context.Background(), "AAPL")
+	_, err := client.GetAsset(context.Background(), "AAPL")
 	require.Error(t, err)
 	var netErr net.Error
 	require.True(t, errors.As(err, &netErr) && netErr.Timeout(), "want a timeout, got %v", err)
 	require.Less(t, time.Since(began), 5*time.Second)
 }
 
-// An equity is matched across renames by its ISIN. A failed or empty ISIN
-// lookup fails GetAsset instead of returning the equity without an ISIN.
-// Other quote types have no ISIN lookup and still succeed.
-func TestYahooGetAssetFailsWhenEquityISINLookupFails(t *testing.T) {
+// An equity without one US share class fails GetAsset. A failed gate that
+// is not that answer fails the lookup too. An ETF is not gated here.
+func TestYahooGetAssetFailsWhenEquityHasNoIdentity(t *testing.T) {
 	t.Parallel()
 	equity := `{"quoteSummary":{"result":[{"quoteType":{"exchange":"NMS","symbol":"META",
 "quoteType":"EQUITY","shortName":"Meta","longName":"Meta Platforms, Inc."}}]}}`
-	cases := []struct {
-		name, isinBody string
-		isinStatus     int
-		wantErr        string
-		// noISIN is true when the lookup answered that the equity has no
-		// ISIN, as opposed to a failed request.
-		noISIN bool
-	}{
-		{name: "isin service 503", isinStatus: http.StatusServiceUnavailable, isinBody: "Service Unavailable",
-			wantErr: "error getting isin for symbol META: failed to get index data for symbol META: status 503 Service Unavailable"},
-		{name: "isin not listed", isinStatus: http.StatusOK, isinBody: `{"stocks":[]}`,
-			wantErr: "error getting isin for symbol META: ISIN not found for symbol META", noISIN: true},
-		{name: "empty isin", isinStatus: http.StatusOK, isinBody: `{"stocks":[{"keywords":"META|"}]}`,
-			wantErr: "error getting isin for symbol META: empty ISIN", noISIN: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			quoteSrv, _ := uriServer(t, equity)
-			isinSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.isinStatus)
-				_, _ = w.Write([]byte(tc.isinBody))
-			}))
-			t.Cleanup(isinSrv.Close)
-			client := &YahooClient{crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/"}
+	quoteSrv, _ := uriServer(t, equity)
 
-			asset, err := client.GetAsset(context.Background(), "META")
-			require.Nil(t, asset)
-			require.EqualError(t, err, tc.wantErr)
-			if tc.noISIN {
-				require.ErrorIs(t, err, ErrNoISIN)
-			} else {
-				require.NotErrorIs(t, err, ErrNoISIN)
-			}
-		})
-	}
-
-	t.Run("etf has no isin lookup", func(t *testing.T) {
+	t.Run("no identity", func(t *testing.T) {
 		t.Parallel()
-		quoteSrv, _ := uriServer(t, `{"quoteSummary":{"result":[{"quoteType":{"exchange":"PCX","symbol":"SPY",
+		client := &YahooClient{crumb: "test", quoteURL: quoteSrv.URL + "/", openfigi: refuseEquity{err: ErrNoIdentity}}
+		asset, err := client.GetAsset(context.Background(), "META")
+		require.Nil(t, asset)
+		require.ErrorIs(t, err, ErrNoIdentity)
+	})
+	t.Run("gate failure is not no identity", func(t *testing.T) {
+		t.Parallel()
+		client := &YahooClient{crumb: "test", quoteURL: quoteSrv.URL + "/", openfigi: refuseEquity{err: errors.New("openfigi down")}}
+		asset, err := client.GetAsset(context.Background(), "META")
+		require.Nil(t, asset)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrNoIdentity)
+	})
+	t.Run("etf is not gated", func(t *testing.T) {
+		t.Parallel()
+		etfSrv, _ := uriServer(t, `{"quoteSummary":{"result":[{"quoteType":{"exchange":"PCX","symbol":"SPY",
 "quoteType":"ETF","shortName":"SPDR","longName":"SPDR S&P 500 ETF Trust"}}]}}`)
-		isinSrv, isinURIs := uriServer(t, `{"stocks":[]}`)
-		client := &YahooClient{crumb: "test", quoteURL: quoteSrv.URL + "/", isinURL: isinSrv.URL + "/"}
-
+		client := &YahooClient{crumb: "test", quoteURL: etfSrv.URL + "/"}
 		asset, err := client.GetAsset(context.Background(), "SPY")
 		require.NoError(t, err)
 		require.Equal(t, "SPY", asset.Symbol)
 		require.Empty(t, asset.ISIN)
-		require.Empty(t, isinURIs())
 	})
 }
 
-// searchServers fakes Yahoo search (quotes), quoteSummary (every quote is
-// an EQUITY) and the ISIN lookup. isinBody maps a symbol to its ISIN
-// answer; a symbol missing from it gets HTTP 503.
-func searchServers(t *testing.T, quotes []string, isinBody map[string]string) *YahooClient {
+// searchServers fakes Yahoo search and quoteSummary. gate decides which
+// equity quotes count as identified.
+func searchServers(t *testing.T, quotes []string, gate OpenFIGIGate) *YahooClient {
 	t.Helper()
 	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		parts := make([]string, 0, len(quotes))
@@ -187,67 +159,62 @@ func searchServers(t *testing.T, quotes []string, isinBody map[string]string) *Y
 			`","quoteType":"EQUITY","longName":"` + symbol + ` Inc."}}]}}`))
 	}))
 	t.Cleanup(quote.Close)
-	isin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, ok := isinBody[strings.TrimPrefix(r.URL.Path, "/")]
-		if !ok {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(isin.Close)
-	return &YahooClient{crumb: "test", searchURL: search.URL + "/", quoteURL: quote.URL + "/", isinURL: isin.URL + "/"}
+	return &YahooClient{crumb: "test", searchURL: search.URL + "/", quoteURL: quote.URL + "/", openfigi: gate}
 }
 
-// A quote the ISIN lookup answers has no ISIN can't match the search by
-// identity, so it is left out; the other quotes are returned.
-func TestYahooSearchAssetSkipsQuoteWithNoISIN(t *testing.T) {
-	t.Parallel()
-	client := searchServers(t, []string{"META", "META.DE"}, map[string]string{
-		"META":    `{"stocks":[{"keywords":"META|US30303M1027"}]}`,
-		"META.DE": `{"stocks":[]}`,
-	})
+type suffixGate struct{}
 
-	assets, err := client.SearchAsset(context.Background(), "US30303M1027")
+func (suffixGate) Gate(_ context.Context, symbol, _, _ string) error {
+	if strings.HasSuffix(symbol, ".DE") {
+		return ErrNoIdentity
+	}
+	return nil
+}
+
+func (suffixGate) CurrentTicker(context.Context, string) (string, string, error) {
+	return "", "", errOpenFIGIUnused
+}
+
+func (suffixGate) WarmTickers(context.Context, []string) error { return nil }
+
+// A quote the identity gate refuses is left out; the other quotes are returned.
+func TestYahooSearchAssetSkipsQuoteWithNoIdentity(t *testing.T) {
+	t.Parallel()
+	client := searchServers(t, []string{"META", "META.DE"}, suffixGate{})
+
+	assets, err := client.SearchAsset(context.Background(), "meta platforms")
 	require.NoError(t, err)
 	require.Len(t, assets, 1)
 	require.Equal(t, "META", assets[0].Symbol)
-	require.Equal(t, "US30303M1027", assets[0].ISIN)
 }
 
-// Any other GetAsset failure, here a failed ISIN request, fails the whole
-// search.
+// Any other GetAsset failure fails the whole search.
 func TestYahooSearchAssetFailsWhenAQuoteLookupFails(t *testing.T) {
 	t.Parallel()
-	client := searchServers(t, []string{"META", "META.DE"}, map[string]string{
-		"META": `{"stocks":[{"keywords":"META|US30303M1027"}]}`,
-	})
+	client := searchServers(t, []string{"META", "META.DE"}, refuseEquity{err: errors.New("openfigi down")})
 
-	assets, err := client.SearchAsset(context.Background(), "US30303M1027")
+	assets, err := client.SearchAsset(context.Background(), "meta platforms")
 	require.Nil(t, assets)
-	require.EqualError(t, err, "error getting asset: error getting isin for symbol META.DE: "+
-		"failed to get index data for symbol META.DE: status 503 Service Unavailable")
-	require.NotErrorIs(t, err, ErrNoISIN)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrNoIdentity)
 }
 
-// A listed quote comes back with the symbol, the long name, and the ISIN. An empty quotes array listed nothing.
-func TestYahooSearchAssetReturnsSymbolNameAndISIN(t *testing.T) {
+// A listed quote comes back with the symbol and the long name.
+func TestYahooSearchAssetReturnsSymbolAndName(t *testing.T) {
 	t.Parallel()
-	client := searchServers(t, []string{"META"}, map[string]string{
-		"META": `{"stocks":[{"keywords":"META|US30303M1027"}]}`,
-	})
+	client := searchServers(t, []string{"META"}, acceptEquity{})
 
-	assets, err := client.SearchAsset(context.Background(), "US30303M1027")
+	assets, err := client.SearchAsset(context.Background(), "META")
 	require.NoError(t, err)
 	require.Len(t, assets, 1)
 	require.Equal(t, "META", assets[0].Symbol)
 	require.Equal(t, "META Inc.", assets[0].Name)
-	require.Equal(t, "US30303M1027", assets[0].ISIN)
+	require.Empty(t, assets[0].ISIN)
 }
 
 func TestYahooSearchAssetEmptyQuotesListsNothing(t *testing.T) {
 	t.Parallel()
-	client := searchServers(t, nil, map[string]string{})
+	client := searchServers(t, nil, acceptEquity{})
 
 	assets, err := client.SearchAsset(context.Background(), "ZZZZ")
 	require.NoError(t, err)

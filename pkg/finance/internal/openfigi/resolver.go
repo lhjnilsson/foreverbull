@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 )
 
 // Resolver maps tickers and ISINs through OpenFIGI and stores every call.
@@ -93,16 +95,29 @@ func (r *Resolver) CurrentTicker(ctx context.Context, isin string) (string, stri
 // Gate accepts an equity whose ticker resolves to one US share class and
 // whose Yahoo type and name agree with that answer.
 func (r *Resolver) Gate(ctx context.Context, symbol, quoteType, name string) error {
-	id, err := r.ResolveTicker(ctx, symbol)
+	got := r.ResolveTickers(ctx, []string{figiTicker(symbol)})
+	if len(got) != 1 {
+		return fmt.Errorf("%s: %w", symbol, marketdata.ErrNoIdentity)
+	}
+	id := got[0].ID
+	err := got[0].Err
 	if err != nil {
-		return fmt.Errorf("%s: %w", symbol, err)
+		if networkFailure(err) {
+			return fmt.Errorf("%s: %w", symbol, err)
+		}
+		return fmt.Errorf("%s: %w", symbol, marketdata.ErrNoIdentity)
 	}
 	ok, typeErr := TypesMatch(quoteType, id.SecurityType, id.SecurityType2)
 	if typeErr != nil || !ok {
-		return fmt.Errorf("%s type does not match OpenFIGI", symbol)
+		return fmt.Errorf("%s type: %w", symbol, marketdata.ErrNoIdentity)
 	}
 	if !NamesMatch(name, id.Name) {
-		return fmt.Errorf("%s name does not match OpenFIGI", symbol)
+		// A stale stored name is not a disagreement with Yahoo's fresh
+		// name. The source was down, so the caller hears that.
+		if networkFailure(got[0].Cause) {
+			return fmt.Errorf("%s: %w", symbol, got[0].Cause)
+		}
+		return fmt.Errorf("%s name: %w", symbol, marketdata.ErrNoIdentity)
 	}
 	return nil
 }

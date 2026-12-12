@@ -6,11 +6,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestNoISINMessage(t *testing.T) {
+func TestNoIdentityMessage(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "no ISIN for XYZ", NoISINMessage("XYZ"))
-	require.True(t, IsNoISIN(NoISINMessage("XYZ")))
-	require.False(t, IsNoISIN("no price data for XYZ"))
-	require.False(t, IsNoISIN("Something went wrong. no ISIN for XYZ"))
+	require.Equal(t, "no identity for XYZ", NoIdentityMessage("XYZ"))
+	require.True(t, IsNoIdentity(NoIdentityMessage("XYZ")))
+	require.False(t, IsNoIdentity("no price data for XYZ"))
+	require.False(t, IsNoIdentity("Something went wrong. no identity for XYZ"))
 }
