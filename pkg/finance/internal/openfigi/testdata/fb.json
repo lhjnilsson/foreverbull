@@ -1,0 +1,18 @@
+[
+  {
+    "data": [
+      {
+        "figi": "BBG01VRMNFB1",
+        "name": "PROSHARES S&P DYNAMIC BUFFER",
+        "ticker": "FB",
+        "exchCode": "US",
+        "compositeFIGI": "BBG01VRMNFB1",
+        "securityType": "ETP",
+        "marketSector": "Equity",
+        "shareClassFIGI": "BBG01VRMNGC8",
+        "securityType2": "Mutual Fund",
+        "securityDescription": "FB"
+      }
+    ]
+  }
+]

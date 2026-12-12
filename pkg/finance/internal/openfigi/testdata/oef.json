@@ -1,0 +1,18 @@
+[
+  {
+    "data": [
+      {
+        "figi": "BBG000DDXQR3",
+        "name": "ISHARES S&P 100 ETF",
+        "ticker": "OEF",
+        "exchCode": "US",
+        "compositeFIGI": "BBG000DDXQR3",
+        "securityType": "ETP",
+        "marketSector": "Equity",
+        "shareClassFIGI": "BBG001SGB026",
+        "securityType2": "Mutual Fund",
+        "securityDescription": "OEF"
+      }
+    ]
+  }
+]
