@@ -118,6 +118,12 @@ spec:
                 secretKeyRef:
                   name: {{ include "foreverbull.credentialsSecretName" . }}
                   key: minio-secretKey
+            - name: OPENFIGI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "foreverbull.credentialsSecretName" . }}
+                  key: openfigi-api-key
+                  optional: true
             {{- /* The in-cluster MinIO serves plain HTTP. */}}
             - name: MINIO_SECURE
               value: "false"

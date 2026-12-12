@@ -507,3 +507,20 @@ def test_helm_auth_proxy_list_and_exact_refusals(chart: Path, tmp_path: Path):
     grouped = values_render("broker:\n  auth:\n    enabled: true\n    trustProxy: true\n")
     assert grouped.returncode != 0
     assert _auth_failure(grouped.stderr) == _grouped(_EMPTY_PROXIES, _MISSING_PUBLIC)
+
+
+def test_openfigi_key_comes_from_the_credentials_secret(chart: Path) -> None:
+    values = (chart / "values.yaml").read_text(encoding="utf-8")
+    assert "openfigi" not in values.lower()
+    assert "OPENFIGI" not in values
+    result = _run_helm("template", "foreverbull", str(chart), "--namespace", "foreverbull")
+    assert result.returncode == 0, result.stderr
+    docs = _load_docs(result.stdout)
+    broker = next(doc for doc in _docs_of_kind(docs, "Deployment") if doc["metadata"]["name"] == "foreverbull")
+    env = broker["spec"]["template"]["spec"]["containers"][0]["env"]
+    found = next(item for item in env if item["name"] == "OPENFIGI_API_KEY")
+    ref = found["valueFrom"]["secretKeyRef"]
+    assert ref["name"] == "foreverbull-credentials"
+    assert ref["key"] == "openfigi-api-key"
+    assert ref["optional"] is True
+    assert "value" not in found

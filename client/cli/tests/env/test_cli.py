@@ -16,6 +16,7 @@ from foreverbull_cli.env.environment import ClusterManager
 from foreverbull_cli.env.environment import CommandError
 from foreverbull_cli.env.environment import ImagePullError
 from foreverbull_cli.env.environment import MissingToolError
+from foreverbull_cli.env.environment import OpenFIGIKeyFileError
 from foreverbull_cli.env.environment import ReplicaSetRevisionError
 from foreverbull_cli.env.environment import RolloutError
 from foreverbull_cli.env.environment import RolloutWatchCancelled
@@ -223,6 +224,20 @@ PULL_FAILURE = ImagePullError(
     "ghcr.io/lhjnilsson/foreverbull:latest",
     'Error response from daemon: Get "https://registry-1.docker.io/v2/": dial tcp: i/o timeout',
 )
+
+
+def test_create_prints_an_empty_openfigi_key_without_a_traceback(runner, mocked_container_manager: MagicMock):
+    sentence = (
+        "fbenv didn't apply the OpenFIGI key because .foreverbull/openfigi-api-key is empty. "
+        "Put the key in that file, or delete the file to use OpenFIGI without a key, "
+        "then run `fbenv create` again with the same options."
+    )
+    mocked_container_manager.create.side_effect = OpenFIGIKeyFileError(sentence)
+    result = runner(cli.cli, "create")
+    assert result.exit_code == 1
+    assert sentence in " ".join(result.stdout.split())
+    assert "Traceback" not in result.stdout
+    assert "FAILED:" not in result.stdout
 
 
 def test_create_stops_on_failed_image_pull(runner, mocked_container_manager: MagicMock):

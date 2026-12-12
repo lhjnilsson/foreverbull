@@ -20,6 +20,7 @@ from foreverbull_cli.env.environment import Config
 from foreverbull_cli.env.environment import Environment
 from foreverbull_cli.env.environment import ImagePullError
 from foreverbull_cli.env.environment import MissingToolError
+from foreverbull_cli.env.environment import OpenFIGIKeyFileError
 from foreverbull_cli.env.environment import ReplicaSetRevisionError
 from foreverbull_cli.env.environment import RolloutError
 from foreverbull_cli.env.environment import RolloutWatchCancelled
@@ -61,6 +62,7 @@ class FBProgress(Progress):
                         ReplicaSetRevisionError,
                         RolloutError,
                         RolloutWatchCancelled,
+                        OpenFIGIKeyFileError,
                     ),
                 ):
                     # The line printed after the progress says what failed.
@@ -311,6 +313,15 @@ def create(
     check_version(cm)
     check_web_address(cm)
     run_preflight(cm)
+    flags = cluster_flags(
+        cluster=cluster,
+        kubeconfig=kubeconfig,
+        context=context,
+        namespace=namespace,
+        broker_address=broker_address,
+    )
+    start_flag = " --start" if start else ""
+    cm.openfigi_command = f"fbenv create{start_flag}{flags}"
 
     changing = False
     try:
@@ -337,6 +348,9 @@ def create(
                 progress.update(start_task, completed=2)
     except ImagePullError as exc:
         fail_image_pull(exc, "fbenv create", verbose=verbose, nothing_changed=not changing)
+    except OpenFIGIKeyFileError as exc:
+        console.print(str(exc))
+        raise typer.Exit(1) from None
 
     print_status(cm)
     if not start:
@@ -448,6 +462,13 @@ def update(
     )
     check_version(cm)
     check_web_address(cm)
+    cm.openfigi_command = "fbenv update" + cluster_flags(
+        cluster=cluster,
+        kubeconfig=kubeconfig,
+        context=context,
+        namespace=namespace,
+        broker_address=broker_address,
+    )
 
     try:
         with FBProgress() as progress:
@@ -493,6 +514,9 @@ def update(
     except RolloutWatchCancelled as exc:
         # Only the remote rollout watch. Helm has already run; the rollout may still be moving.
         console.print(f"✖ {exc}", markup=False, highlight=False, soft_wrap=True)
+        raise typer.Exit(1) from None
+    except OpenFIGIKeyFileError as exc:
+        console.print(str(exc))
         raise typer.Exit(1) from None
     except KeyboardInterrupt:
         console.print(
