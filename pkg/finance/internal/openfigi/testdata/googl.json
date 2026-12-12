@@ -1,0 +1,18 @@
+[
+  {
+    "data": [
+      {
+        "figi": "BBG009S39JX6",
+        "name": "ALPHABET INC-CL A",
+        "ticker": "GOOGL",
+        "exchCode": "US",
+        "compositeFIGI": "BBG009S39JX6",
+        "securityType": "Common Stock",
+        "marketSector": "Equity",
+        "shareClassFIGI": "BBG009S39JY5",
+        "securityType2": "Common Stock",
+        "securityDescription": "GOOGL"
+      }
+    ]
+  }
+]

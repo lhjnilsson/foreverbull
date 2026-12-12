@@ -1,0 +1,18 @@
+[
+  {
+    "data": [
+      {
+        "figi": "BBG00BN96922",
+        "name": "DOW INC",
+        "ticker": "DOW",
+        "exchCode": "US",
+        "compositeFIGI": "BBG00BN96922",
+        "securityType": "Common Stock",
+        "marketSector": "Equity",
+        "shareClassFIGI": "BBG00BN96931",
+        "securityType2": "Common Stock",
+        "securityDescription": "DOW"
+      }
+    ]
+  }
+]
