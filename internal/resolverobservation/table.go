@@ -2,9 +2,11 @@
 // Finance and backtest both create this statement. Neither copies the other.
 package resolverobservation
 
-// Table is one resolver answer. Identity lookups read the newest ok row
-// before calling the network again. Later-ticker lookups call first and
-// use the newest ok row only when the resolver cannot be reached.
+// Table is one resolver answer. A ticker, a name, or a Yahoo chart meta
+// younger than 24 hours is used with no network call. An older row is
+// refreshed. When the source is unreachable or answers 429, the stored
+// row is used at any age. The FIGI is kept. Only the ticker and the name
+// are refreshed after 24 hours.
 const Table = `
 CREATE TABLE IF NOT EXISTS resolver_observation (
 	id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
