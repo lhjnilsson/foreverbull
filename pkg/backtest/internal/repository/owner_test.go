@@ -86,7 +86,7 @@ func TestMigrateBacktestOwner(t *testing.T) {
 		require.Contains(t, assetFK, "FOREIGN KEY (backtest_id, start_date, end_date)")
 		experimentFK := backtestConstraint(t, pool, "strategy_experiment", "strategy_experiment_backtest_id_fkey")
 		require.Contains(t, experimentFK, "REFERENCES backtest(id)")
-		require.Equal(t, []string{"backtest_id", "isin", "from_date"}, backtestPrimaryKey(t, pool, "universe_member"))
+		require.Equal(t, []string{"backtest_id", "instrument_id", "from_date"}, backtestPrimaryKey(t, pool, "universe_member"))
 		exclusion := backtestConstraint(t, pool, "universe_member", "universe_member_no_overlap")
 		require.Contains(t, exclusion, "backtest_id")
 		require.NotContains(t, exclusion, "backtest_name")

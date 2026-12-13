@@ -3,36 +3,102 @@ package securitymaster
 import (
 	"context"
 	"fmt"
+	"time"
 
-	"github.com/lhjnilsson/foreverbull/internal/auth"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 )
 
-// Migrate creates the security-master tables and the US market row.
-// It does not call OpenFIGI. MapISINs does that pass, and a nil mapper
-// is an error there. Calling it twice does not insert a second copy.
+// securityLockKey is the advisory lock Migrate and Down hold.
+const securityLockKey int64 = 834271901
+
+type securityLockKeyType struct{}
+
+// WithSecurityLockHook runs hook after the advisory lock is held and before
+// the migration body. Production calls do not set it.
+func WithSecurityLockHook(ctx context.Context, hook func(context.Context, postgres.Query)) context.Context {
+	return context.WithValue(ctx, securityLockKeyType{}, hook)
+}
+
+func securityLockHook(ctx context.Context) func(context.Context, postgres.Query) {
+	hook, _ := ctx.Value(securityLockKeyType{}).(func(context.Context, postgres.Query))
+	return hook
+}
+
+// Migrate adds the security-master tables and fills them from the ISIN-keyed
+// rows. Legacy instrument ids stay as they are. It does not call OpenFIGI.
+// MapISINs does that pass, and a nil mapper is an error there.
+// Calling it twice does not insert a second copy of a row.
 func Migrate(ctx context.Context, conn postgres.Query) (Report, error) {
+	started := time.Now()
+	report, err := inTx(ctx, conn, migrateIn)
+	report.Elapsed = time.Since(started)
+	return report, err
+}
+
+func migrateIn(ctx context.Context, conn postgres.Query) (Report, error) {
 	var report Report
+	orphans, err := orphanSymbols(ctx, conn)
+	if err != nil {
+		return report, err
+	}
+	if len(orphans) > 0 {
+		return report, fmt.Errorf("asset_symbol rows have no instrument: %s", capList(orphans))
+	}
 	if err := applySchema(ctx, conn); err != nil {
+		return report, err
+	}
+	if err := backfill(ctx, conn, &report); err != nil {
 		return report, err
 	}
 	return report, nil
 }
 
-// Down drops the tables and instrument columns Migrate added.
-func Down(ctx context.Context, conn postgres.Query) error {
-	if err := Drop(ctx, conn); err != nil {
-		return err
+func orphanSymbols(ctx context.Context, conn postgres.Query) ([]string, error) {
+	symbols, err := tableExists(ctx, conn, "asset_symbol")
+	if err != nil || !symbols {
+		return nil, err
 	}
-	for _, column := range []string{"kind", "underlying_id", "terms", "created_at", "created_by"} {
-		if err := dropAddedColumn(ctx, conn, "instrument", column); err != nil {
+	instruments, err := tableExists(ctx, conn, "instrument")
+	if err != nil || !instruments {
+		return nil, err
+	}
+	return textList(ctx, conn, `
+		SELECT DISTINCT s.isin FROM asset_symbol s
+		 WHERE NOT EXISTS (SELECT 1 FROM instrument i WHERE i.isin = s.isin)
+		 ORDER BY s.isin`)
+}
+
+type txBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+func inTx(ctx context.Context, conn postgres.Query, fn func(context.Context, postgres.Query) (Report, error)) (Report, error) {
+	begin, ok := conn.(txBeginner)
+	if !ok {
+		return fn(ctx, conn)
+	}
+	var report Report
+	err := pgx.BeginFunc(ctx, begin, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
 			return err
 		}
-	}
-	return nil
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, securityLockKey); err != nil {
+			return err
+		}
+		if hook := securityLockHook(ctx); hook != nil {
+			hook(ctx, tx)
+		}
+		var err error
+		report, err = fn(ctx, tx)
+		return err
+	})
+	return report, err
 }
 
 // Drop removes the new tables so a test can rebuild the database.
+// It does not restore the previous keys; Down does that.
 func Drop(ctx context.Context, conn postgres.Query) error {
 	if _, err := conn.Exec(ctx, `ALTER TABLE IF EXISTS backtest DROP CONSTRAINT IF EXISTS backtest_market_fkey`); err != nil {
 		return err
@@ -40,7 +106,13 @@ func Drop(ctx context.Context, conn postgres.Query) error {
 	if _, err := conn.Exec(ctx, `ALTER TABLE IF EXISTS backtest_period_asset DROP CONSTRAINT IF EXISTS backtest_period_asset_instrument_id_fkey`); err != nil {
 		return err
 	}
+	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS isin_map_status`); err != nil {
+		return err
+	}
 	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS instrument_identifier`); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS backtest_pin`); err != nil {
 		return err
 	}
 	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS listing`); err != nil {
@@ -51,19 +123,4 @@ func Drop(ctx context.Context, conn postgres.Query) error {
 	}
 	_, err := conn.Exec(ctx, `DROP TABLE IF EXISTS market`)
 	return err
-}
-
-func dropAddedColumn(ctx context.Context, conn postgres.Query, table, column string) error {
-	exists, err := tableExists(ctx, conn, table)
-	if err != nil || !exists {
-		return err
-	}
-	has, err := auth.ColumnExists(ctx, conn, table, column)
-	if err != nil || !has {
-		return err
-	}
-	if err = auth.DropColumn(ctx, conn, table, column); err != nil {
-		return fmt.Errorf("down %s.%s: %w", table, column, err)
-	}
-	return nil
 }

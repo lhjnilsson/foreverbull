@@ -25,7 +25,7 @@ func TestSchemaSeedsTheUSMarket(t *testing.T) {
 			name text
 		)`)
 	require.NoError(t, err)
-	_, err = Migrate(ctx, pool)
+	err = applySchema(ctx, pool)
 	require.NoError(t, err)
 
 	var currency, calendar string

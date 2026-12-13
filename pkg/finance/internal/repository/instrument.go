@@ -497,11 +497,16 @@ func (db *Instruments) ensureLaterAlias(ctx context.Context, isin, current, late
 		}
 	}
 
+	var instrumentID string
+	err = db.Conn.QueryRow(ctx, `SELECT id FROM instrument WHERE isin = $1`, isin).Scan(&instrumentID)
+	if err != nil {
+		return fmt.Errorf("failed to store later asset_symbol: %w", err)
+	}
 	_, err = db.Conn.Exec(ctx, `
-		INSERT INTO asset_symbol (isin, symbol, from_date, to_date)
-		VALUES ($1, $2, $3::date, NULL)
-		ON CONFLICT (isin, from_date) DO NOTHING`,
-		isin, later, laterFrom.Format("2006-01-02"))
+		INSERT INTO asset_symbol (isin, symbol, from_date, to_date, instrument_id)
+		VALUES ($1, $2, $3::date, NULL, $4)
+		ON CONFLICT (instrument_id, from_date) DO NOTHING`,
+		isin, later, laterFrom.Format("2006-01-02"), instrumentID)
 	if err != nil {
 		return fmt.Errorf("failed to store later asset_symbol: %w", err)
 	}
