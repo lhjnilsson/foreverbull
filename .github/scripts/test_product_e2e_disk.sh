@@ -467,6 +467,99 @@ check_usage() {
   [[ "${status}" -eq 2 ]]
 }
 
+check_openfigi_key() {
+  local nightly reusable action place conftest
+  nightly="${root}/.github/workflows/nightly_e2e.yaml"
+  reusable="${root}/.github/workflows/run_kind_e2e.yaml"
+  action="${root}/.github/actions/product-e2e/action.yml"
+  place="${root}/.github/scripts/place_openfigi_key.sh"
+  conftest="${root}/tests/e2e/conftest.py"
+  if grep -n 'secrets: inherit' "${workflow}" "${nightly}" "${reusable}"; then
+    echo "a Kind workflow inherits secrets" >&2
+    return 1
+  fi
+  if grep -n 'pull_request_target' "${workflow}" "${nightly}" "${reusable}" "${action}"; then
+    echo "a Kind workflow uses pull_request_target" >&2
+    return 1
+  fi
+  if grep -n 'contents: write' "${workflow}" "${nightly}" "${reusable}"; then
+    echo "a Kind workflow widens contents permission" >&2
+    return 1
+  fi
+  if ! grep -qF 'OPENFIGI_API_KEY: ${{ secrets.OPENFIGI_API_KEY }}' "${nightly}"; then
+    echo "nightly e2e does not pass OPENFIGI_API_KEY explicitly" >&2
+    return 1
+  fi
+  if ! grep -qF 'required: false' "${reusable}"; then
+    echo "reusable workflow does not declare the OpenFIGI secret optional" >&2
+    return 1
+  fi
+  if ! grep -qF 'openfigi_api_key: ${{ secrets.OPENFIGI_API_KEY }}' "${workflow}"; then
+    echo "on_commit product-e2e does not pass the OpenFIGI key into the action" >&2
+    return 1
+  fi
+  if ! grep -qF 'openfigi_api_key: ${{ secrets.OPENFIGI_API_KEY }}' "${reusable}"; then
+    echo "reusable workflow does not pass the OpenFIGI key into the action" >&2
+    return 1
+  fi
+  if ! grep -qF 'OPENFIGI_API_KEY: ${{ inputs.openfigi_api_key }}' "${action}"; then
+    echo "product-e2e action does not pass the OpenFIGI key through the environment" >&2
+    return 1
+  fi
+  if ! grep -qF 'bash .github/scripts/place_openfigi_key.sh' "${action}"; then
+    echo "product-e2e action does not record whether the OpenFIGI key is set" >&2
+    return 1
+  fi
+  if grep -n 'run:.*\${{' "${action}" "${reusable}"; then
+    echo "a Kind step interpolates inside run:" >&2
+    return 1
+  fi
+  if ! grep -q 'umask 077' "${place}"; then
+    echo "OpenFIGI key file is not created with umask 077" >&2
+    return 1
+  fi
+  if ! grep -q 'chmod 600' "${place}"; then
+    echo "OpenFIGI key file is not mode 600" >&2
+    return 1
+  fi
+  if ! grep -qF 'echo "OpenFIGI key: set"' "${place}"; then
+    echo "OpenFIGI key script does not log that the key is set" >&2
+    return 1
+  fi
+  if ! grep -qF 'echo "OpenFIGI key: not set"' "${place}"; then
+    echo "OpenFIGI key script does not log that the key is absent" >&2
+    return 1
+  fi
+  if grep -n 'set -x' "${place}"; then
+    echo "OpenFIGI key script traces the shell" >&2
+    return 1
+  fi
+  if grep -nE 'echo .*(\$key|\$\{key\}|OPENFIGI_API_KEY)' "${place}"; then
+    echo "OpenFIGI key script would print the key" >&2
+    return 1
+  fi
+  if ! grep -qF '/ "client" / ".foreverbull" / "openfigi-api-key"' "${conftest}"; then
+    echo "openfigi key path is not anchored to client/" >&2
+    return 1
+  fi
+  if grep -n 'Path(".foreverbull")' "${conftest}"; then
+    echo "openfigi key path follows the pytest cwd" >&2
+    return 1
+  fi
+  if ! grep -q -- '-L' "${place}"; then
+    echo "OpenFIGI key script does not refuse a symlink" >&2
+    return 1
+  fi
+  if ! grep -q 'mv -f' "${place}"; then
+    echo "OpenFIGI key script does not replace the file by rename" >&2
+    return 1
+  fi
+  order_contains "${conftest}" \
+    'invoke_cli(env_cli.cli, "stop --remove --purge")' \
+    "place_openfigi_key(" \
+    'invoke_cli(env_cli.cli, "create"'
+}
+
 bash -n "${script}"
 bash -n "${here}/test_product_e2e_disk.sh"
 ok "bash -n"
@@ -483,6 +576,7 @@ assert_ok "kind node disk is measured inside the node" check_kind_node
 assert_ok "missing kind node is not a host measurement" check_kind_node_missing
 assert_ok "kind node df failure stays visible" check_kind_node_df_failure
 assert_ok "removed free command exits 2" check_usage
+assert_ok "OpenFIGI key is optional and not inherited" check_openfigi_key
 
 if [[ "${failures}" -ne 0 ]]; then
   echo "${failures} case(s) failed" >&2
