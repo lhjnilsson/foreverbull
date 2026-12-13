@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
@@ -13,6 +14,10 @@ import (
 
 // ErrUnmatched is an ISIN OpenFIGI did not resolve for exchCode US.
 var ErrUnmatched = errors.New("unmatched ISIN")
+
+// ErrInstrumentNotStored is a share class for an ISIN that has no instrument row.
+// The database's no-rows text is not the error a caller shows.
+var ErrInstrumentNotStored = errors.New("instrument is not stored")
 
 // ErrAmbiguous is an ISIN OpenFIGI resolved to more than one US share class.
 var ErrAmbiguous = errors.New("ambiguous ISIN")
@@ -215,6 +220,9 @@ func writeFIGI(ctx context.Context, conn postgres.Query, isin string, hit ISINHi
 		   AND d.superseded_at IS NULL
 		 WHERE i.isin = $1`, isin).Scan(&id, &from)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%s: %w", isin, ErrInstrumentNotStored)
+		}
 		return fmt.Errorf("%s: %w", isin, err)
 	}
 	if err = insertFIGI(ctx, conn, id, "figi_share_class", hit.ShareClassFIGI, from, hit.ObservationID); err != nil {
