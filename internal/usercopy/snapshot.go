@@ -78,13 +78,24 @@ func HoldingsListUnusable(etf string, asOf time.Time, faults []HoldingsFault) st
 	if len(faults) == 0 {
 		panic("HoldingsListUnusable called with no fault")
 	}
-	parts := make([]string, len(faults))
+	shown := faults
+	extra := 0
+	if len(faults) > 5 {
+		shown = faults[:5]
+		extra = len(faults) - 5
+	}
+	parts := make([]string, len(shown))
 	unread := false
-	for i, fault := range faults {
+	for i, fault := range shown {
 		parts[i] = fault.text()
 		if fault.Kind != HoldingsNoISIN {
 			unread = true
 		}
+	}
+	if extra == 1 {
+		parts = append(parts, "and 1 more")
+	} else if extra > 1 {
+		parts = append(parts, fmt.Sprintf("and %d more", extra))
 	}
 	sentence := holdingsListSubject(etf, asOf) + ": " + strings.Join(parts, "; ") + "."
 	if !asOf.IsZero() {
