@@ -84,6 +84,12 @@ func TestMappingUnusableNamesTheISIN(t *testing.T) {
 	require.Equal(t, "Couldn't create backtest 'none-bad': the fund holds an ISIN foreverbull can't use. The backtest wasn't saved. Choose another fund, then run `fbull backtest create` again. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.", got)
 }
 
+func TestListingRaceNamesTheSymbol(t *testing.T) {
+	t.Parallel()
+	got := usercopy.ListingRace("demo", "SAP")
+	require.Equal(t, "Couldn't create backtest 'demo': another backtest that was being created at the same time also saved a listing for SAP. The backtest wasn't saved. Wait for the other `fbull backtest create` to finish, then run `fbull backtest create` again.", got)
+}
+
 func TestMappingUncheckedAsksToWait(t *testing.T) {
 	t.Parallel()
 	got := usercopy.MappingUnchecked("one-wait", []string{"US0378331005"})

@@ -247,6 +247,11 @@ func (db *Backtest) insertBacktest(ctx context.Context, in backtestWrite) (strin
 	if err != nil {
 		return "", nil, err
 	}
+	if fn, ok := ctx.Value(afterCreateKey{}).(afterCreateFunc); ok && fn != nil {
+		if err := fn(ctx, tx, id); err != nil {
+			return "", nil, err
+		}
+	}
 	if err := insertBacktestPeriods(ctx, tx, in, id); err != nil {
 		return "", nil, err
 	}
@@ -263,6 +268,17 @@ func (db *Backtest) insertBacktest(ctx context.Context, in backtestWrite) (strin
 		return "", nil, fmt.Errorf("failed to create backtest: %w", err)
 	}
 	return id, stored, nil
+}
+
+type afterCreateFunc func(ctx context.Context, tx pgx.Tx, id string) error
+
+type afterCreateKey struct{}
+
+// WithAfterCreate runs fn inside the create transaction, after the
+// backtest row and before the periods. An error rolls the create back,
+// including anything fn inserted.
+func WithAfterCreate(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx, id string) error) context.Context {
+	return context.WithValue(ctx, afterCreateKey{}, afterCreateFunc(fn))
 }
 
 func beginBacktestTx(ctx context.Context, conn postgres.Query) (pgx.Tx, error) {

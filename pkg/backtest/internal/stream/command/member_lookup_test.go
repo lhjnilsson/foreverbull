@@ -18,14 +18,33 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// lookupISINs are distinct Luhn-valid ISINs. The create gate resolves every
+// holding before the member lookup, so a placeholder that fails the check
+// digit never reaches the lookup these tests assert.
+var lookupISINs = []string{
+	"US0000000002",
+	"US0000000010",
+	"US0000000028",
+	"US0000000036",
+	"US0000000044",
+	"US0000000051",
+	"US0000000069",
+	"US0000000077",
+	"US1111111118",
+	"US2222222224",
+	"US3333333330",
+	"US4444444446",
+	"US5555555557",
+}
+
 // lookupFixture is one month-end list per as-of with the given members.
-// Each symbol gets its own made-up ISIN.
+// Each symbol gets its own valid ISIN.
 func (test *BacktestCommandTest) lookupFixture(symbols ...string) map[time.Time][]dependency.Asset {
 	assets := make([]dependency.Asset, 0, len(symbols))
 	for i, symbol := range symbols {
 		assets = append(assets, dependency.Asset{
 			Symbol: symbol, Name: symbol + " Inc.", AssetType: "Equity",
-			ISIN: "US00000000" + string(rune('0'+i)) + "0",
+			ISIN: lookupISINs[i],
 		})
 	}
 	listings := map[time.Time][]dependency.Asset{}
@@ -360,8 +379,8 @@ func equity(symbol, isin string) dependency.Asset {
 func (test *BacktestCommandTest) TestCreateBacktestFromETFNamesEveryAmbiguousTicker() {
 	const from = "2021-07-01"
 	const to = "2021-09-30"
-	test.seedTwoCompanies("XYZ", "US1111111111", "US2222222222")
-	test.seedTwoCompanies("QQQ", "US3333333333", "US4444444444")
+	test.seedTwoCompanies("XYZ", "US1111111118", "US2222222224")
+	test.seedTwoCompanies("QQQ", "US3333333330", "US4444444446")
 
 	one := "Couldn't load data for backtest 'fb-window': yahoo doesn't know the symbol XYZ, " +
 		"and more than one company used XYZ between 2021-07-01 and 2021-09-30, so foreverbull can't tell which one to read. " +
@@ -380,13 +399,13 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFNamesEveryAmbiguousTic
 		{
 			name:    "one",
 			results: map[string]error{"XYZ": unknownSymbol("XYZ")},
-			assets:  []dependency.Asset{equity("XYZ", "US1111111111")},
+			assets:  []dependency.Asset{equity("XYZ", "US1111111118")},
 			want:    one,
 		},
 		{
 			name:    "one grouped",
 			results: map[string]error{"AAA": failedRequest("AAA"), "XYZ": unknownSymbol("XYZ")},
-			assets:  []dependency.Asset{equity("AAA", "US5555555555"), equity("XYZ", "US1111111111")},
+			assets:  []dependency.Asset{equity("AAA", "US5555555557"), equity("XYZ", "US1111111118")},
 			want: fmt.Sprintf(header, 2) +
 				"  AAA: yahoo didn't respond when looking it up. Try again in a few minutes.\n" +
 				oneLine + footer,
@@ -394,13 +413,13 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFNamesEveryAmbiguousTic
 		{
 			name:    "two grouped",
 			results: map[string]error{"QQQ": unknownSymbol("QQQ"), "XYZ": unknownSymbol("XYZ")},
-			assets:  []dependency.Asset{equity("QQQ", "US3333333333"), equity("XYZ", "US1111111111")},
+			assets:  []dependency.Asset{equity("QQQ", "US3333333330"), equity("XYZ", "US1111111118")},
 			want:    fmt.Sprintf(header, 2) + twoLine + footer,
 		},
 		{
 			name:    "unknown then ambiguous",
 			results: map[string]error{"AAA": unknownSymbol("AAA"), "XYZ": unknownSymbol("XYZ")},
-			assets:  []dependency.Asset{equity("AAA", "US5555555555"), equity("XYZ", "US1111111111")},
+			assets:  []dependency.Asset{equity("AAA", "US5555555557"), equity("XYZ", "US1111111118")},
 			want: fmt.Sprintf(header, 2) +
 				"  AAA: yahoo doesn't know this symbol. Remove it.\n" +
 				oneLine + footer,
@@ -428,7 +447,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFTickerHistoryReadFailu
 
 	client := lookupClient(map[string]error{"XYZ": unknownSymbol("XYZ")})
 	err = test.createETFBacktestWith(context.TODO(), client, "fb-window", "2021-07-01", "2021-09-30",
-		test.fbWindowListings(equity("XYZ", "US1111111111")))
+		test.fbWindowListings(equity("XYZ", "US1111111118")))
 	test.Require().EqualError(err, "Couldn't load data for backtest 'fb-window': foreverbull couldn't read its ticker history for XYZ. "+
 		"The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.")
 	test.NotContains(err.Error(), "unknown symbol")
@@ -441,7 +460,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFTickerHistoryReadFailu
 func (test *BacktestCommandTest) TestCreateBacktestFromETFUnknownSymbolWithNoHolder() {
 	client := lookupClient(map[string]error{"XYZ": unknownSymbol("XYZ")})
 	err := test.createETFBacktestWith(context.TODO(), client, "fb-window", "2021-07-01", "2021-09-30",
-		test.fbWindowListings(equity("XYZ", "US1111111111")))
+		test.fbWindowListings(equity("XYZ", "US1111111118")))
 	test.Require().EqualError(err, "Couldn't load data for backtest 'fb-window': yahoo doesn't know the symbol XYZ. "+
 		"The backtest wasn't saved. Remove XYZ, then run `fbull backtest create` again.")
 	test.requireNothingStored("fb-window")
@@ -457,7 +476,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFKnownAliasSkipRequires
 	test.Require().NoError(err)
 	client := lookupClient(map[string]error{"FB": unknownSymbol("FB")})
 	err = test.createETFBacktestWith(context.TODO(), client, "fb-window", "2021-07-01", "2021-09-30",
-		test.fbWindowListings(equity("FB", "US1111111111")))
+		test.fbWindowListings(equity("FB", "US1111111118")))
 	test.Require().EqualError(err, "Couldn't load data for backtest 'fb-window': yahoo doesn't know the symbol FB. "+
 		"The backtest wasn't saved. Remove FB, then run `fbull backtest create` again.")
 	test.requireNothingStored("fb-window")

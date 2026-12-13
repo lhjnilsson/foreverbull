@@ -625,5 +625,27 @@ func TestConcurrentCreateSameName(t *testing.T) {
 		require.NotEqual(t, id, otherID)
 		require.Equal(t, "race", otherItem.GetName())
 		require.Equal(t, 2, countBacktestRows(t, pool, `SELECT COUNT(*) FROM backtest WHERE name = 'race'`))
+		_, err = pool.Exec(ctx, `
+			INSERT INTO instrument (id, isin, name, kind, created_by)
+			VALUES ('ins_race', 'US0378331005', 'Apple', 'equity', 'test')
+			ON CONFLICT (id) DO NOTHING`)
+		require.NoError(t, err)
+		var listing int64
+		require.NoError(t, pool.QueryRow(ctx, `
+			INSERT INTO listing (instrument_id, market, mic, currency, valid_from)
+			VALUES ('ins_race', 'US', 'XNYS', 'USD', '2020-01-02')
+			RETURNING id`).Scan(&listing))
+		_, err = pool.Exec(ctx, `
+			INSERT INTO backtest_pin (backtest_id, backtest_name, instrument_id, isin, as_of, listing_id)
+			VALUES ($1, 'race', 'ins_race', 'US0378331005', '2022-05-31', $2),
+			       ($3, 'race', 'ins_race', 'US0378331005', '2022-06-30', $2)`,
+			id, listing, otherID)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `DELETE FROM backtest WHERE id = $1`, id)
+		require.NoError(t, err)
+		require.Equal(t, 1, countBacktestRows(t, pool, `SELECT COUNT(*) FROM backtest_pin`))
+		var left string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT backtest_id FROM backtest_pin`).Scan(&left))
+		require.Equal(t, otherID, left)
 	})
 }
