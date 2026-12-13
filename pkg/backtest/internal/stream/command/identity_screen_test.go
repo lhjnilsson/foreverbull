@@ -24,6 +24,7 @@ import (
 	financepkg "github.com/lhjnilsson/foreverbull/pkg/finance"
 	"github.com/lhjnilsson/foreverbull/pkg/pb"
 	"github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
+	financeServicePB "github.com/lhjnilsson/foreverbull/pkg/pb/finance/service"
 	"github.com/stretchr/testify/mock"
 	"google.golang.org/protobuf/proto"
 )
@@ -241,6 +242,47 @@ func (test *BacktestCommandTest) TestCreateFromETFResolvesTheRecorded2015File() 
 	symbol, err := instruments.SymbolAt(context.TODO(), metaISIN, asOf)
 	test.Require().NoError(err)
 	test.Equal("FB", symbol)
+}
+
+func (test *BacktestCommandTest) TestCreateFromETFDoesNotAskYahooAboutFB() {
+	body, err := os.ReadFile("../dependency/testdata/oef_20151231.json")
+	test.Require().NoError(err)
+	assets, _, err := dependency.ParseRecordedProductData(body, "iShares S&P 100")
+	test.Require().NoError(err)
+	var asked []string
+	restore := financepkg.SetQuoteReader(func(_ context.Context, _, _, symbol string) (financepkg.Quote, error) {
+		asked = append(asked, strings.ToUpper(symbol))
+		return financepkg.Quote{}, nil
+	})
+	defer restore()
+	charts := map[string][]byte{
+		"AAPL": readFixture("yahoo/aapl.json"),
+		"META": readFixture("yahoo/meta.json"),
+		"OEF":  readFixture("yahoo/oef.json"),
+	}
+	mappings := map[string]json.RawMessage{
+		aaplISIN: openFIGIFixture(test.T(), "isin_aapl.json"),
+		metaISIN: openFIGIFixture(test.T(), "isin_meta.json"),
+		"OEF":    openFIGIFixture(test.T(), "oef.json"),
+	}
+	test.useRecordedIdentity(charts, mappings)
+	asOf := test.date("2015-12-31")
+	test.Require().NoError(test.createETFBacktest("oef-through-reuse", "2015-12-31", "2026-06-30", map[time.Time][]dependency.Asset{
+		asOf: assets,
+	}))
+	for _, symbol := range asked {
+		test.NotEqual("FB", symbol)
+	}
+	test.Contains(asked, "META")
+
+	clientStream := new(financeServicePB.MockMarketdata_DownloadHistoricalDataClient[interface{}])
+	clientStream.On("Recv", mock.Anything).Return(nil, io.EOF)
+	test.mdclient.On("DownloadHistoricalData", mock.Anything, mock.Anything).Return(clientStream, nil).Once()
+	_ = command.DownloadFinancialData(context.Background(), test.downloadMessage("oef-through-reuse"))
+	for _, symbol := range asked {
+		test.NotEqual("FB", strings.ToUpper(symbol))
+	}
+	test.Contains(asked, "META")
 }
 
 func (test *BacktestCommandTest) TestCreateFromETFDelistedHoldingStoresNothing() {

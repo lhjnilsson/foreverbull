@@ -427,6 +427,85 @@ func learnJoinedShareClass(ctx context.Context, fs *MarketdataServer, symbol str
 	classes.LearnIfJoined(symbol, hits)
 }
 
+type listingMemoKey struct{}
+
+type listingHit struct {
+	yahoo   string
+	ownerID string
+	err     error
+}
+
+type listingMemo struct {
+	mu  sync.Mutex
+	got map[string]listingHit
+}
+
+func withListingMemo(ctx context.Context) context.Context {
+	return context.WithValue(ctx, listingMemoKey{}, &listingMemo{got: map[string]listingHit{}})
+}
+
+// currentListing is the Yahoo ticker and the instrument an ISIN-backed
+// holding is fetched under. The file ticker is not a Yahoo request when
+// the current ticker differs. A search that fails is an error. An empty
+// search keeps the file ticker.
+func (fs *MarketdataServer) currentListing(ctx context.Context, symbol string, start time.Time, end *time.Time) (string, string, error) {
+	if memo, ok := ctx.Value(listingMemoKey{}).(*listingMemo); ok {
+		memo.mu.Lock()
+		hit, seen := memo.got[symbol]
+		memo.mu.Unlock()
+		if seen {
+			return hit.yahoo, hit.ownerID, hit.err
+		}
+	}
+	yahoo, owner, err := fs.lookupCurrentListing(ctx, symbol, start, end)
+	if memo, ok := ctx.Value(listingMemoKey{}).(*listingMemo); ok {
+		memo.mu.Lock()
+		if _, seen := memo.got[symbol]; !seen {
+			memo.got[symbol] = listingHit{yahoo: yahoo, ownerID: owner, err: err}
+		}
+		memo.mu.Unlock()
+	}
+	return yahoo, owner, err
+}
+
+func (fs *MarketdataServer) lookupCurrentListing(ctx context.Context, symbol string, start time.Time, end *time.Time) (string, string, error) {
+	if fs.pgx == nil {
+		return symbol, "", nil
+	}
+	inst, knownErr := (&repository.Instruments{Conn: fs.pgx}).Overlapping(ctx, symbol, start, end)
+	if knownErr != nil && !errors.Is(knownErr, pgx.ErrNoRows) && !errors.Is(knownErr, repository.ErrAmbiguousSymbol) {
+		log.Error().Err(knownErr).Str("symbol", symbol).Str("step", "read ticker alias").
+			Msg("historical data download failed: couldn't read ticker history")
+		return "", "", tickerHistoryError(symbol)
+	}
+	if inst == nil || strings.TrimSpace(inst.ISIN) == "" {
+		return symbol, "", nil
+	}
+	found, searchErr := fs.marketdata.SearchAsset(ctx, inst.ISIN)
+	if searchErr != nil {
+		log.Error().Err(searchErr).Str("symbol", symbol).Str("isin", inst.ISIN).
+			Msg("historical data download failed: the current ticker could not be resolved")
+		return "", "", internalDownloadError(symbol, "current ticker", searchErr)
+	}
+	// A hit for another instrument, or one with no ISIN, is not this holding.
+	// A hit for this holding whose ticker is not a symbol we can ask for
+	// is a failure: falling back to the file ticker would ask Yahoo about
+	// a retired name such as FB.
+	if len(found) > 0 && found[0] != nil &&
+		strings.EqualFold(strings.TrimSpace(found[0].GetISIN()), inst.ISIN) {
+		// OpenFIGI writes one share class with a slash (BRK/B). Only
+		// that shape becomes the dash form Yahoo is asked for (BRK-B).
+		yahoo, ok := mapping.YahooFromOpenFIGI(found[0].GetSymbol())
+		if !ok || !ticker.Valid(yahoo) {
+			log.Warn().Str("symbol", symbol).Str("provider_symbol", ticker.Logged(found[0].GetSymbol())).
+				Msg("openfigi returned a ticker outside the symbol pattern")
+			return "", "", downloadFailedError(symbol)
+		}
+		return yahoo, inst.ID, nil
+	}
+	return symbol, "", nil
+}
+
 func (fs *MarketdataServer) downloadSymbol(
 	ctx context.Context,
 	sender *downloadSender,
@@ -456,7 +535,16 @@ func (fs *MarketdataServer) downloadSymbol(
 		return nil
 	}
 
-	asset, err := fs.marketdata.GetAsset(ctx, symbol)
+	// An ISIN-backed holding is fetched under the current ticker on every
+	// provider. Metadata comes from Yahoo, so the file ticker is not sent
+	// there: FB would be answered as the ProShares ETF.
+	yahooSymbol, ownerID, resolveErr := fs.currentListing(ctx, symbol, start, end)
+	if resolveErr != nil {
+		failSymbol(ctx, sender, rsp, resolveErr)
+		return nil
+	}
+
+	asset, err := fs.marketdata.GetAsset(ctx, yahooSymbol)
 	if err != nil {
 		if errors.Is(err, marketdata.ErrNoIdentity) {
 			// A retry can't help: the provider can't identify the
@@ -519,7 +607,6 @@ func (fs *MarketdataServer) downloadSymbol(
 	}
 
 	storeSymbol := asset.Symbol
-	ownerID := ""
 	// The provider may answer for another ticker than the one asked, such as
 	// a renamed company's current one (FB answered as META), and the bars are
 	// then fetched and stored under that ticker. It is named as a later
@@ -1154,9 +1241,35 @@ func (fs *MarketdataServer) DownloadHistoricalData(req *servicePb.DownloadHistor
 	if err != nil {
 		return err
 	}
+	start := internal_pb.DateToTime(req.GetStartDate())
+	var end *time.Time
+	if req.GetEndDate() != nil {
+		e := internal_pb.DateToTime(req.GetEndDate())
+		end = &e
+	}
+	ctx = withListingMemo(ctx)
+	ask := make([]string, 0, len(symbols))
+	for _, symbol := range symbols {
+		yahoo, _, resolveErr := fs.currentListing(ctx, symbol, start, end)
+		if resolveErr != nil {
+			continue
+		}
+		ask = append(ask, yahoo)
+	}
+	if warm, ok := fs.marketdata.(interface {
+		WarmTickers(context.Context, []string) error
+	}); ok {
+		if err := warm.WarmTickers(ctx, ask); err != nil {
+			// The batch is a head start. A failed batch is logged and each
+			// symbol's own lookup still runs, so the user hears that
+			// symbol's sentence rather than this error.
+			log.Error().Err(err).Msg("openfigi ticker batch failed; each symbol is checked on its own")
+		}
+	}
 	// Before any asset or bar is stored, and before a later ticker is asked.
-	// A suffix refuses even when the quote lookup fails.
-	listed, _, err := marketdata.RefuseListed(ctx, provider, req.GetProfile(), symbols, "")
+	// The current ticker is asked, so a retired file ticker is not. A suffix
+	// refuses even when the quote lookup fails.
+	listed, _, err := marketdata.RefuseListed(ctx, provider, req.GetProfile(), ask, "")
 	if sentence, ok := downloadMarketSentence(listed, err); ok {
 		return status.Error(codes.FailedPrecondition, sentence)
 	}
@@ -1164,12 +1277,6 @@ func (fs *MarketdataServer) DownloadHistoricalData(req *servicePb.DownloadHistor
 		return status.Error(codes.FailedPrecondition, err.Error())
 	}
 
-	start := internal_pb.DateToTime(req.GetStartDate())
-	var end *time.Time
-	if req.GetEndDate() != nil {
-		e := internal_pb.DateToTime(req.GetEndDate())
-		end = &e
-	}
 	if req.GetSessionCutoff() != nil {
 		asOf, err := sessionCutoffAsOf(req.GetSessionCutoff())
 		if err != nil {

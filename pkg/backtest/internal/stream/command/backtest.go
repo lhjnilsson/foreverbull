@@ -199,7 +199,11 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 	// Before the asset lookup, the instrument rows, and the backtest row.
 	// The ETF path picks the benchmark, so a refused benchmark is reported
 	// rather than handed back as a file the user can edit.
-	if err := refuseCreateMarkets(ctx, command.BacktestName, command.Provider, command.Profile, benchmark, symbols, true, true); err != nil {
+	marketSymbols, err := tickersForMarkets(ctx, command.BacktestName, symbols, memberISINBySymbol(result.Aliases))
+	if err != nil {
+		return err
+	}
+	if err := refuseCreateMarkets(ctx, command.BacktestName, command.Provider, command.Profile, benchmark, marketSymbols, true, true); err != nil {
 		return err
 	}
 	db := msg.MustGet(stream.DBDep).(*pgxpool.Pool)
@@ -520,6 +524,23 @@ func teachStoredJoinedShareClasses(ctx context.Context, db *pgxpool.Pool, client
 		return nil
 	}
 	return teachJoinedShareClasses(ctx, client, isinBySymbol)
+}
+
+// isinByStoredSymbol is the ISIN asset_symbol gives each symbol on the
+// download window. A symbol with no row is left out. More than one
+// instrument is an error: the download does not pick one.
+func isinByStoredSymbol(ctx context.Context, db *pgxpool.Pool, symbols []string, start time.Time, end *time.Time) (map[string]string, error) {
+	out := make(map[string]string)
+	for _, symbol := range symbols {
+		isin, err := finance.SymbolHasInstrument(ctx, db, symbol, start, end)
+		if err != nil {
+			return nil, err
+		}
+		if isin != "" {
+			out[symbol] = isin
+		}
+	}
+	return out, nil
 }
 
 // memberISINBySymbol is the snapshot ISIN of a ticker that belongs to one
@@ -894,6 +915,37 @@ func instrumentNames(snaps []universe.Snapshot) map[string]string {
 	return names
 }
 
+// tickersForMarkets replaces an ISIN-backed file ticker with the current
+// listing before Yahoo is asked. The file ticker is not a Yahoo request.
+func tickersForMarkets(ctx context.Context, name string, symbols []string, isinBySymbol map[string]string) ([]string, error) {
+	screen := finance.CurrentIdentityScreen()
+	if screen == nil {
+		return symbols, nil
+	}
+	out := make([]string, 0, len(symbols))
+	seen := make(map[string]struct{}, len(symbols))
+	for _, symbol := range symbols {
+		ask := symbol
+		if isin := strings.TrimSpace(isinBySymbol[symbol]); isin != "" {
+			current, err := screen.CurrentTicker(ctx, isin)
+			ask, err = finance.ListingTicker(name, symbol, current, err)
+			if err != nil {
+				return nil, err
+			}
+		}
+		key := strings.ToUpper(strings.TrimSpace(ask))
+		if key == "" {
+			continue
+		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, ask)
+	}
+	return out, nil
+}
+
 // screenTickers runs the FIGI gate for an explicit ticker list. A nil
 // screen is the unit-test path; the process sets one before it serves.
 func screenTickers(ctx context.Context, name string, symbols []string, start time.Time, role usercopy.Role) error {
@@ -1047,12 +1099,14 @@ func DownloadFinancialData(ctx context.Context, msg stream.Message) error {
 	if err != nil {
 		return fmt.Errorf("error listing ingest symbols: %w", err)
 	}
+	startDate := b.Periods[0].StartDate
+	endDate := b.Periods[len(b.Periods)-1].EndDate
 	// asset_symbol was written at create, before this download. A restart
 	// has an empty Classes, so the joined ticker is taught again from the
 	// stored ISIN before the listing check asks the provider.
-	startDate := b.Periods[0].StartDate
-	endDate := b.Periods[len(b.Periods)-1].EndDate
-	if err := teachStoredJoinedShareClasses(ctx, db, financeClient, symbols, pb.DateToTime(startDate), pb.DateToTime(endDate)); err != nil {
+	windowStart := pb.DateToTime(startDate)
+	windowEnd := pb.DateToTime(endDate)
+	if err := teachStoredJoinedShareClasses(ctx, db, financeClient, symbols, windowStart, windowEnd); err != nil {
 		return err
 	}
 	if count := finance.DownloadSymbolCount(symbols); count > finance.MaxDownloadSymbols {
@@ -1066,12 +1120,21 @@ func DownloadFinancialData(ctx context.Context, msg stream.Message) error {
 	if err := finance.ValidatePriceSource(provider, b.GetProfile()); err != nil {
 		return fmt.Errorf("price source: %w", err)
 	}
-	// Before the cutoff notice, the price download, and any bar. A refused
-	// symbol is not retried and its later ticker is not looked up.
-	if err := discardRefusedMarkets(ctx, backtests, command.BacktestName, backtestID, provider, b.GetProfile(), b.GetBenchmark(), memberSymbols(symbols, b.GetBenchmark())); err != nil {
+	// Before the cutoff notice, the price download, and any bar. The current
+	// ticker is asked, so a retired file ticker is not. A refused symbol is
+	// not retried and its later ticker is not looked up.
+	members := memberSymbols(symbols, b.GetBenchmark())
+	isins, err := isinByStoredSymbol(ctx, db, members, windowStart, &windowEnd)
+	if err != nil {
 		return err
 	}
-
+	marketMembers, err := tickersForMarkets(ctx, command.BacktestName, members, isins)
+	if err != nil {
+		return err
+	}
+	if err := discardRefusedMarkets(ctx, backtests, command.BacktestName, backtestID, provider, b.GetProfile(), b.GetBenchmark(), marketMembers); err != nil {
+		return err
+	}
 	period, err := readClosedPeriod(ctx, msg, backtests, command.BacktestName, backtestID,
 		pb.DateToTime(startDate), pb.DateToTime(endDate))
 	if err != nil {

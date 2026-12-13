@@ -246,6 +246,12 @@ func renameMetadata(t *testing.T) *supplier.MockMarketdata {
 	md.On("SearchAsset", mock.Anything, renameMetaISIN).Return([]*pb.Asset{{
 		Symbol: "META", Name: "Meta Platforms", ISIN: renameMetaISIN,
 	}}, nil).Maybe()
+	// This fixture's current ticker for the other company is still NNN, so
+	// the download asks for NNN. FB is a later alias, not the one OpenFIGI
+	// names here.
+	md.On("SearchAsset", mock.Anything, otherISIN).Return([]*pb.Asset{{
+		Symbol: "NNN", Name: "Other Corp", ISIN: otherISIN,
+	}}, nil).Maybe()
 	return md
 }
 
@@ -457,9 +463,8 @@ func TestStooqAndAlpacaCurrentTickerCoversTheRename(t *testing.T) {
 	}
 }
 
-// An FB bar after Meta's window, with no later company holding FB, is not
-// a series. The download names the ticker and the day and stores nothing,
-// including the bar that did fall in the window.
+// The current ticker is META, and this feed has no META bars. The download
+// does not ask for FB in its place. The symbol fails and nothing is stored.
 func TestFBBarOutsideEveryWindowStoresNothing(t *testing.T) {
 	gap := renameQuote{"2022-03-01", 7, 8, 6, 7.5, 1005}
 	quotes := map[string][]renameQuote{"FB": {metaBefore, gap}}
@@ -486,7 +491,7 @@ func TestFBBarOutsideEveryWindowStoresNothing(t *testing.T) {
 			require.Len(t, stream.sent, 1)
 			msg := stream.sent[0]
 			require.Equal(t, servicePb.DownloadHistoricalDataResponse_STATUS_ERROR, msg.GetStatus())
-			require.Equal(t, "no ticker window covers FB on 2022-03-01", msg.GetError())
+			require.Equal(t, "no price data for FB", msg.GetError())
 			var bars, mapped int
 			require.NoError(t, pool.QueryRow(context.Background(),
 				`SELECT count(*) FROM ohlc WHERE provider = $1`, provider).Scan(&bars))

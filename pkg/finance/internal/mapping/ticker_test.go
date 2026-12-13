@@ -110,3 +110,12 @@ func TestJoinedTickerComesFromTheISINListing(t *testing.T) {
 	require.Equal(t, "BRKB", Stored("BRKB"))
 	require.Equal(t, "VOD.L", Stored("VOD.L"))
 }
+
+// A space is a stored share class, not an OpenFIGI slash. Rewriting it
+// to BRK-B would mean the slash-only check was dropped.
+func TestYahooFromOpenFIGILeavesASpaceAlone(t *testing.T) {
+	t.Parallel()
+	got, ok := YahooFromOpenFIGI("BRK B")
+	require.True(t, ok)
+	require.Equal(t, "BRK B", got)
+}

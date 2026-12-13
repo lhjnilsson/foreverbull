@@ -210,6 +210,10 @@ func TestDownloadSymbolLooksUpLaterTickerOnlyOnNoBars(t *testing.T) {
 
 			meta := supplier.NewMockMarketdata(t)
 			meta.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
+			// The stored current ticker is still FB, so the price request stays
+			// on FB. A second search, when the bars are missing, can name META.
+			meta.On("SearchAsset", mock.Anything, renamedISIN).
+				Return([]*pb.Asset{{Symbol: "FB", Name: "Facebook", ISIN: renamedISIN}}, nil).Once()
 			meta.On("SearchAsset", mock.Anything, renamedISIN).
 				Return([]*pb.Asset{{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: renamedISIN}}, nil).Maybe()
 			meta.On("GetAsset", mock.Anything, "META").
@@ -246,7 +250,7 @@ func TestDownloadSymbolLooksUpLaterTickerOnlyOnNoBars(t *testing.T) {
 				require.Nil(t, blocked)
 			}
 			bars.AssertNumberOfCalls(t, "GetOHLC", len(tc.answers)+lookupCalls(tc.wantLookup))
-			meta.AssertNumberOfCalls(t, "SearchAsset", lookupCalls(tc.wantLookup))
+			meta.AssertNumberOfCalls(t, "SearchAsset", 1+lookupCalls(tc.wantLookup))
 
 			if tc.wantStatus == servicePb.DownloadHistoricalDataResponse_STATUS_UNSPECIFIED {
 				require.Empty(t, stream.sent, "nothing is reported for a symbol that stopped with the download")
@@ -347,6 +351,7 @@ func TestDownloadSymbolWithNothingToFetchSkipsTheFetchAndTheLookup(t *testing.T)
 	storeRenamedFB(t, pool)
 
 	meta := supplier.NewMockMarketdata(t)
+	meta.On("SearchAsset", mock.Anything, renamedISIN).Return([]*pb.Asset{{Symbol: "FB", Name: "Facebook", ISIN: renamedISIN}}, nil)
 	meta.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
 	bars := &emptyRangeBars{MockMarketdata: supplier.NewMockMarketdata(t)}
 
@@ -359,7 +364,7 @@ func TestDownloadSymbolWithNothingToFetchSkipsTheFetchAndTheLookup(t *testing.T)
 	require.Nil(t, blocked)
 	require.Equal(t, 1, bars.asked)
 	bars.AssertNotCalled(t, "GetOHLC", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
-	meta.AssertNotCalled(t, "SearchAsset", mock.Anything, mock.Anything)
+	meta.AssertNumberOfCalls(t, "SearchAsset", 1)
 	require.Len(t, stream.sent, 1)
 	require.Equal(t, "FB", stream.sent[0].GetSymbol())
 	require.Equal(t, servicePb.DownloadHistoricalDataResponse_STATUS_OK, stream.sent[0].GetStatus())
@@ -369,4 +374,168 @@ func TestDownloadSymbolWithNothingToFetchSkipsTheFetchAndTheLookup(t *testing.T)
 		`SELECT count(*) FROM asset_symbol WHERE symbol = 'META'`).Scan(&aliases))
 	require.Zero(t, stored)
 	require.Zero(t, aliases)
+}
+
+// A current ticker that is not a symbol the download can ask for is a
+// failure. The file ticker is not used in its place.
+func TestDownloadRejectsAnInvalidCurrentTicker(t *testing.T) {
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(context.Background(), environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, repository.Recreate(context.Background(), pool))
+	storeRenamedFB(t, pool)
+
+	meta := supplier.NewMockMarketdata(t)
+	meta.On("SearchAsset", mock.Anything, renamedISIN).Return([]*pb.Asset{{
+		Symbol: "META\nX", Name: "Berkshire", ISIN: renamedISIN,
+	}}, nil)
+	bars := supplier.NewMockMarketdata(t)
+	stream := &countingStream{}
+	fs := NewMarketdataServer(pool, meta)
+	start := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 6, 30, 0, 0, 0, 0, time.UTC)
+	blocked := fs.downloadSymbol(context.Background(), newDownloadSender(stream, func() {}), "FB", start, &end, "yahoo", "",
+		repository.Asset{Conn: pool}, repository.OHLC{Conn: pool}, bars)
+	require.Nil(t, blocked)
+	require.Len(t, stream.sent, 1)
+	require.Equal(t, servicePb.DownloadHistoricalDataResponse_STATUS_ERROR, stream.sent[0].GetStatus())
+	require.Contains(t, stream.sent[0].GetError(), "FB")
+	require.NotContains(t, stream.sent[0].GetError(), "META\nX")
+	meta.AssertNotCalled(t, "GetAsset", mock.Anything, mock.Anything)
+	bars.AssertNotCalled(t, "GetOHLC", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	var assets int
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(*) FROM asset`).Scan(&assets))
+	require.Zero(t, assets)
+}
+
+// OpenFIGI's slash share class is asked for in Yahoo's dash form.
+func TestDownloadUsesTheYahooShareClassSpelling(t *testing.T) {
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(context.Background(), environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	for _, tc := range []struct {
+		open, yahoo, file, isin string
+	}{
+		{open: "BRK/B", yahoo: "BRK-B", file: "BRKB", isin: "US0846707026"},
+		{open: "BF/B", yahoo: "BF-B", file: "BFB", isin: "US1156372096"},
+		{open: "ABCDE/B", yahoo: "ABCDE-B", file: "ABCDEB", isin: "US0000000001"},
+		{open: "BRK/A", yahoo: "BRK-A", file: "BRKA", isin: "US0000000003"},
+	} {
+		t.Run(tc.yahoo, func(t *testing.T) {
+			require.NoError(t, repository.Recreate(context.Background(), pool))
+			instruments := repository.Instruments{Conn: pool}
+			_, err := instruments.Store(context.Background(), tc.isin, "Share Class")
+			require.NoError(t, err)
+			_, err = pool.Exec(context.Background(), `
+				INSERT INTO asset_symbol (isin, symbol, from_date, to_date)
+				VALUES ($1, $2, '2015-01-01'::date, NULL)`, tc.isin, tc.file)
+			require.NoError(t, err)
+			meta := supplier.NewMockMarketdata(t)
+			meta.On("SearchAsset", mock.Anything, tc.isin).Return([]*pb.Asset{{
+				Symbol: tc.open, Name: "Share Class", ISIN: tc.isin,
+			}}, nil)
+			meta.On("GetAsset", mock.Anything, tc.yahoo).Return(&pb.Asset{
+				Symbol: tc.yahoo, Name: "Share Class", ISIN: tc.isin,
+			}, nil)
+			bars := supplier.NewMockMarketdata(t)
+			bars.On("GetOHLC", mock.Anything, tc.yahoo, mock.Anything, mock.Anything).Return([]*pb.OHLC{{
+				Timestamp: timestamppb.New(time.Date(2015, 6, 3, 0, 0, 0, 0, time.UTC)),
+				Open:      10, High: 11, Low: 9, Close: 10.5, Volume: 1000,
+			}}, nil)
+			stream := &countingStream{}
+			start := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
+			end := time.Date(2026, 6, 30, 0, 0, 0, 0, time.UTC)
+			blocked := NewMarketdataServer(pool, meta).downloadSymbol(context.Background(), newDownloadSender(stream, func() {}),
+				tc.file, start, &end, "yahoo", "", repository.Asset{Conn: pool}, repository.OHLC{Conn: pool}, dividendFree{bars})
+			require.Nil(t, blocked)
+			require.Len(t, stream.sent, 1)
+			require.Equal(t, servicePb.DownloadHistoricalDataResponse_STATUS_OK, stream.sent[0].GetStatus(), stream.sent[0].GetError())
+			meta.AssertNotCalled(t, "GetAsset", mock.Anything, tc.open)
+			var stored int
+			require.NoError(t, pool.QueryRow(context.Background(),
+				`SELECT count(*) FROM asset WHERE symbol = $1`, tc.yahoo).Scan(&stored))
+			require.Equal(t, 1, stored)
+			var mapped, instrument string
+			require.NoError(t, pool.QueryRow(context.Background(), `
+				SELECT symbol, instrument_id FROM provider_symbol WHERE provider = 'yahoo'`).Scan(&mapped, &instrument))
+			require.Equal(t, tc.yahoo, mapped)
+			require.Equal(t, tc.isin, instrument)
+		})
+	}
+}
+
+// A slash that is not one OpenFIGI share class is not rewritten, and the
+// file ticker is not asked instead.
+func TestDownloadRejectsASlashThatIsNotAShareClass(t *testing.T) {
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(context.Background(), environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	for _, current := range []string{
+		"A/B/C", "../x", "BRK/", "/B", "BRK/BBB",
+		"ABCDEF/B", "BRK/C", "BRK/BB", "brk/b", "META/X", "BRK B",
+	} {
+		t.Run(current, func(t *testing.T) {
+			require.NoError(t, repository.Recreate(context.Background(), pool))
+			storeRenamedFB(t, pool)
+			meta := supplier.NewMockMarketdata(t)
+			meta.On("SearchAsset", mock.Anything, renamedISIN).Return([]*pb.Asset{{
+				Symbol: current, Name: "Share Class", ISIN: renamedISIN,
+			}}, nil)
+			bars := supplier.NewMockMarketdata(t)
+			stream := &countingStream{}
+			start := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
+			end := time.Date(2026, 6, 30, 0, 0, 0, 0, time.UTC)
+			blocked := NewMarketdataServer(pool, meta).downloadSymbol(context.Background(), newDownloadSender(stream, func() {}),
+				"FB", start, &end, "yahoo", "", repository.Asset{Conn: pool}, repository.OHLC{Conn: pool}, dividendFree{bars})
+			require.Nil(t, blocked)
+			require.Len(t, stream.sent, 1)
+			require.Equal(t, servicePb.DownloadHistoricalDataResponse_STATUS_ERROR, stream.sent[0].GetStatus())
+			require.Contains(t, stream.sent[0].GetError(), "FB")
+			require.NotContains(t, stream.sent[0].GetError(), current)
+			meta.AssertNotCalled(t, "GetAsset", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// Metadata comes from Yahoo for every provider. Stooq asks for the current
+// ticker, and no FB asset is stored.
+func TestDownloadOnStooqUsesTheCurrentTicker(t *testing.T) {
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(context.Background(), environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, repository.Recreate(context.Background(), pool))
+	storeRenamedFB(t, pool)
+
+	meta := supplier.NewMockMarketdata(t)
+	meta.On("SearchAsset", mock.Anything, renamedISIN).Return([]*pb.Asset{{
+		Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: renamedISIN,
+	}}, nil)
+	meta.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{
+		Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: renamedISIN,
+	}, nil)
+	bars := supplier.NewMockMarketdata(t)
+	bars.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return([]*pb.OHLC{{
+		Timestamp: timestamppb.New(time.Date(2015, 6, 3, 0, 0, 0, 0, time.UTC)),
+		Open:      10, High: 11, Low: 9, Close: 10.5, Volume: 1000,
+	}}, nil)
+	stream := &countingStream{}
+	fs := NewMarketdataServer(pool, meta)
+	start := time.Date(2015, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 6, 30, 0, 0, 0, 0, time.UTC)
+	blocked := fs.downloadSymbol(context.Background(), newDownloadSender(stream, func() {}), "FB", start, &end, "stooq", "",
+		repository.Asset{Conn: pool}, repository.OHLC{Conn: pool}, bars)
+	require.Nil(t, blocked)
+	require.Len(t, stream.sent, 1)
+	require.Equal(t, servicePb.DownloadHistoricalDataResponse_STATUS_OK, stream.sent[0].GetStatus(), stream.sent[0].GetError())
+	meta.AssertNotCalled(t, "GetAsset", mock.Anything, "FB")
+	bars.AssertNotCalled(t, "GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything)
+	var fbAsset, metaBars int
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(*) FROM asset WHERE symbol = 'FB'`).Scan(&fbAsset))
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(*) FROM ohlc WHERE provider = 'stooq' AND symbol = 'META'`).Scan(&metaBars))
+	require.Zero(t, fbAsset)
+	require.Equal(t, 1, metaBars)
 }

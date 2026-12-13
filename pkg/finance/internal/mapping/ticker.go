@@ -152,6 +152,23 @@ func Stored(symbol string) string {
 	return symbol
 }
 
+// YahooFromOpenFIGI turns one OpenFIGI share class into the dash form
+// Yahoo is asked for. The root and the class letter are the same rule as
+// separatedShareClass, and the separator is only a slash: BRK/B becomes
+// BRK-B. A symbol with no slash is returned unchanged. Any other slash
+// is refused.
+func YahooFromOpenFIGI(symbol string) (string, bool) {
+	symbol = strings.TrimSpace(symbol)
+	if !strings.Contains(symbol, "/") {
+		return symbol, true
+	}
+	m := separatedShareClass.FindStringSubmatch(symbol)
+	if m == nil || symbol != m[1]+"/"+m[2] {
+		return symbol, false
+	}
+	return m[1] + "-" + m[2], true
+}
+
 // Yahoo is the ticker Yahoo is asked for. A separated share class uses a
 // dash (BRK-B). A joined ticker uses a dash only when c was taught it.
 // Other tickers are only upper-cased.

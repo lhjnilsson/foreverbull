@@ -95,6 +95,103 @@ func (s *screenNotAsked) ScreenTickers(_ context.Context, _ string, symbols []st
 	return errors.New("the identity screen ran")
 }
 
+func (s *screenNotAsked) CurrentTicker(context.Context, string) (string, error) {
+	return "", errors.New("the identity screen ran")
+}
+
+// quietScreen passes the holdings check. CurrentTicker is the answer
+// tickersForMarkets has to turn into a sentence.
+type quietScreen struct {
+	ticker string
+	err    error
+}
+
+func (quietScreen) ScreenHolding(context.Context, string, string, string, string) error { return nil }
+func (quietScreen) ScreenHoldings(context.Context, string, []usercopy.HoldingLine) error {
+	return nil
+}
+func (quietScreen) ScreenTicker(context.Context, string, string, time.Time, usercopy.Role) error {
+	return nil
+}
+func (quietScreen) ScreenTickers(context.Context, string, []string, time.Time, usercopy.Role) error {
+	return nil
+}
+func (s quietScreen) CurrentTicker(context.Context, string) (string, error) {
+	return s.ticker, s.err
+}
+
+func (test *BacktestCommandTest) TestCreateHidesAnUpstreamTickerFailure() {
+	undo := financepkg.SetIdentityScreen(quietScreen{
+		err: errors.New("api.openfigi.com: something went wrong upstream"),
+	})
+	defer undo()
+	err := test.createOneHolding("raw-ticker", "AAPL", "US0378331005")
+	test.Require().EqualError(err, usercopy.IdentityRequestRejected("raw-ticker", "AAPL"))
+	test.NotContains(err.Error(), "something went wrong")
+	test.assertNothingStored("raw-ticker")
+}
+
+func (test *BacktestCommandTest) TestCreateRejectsACurrentTickerItCannotAskFor() {
+	undo := financepkg.SetIdentityScreen(quietScreen{ticker: "META\nX"})
+	defer undo()
+	err := test.createOneHolding("slash-ticker", "AAPL", "US0378331005")
+	test.Require().EqualError(err, usercopy.NoIdentity("slash-ticker", "AAPL", usercopy.RoleHolding, "AAPL", ""))
+	test.NotContains(err.Error(), "META\nX")
+	test.NotContains(err.Error(), "openfigi returned")
+	test.assertNothingStored("slash-ticker")
+}
+
+func (test *BacktestCommandTest) TestCreateAsksYahooForTheOpenFIGIShareClass() {
+	for _, tc := range []struct {
+		open, yahoo, isin string
+	}{
+		{open: "BRK/B", yahoo: "BRK-B", isin: "US0846707026"},
+		{open: "BF/B", yahoo: "BF-B", isin: "US1156372096"},
+	} {
+		test.Run(tc.yahoo, func() {
+			test.etfscraper = new(dependency.MockETFScraper)
+			var asked []string
+			restore := financepkg.SetQuoteReader(func(_ context.Context, _, _, symbol string) (financepkg.Quote, error) {
+				asked = append(asked, strings.ToUpper(symbol))
+				return financepkg.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+			})
+			defer restore()
+			undo := financepkg.SetIdentityScreen(quietScreen{ticker: tc.open})
+			defer undo()
+			err := test.createOneHolding("class-"+tc.yahoo, "BRKB", tc.isin)
+			test.Require().NoError(err)
+			test.Contains(asked, tc.yahoo)
+			test.NotContains(asked, tc.open)
+		})
+	}
+}
+
+func (test *BacktestCommandTest) createOneHolding(name, symbol, isin string) error {
+	message := new(stream.MockMessage)
+	message.On("ParsePayload", &bs.CreateBacktestFromETFCommand{}).Return(nil).Run(func(args mock.Arguments) {
+		payload := args.Get(0).(*bs.CreateBacktestFromETFCommand)
+		payload.BacktestName = name
+		payload.ETFName = "iShares S&P 100"
+		payload.StartDate = "2024-01-01"
+		payload.EndDate = "2024-03-31"
+		payload.Provider = "yahoo"
+	})
+	message.On("MustGet", stream.DBDep).Return(test.db)
+	message.On("MustGet", dependency.GetMarketdataClient).Return(test.mdclient)
+	message.On("MustGet", dependency.GetETFScraper).Return(test.etfscraper)
+	allowCalendar(message)
+	start := test.date("2024-01-01")
+	end := test.date("2024-03-31")
+	seed := test.date("2023-12-31")
+	holding := dependency.Asset{Symbol: symbol, Name: "Example", AssetType: "Equity", ISIN: isin}
+	test.etfscraper.On("ListSnapshotDates", "iShares S&P 100", start, end).Return([]time.Time{start}, nil)
+	test.etfscraper.On("ListSnapshotDates", "iShares S&P 100", test.date("2023-10-01"), start).Return([]time.Time{seed}, nil)
+	test.etfscraper.On("GetSnapshot", "iShares S&P 100", seed).Return([]dependency.Asset{holding}, nil)
+	test.etfscraper.On("GetSnapshot", "iShares S&P 100", start).Return([]dependency.Asset{holding}, nil)
+	test.etfscraper.On("GetBenchmark", "iShares S&P 100").Return("SPY", nil)
+	return command.CreateBacktestFromETF(context.Background(), message)
+}
+
 func (test *BacktestCommandTest) TestCreateRefusesWhenTheFirstPeriodHasNoStart() {
 	var asked []string
 	restore := financepkg.SetQuoteReader(func(_ context.Context, _, _, symbol string) (financepkg.Quote, error) {
