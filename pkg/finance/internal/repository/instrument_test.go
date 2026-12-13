@@ -78,7 +78,7 @@ func (test *InstrumentTests) TestStoreMissingISIN() {
 func (test *InstrumentTests) TestStoreDoesNotMergeByName() {
 	fb, err := test.instruments.Store(context.TODO(), metaISIN, "Meta Platforms Inc")
 	test.Require().NoError(err)
-	other, err := test.instruments.Store(context.TODO(), "US1234567890", "Meta Platforms Inc")
+	other, err := test.instruments.Store(context.TODO(), "US1234567899", "Meta Platforms Inc")
 	test.Require().NoError(err)
 	test.NotEqual(fb.ID, other.ID)
 	test.NotEqual(fb.ISIN, other.ISIN)
@@ -93,7 +93,7 @@ func (test *InstrumentTests) TestStoreDoesNotMergeByName() {
 	got, err := test.instruments.Get(context.TODO(), metaISIN)
 	test.Require().NoError(err)
 	test.Equal(fb.ID, got.ID)
-	gotOther, err := test.instruments.Get(context.TODO(), "US1234567890")
+	gotOther, err := test.instruments.Get(context.TODO(), "US1234567899")
 	test.Require().NoError(err)
 	test.Equal(other.ID, gotOther.ID)
 }

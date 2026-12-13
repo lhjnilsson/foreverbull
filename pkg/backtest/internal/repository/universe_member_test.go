@@ -423,9 +423,9 @@ func (test *UniverseMemberTest) TestLastBarsGivesEachAliasItsISINsLastBar() {
 	open := func(s string) time.Time { return test.date(s).Add(13*time.Hour + 30*time.Minute) }
 	_, err := test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, evidence) VALUES
-		($1, 'yahoo', 'AAPL', '2026-01-01', 'migration'),
-		($2, 'yahoo', 'META', '2026-01-01', 'migration'),
-		($3, 'yahoo', 'MSFT', '2026-01-01', 'migration')`, aaplISIN, metaISIN, msftISIN)
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'AAPL', '2026-01-01', 'migration'),
+		((SELECT id FROM instrument WHERE id = $2 OR isin = $2), 'yahoo', 'META', '2026-01-01', 'migration'),
+		((SELECT id FROM instrument WHERE id = $3 OR isin = $3), 'yahoo', 'MSFT', '2026-01-01', 'migration')`, aaplISIN, metaISIN, msftISIN)
 	test.Require().NoError(err)
 	test.financeBars("yahoo", "AAPL", open("2026-03-30"), open("2026-03-31"), open("2026-04-30"))
 	// Yahoo stores the whole history of the renamed ISIN under META.
@@ -505,7 +505,7 @@ func (test *UniverseMemberTest) TestPeriodLastBarsReadsASymbolListByISINAndOwnBa
 	test.financeBars("stooq", "ABC", open("2026-04-20"))
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, evidence)
-		VALUES ($1, 'yahoo', 'META', '2026-01-01', 'migration')`, metaISIN)
+		VALUES ((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'META', '2026-01-01', 'migration')`, metaISIN)
 	test.Require().NoError(err)
 	// Yahoo stores the renamed ISIN under META. FB itself has no bars.
 	test.financeBars("yahoo", "META", open("2026-01-05"), open("2026-04-29"))
@@ -594,7 +594,7 @@ func (test *UniverseMemberTest) TestMemberAskedUnderTheOldTickerReadsTheInstrume
 	// outside every window.
 	_, err := test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, evidence)
-		VALUES ($1, 'yahoo', 'META', '2021-01-04', 'download')`, metaISIN)
+		VALUES ((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'META', '2021-01-04', 'download')`, metaISIN)
 	test.Require().NoError(err)
 
 	symbols, err := test.members.SymbolsAt(ctx, "meta-window", test.date("2021-08-02"))
@@ -616,7 +616,10 @@ func (test *UniverseMemberTest) TestMemberAskedUnderTheOldTickerReadsTheInstrume
 		 WHERE provider = 'yahoo' AND time <= $1
 		 GROUP BY instrument_id`, asOf).Scan(&instrumentID, &series)
 	test.Require().NoError(err)
-	test.Equal(metaISIN, instrumentID)
+	var storedID string
+	err = test.conn.QueryRow(ctx, `SELECT id FROM instrument WHERE isin = $1`, metaISIN).Scan(&storedID)
+	test.Require().NoError(err)
+	test.Equal(storedID, instrumentID)
 	test.Equal(len(asked), series)
 
 	later, err := financebars.New(test.conn).List(ctx, "yahoo", []string{"META"}, open("2021-11-15"), 20)

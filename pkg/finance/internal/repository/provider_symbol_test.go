@@ -28,7 +28,22 @@ func (test *InstrumentTests) storeBar(ctx context.Context, symbol string, day ti
 	test.Require().NoError(test.ohlc.Store(ctx, "yahoo", symbol, at, close, close+1, close-1, close, 100))
 }
 
+func (test *InstrumentTests) id(ctx context.Context, key string) string {
+	if key == "" {
+		return ""
+	}
+	var id string
+	err := test.conn.QueryRow(ctx, `
+		SELECT id FROM instrument WHERE id = $1 OR isin = $1
+		 ORDER BY (id = $1) DESC LIMIT 1`, key).Scan(&id)
+	if err != nil {
+		return key
+	}
+	return id
+}
+
 func (test *InstrumentTests) writeWindow(ctx context.Context, instrumentID, provider, symbol string, bars []*financepb.OHLC, windowTo *time.Time) error {
+	instrumentID = test.id(ctx, instrumentID)
 	tx, err := test.conn.Begin(ctx)
 	if err != nil {
 		return err
@@ -41,6 +56,7 @@ func (test *InstrumentTests) writeWindow(ctx context.Context, instrumentID, prov
 }
 
 func (test *InstrumentTests) mapDownloaded(ctx context.Context, instrumentID, asked, provider, symbol string, bars []*financepb.OHLC) error {
+	instrumentID = test.id(ctx, instrumentID)
 	tx, err := test.conn.Begin(ctx)
 	if err != nil {
 		return err
@@ -56,9 +72,9 @@ func (test *InstrumentTests) TestBackfillWritesAnOpenRowAndClosesTheOldTicker() 
 	ctx := context.Background()
 	_, err := test.instruments.Store(ctx, metaISIN, "Meta")
 	test.Require().NoError(err)
-	_, err = test.instruments.Store(ctx, "US0000000001", "Clean")
+	_, err = test.instruments.Store(ctx, "US0000000010", "Clean")
 	test.Require().NoError(err)
-	test.storeSymbol(ctx, "US0000000001", "AAA", test.date(2021, 1, 4), time.Time{})
+	test.storeSymbol(ctx, "US0000000010", "AAA", test.date(2021, 1, 4), time.Time{})
 	test.storeBar(ctx, "AAA", test.date(2021, 1, 4), 10)
 	test.storeBar(ctx, "AAA", test.date(2021, 1, 5), 11)
 
@@ -74,22 +90,22 @@ func (test *InstrumentTests) TestBackfillWritesAnOpenRowAndClosesTheOldTicker() 
 	var evidence string
 	err = test.conn.QueryRow(ctx, `
 		SELECT to_date, evidence FROM provider_symbol
-		 WHERE instrument_id = $1 AND symbol = 'AAA'`, "US0000000001").Scan(&aaaTo, &evidence)
+		 WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1) AND symbol = 'AAA'`, "US0000000010").Scan(&aaaTo, &evidence)
 	test.Require().NoError(err)
 	test.Nil(aaaTo)
 	test.Equal("migration", evidence)
 
 	var fbTo, metaTo *time.Time
 	err = test.conn.QueryRow(ctx, `
-		SELECT to_date FROM provider_symbol WHERE instrument_id = $1 AND symbol = 'FB'`, metaISIN).Scan(&fbTo)
+		SELECT to_date FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1) AND symbol = 'FB'`, metaISIN).Scan(&fbTo)
 	test.Require().NoError(err)
 	test.Require().NotNil(fbTo)
 	test.Equal("2022-06-09", fbTo.Format(time.DateOnly))
 	err = test.conn.QueryRow(ctx, `
-		SELECT to_date FROM provider_symbol WHERE instrument_id = $1 AND symbol = 'META'`, metaISIN).Scan(&metaTo)
+		SELECT to_date FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1) AND symbol = 'META'`, metaISIN).Scan(&metaTo)
 	test.Require().NoError(err)
 	test.Nil(metaTo)
-	bars, err := test.ohlc.InstrumentBars(ctx, "yahoo", metaISIN, test.date(2022, 6, 8), test.date(2022, 6, 9))
+	bars, err := test.ohlc.InstrumentBars(ctx, "yahoo", test.id(ctx, metaISIN), test.date(2022, 6, 8), test.date(2022, 6, 9))
 	test.Require().NoError(err)
 	test.Require().Len(bars, 2)
 	test.InDelta(100, bars[0].GetClose(), 0.0001)
@@ -110,7 +126,7 @@ func (test *InstrumentTests) TestDownloadMappingIgnoresTheRequestEndAndRefusesAS
 	var from string
 	var to *time.Time
 	err = test.conn.QueryRow(ctx, `
-		SELECT from_date::text, to_date FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&from, &to)
+		SELECT from_date::text, to_date FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&from, &to)
 	test.Require().NoError(err)
 	test.Equal("2021-01-04", from)
 	test.Nil(to)
@@ -124,7 +140,7 @@ func (test *InstrumentTests) TestDownloadMappingIgnoresTheRequestEndAndRefusesAS
 	err = test.writeWindow(ctx, metaISIN, "yahoo", "FB", []*financepb.OHLC{test.bar("FB", first, 9)}, nil)
 	var overlap *repository.ProviderOverlapError
 	test.Require().ErrorAs(err, &overlap)
-	test.Equal(metaISIN, overlap.InstrumentID)
+	test.Equal(test.id(ctx, metaISIN), overlap.InstrumentID)
 	test.Contains(overlap.Error(), "yahoo")
 	test.Contains(overlap.Error(), "FB")
 	test.Contains(overlap.Error(), "META")
@@ -145,10 +161,10 @@ func (test *InstrumentTests) TestInstrumentBarsDoNotMixTheOtherScale() {
 	test.storeBar(ctx, "META", test.date(2022, 6, 9), 180)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence) VALUES
-		($1, 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'download'),
-		($1, 'yahoo', 'META', '2022-06-09', NULL, 'download')`, metaISIN)
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'download'),
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'META', '2022-06-09', NULL, 'download')`, metaISIN)
 	test.Require().NoError(err)
-	bars, err := test.ohlc.InstrumentBars(ctx, "yahoo", metaISIN, test.date(2022, 6, 7), test.date(2022, 6, 9))
+	bars, err := test.ohlc.InstrumentBars(ctx, "yahoo", test.id(ctx, metaISIN), test.date(2022, 6, 7), test.date(2022, 6, 9))
 	test.Require().NoError(err)
 	test.Require().Len(bars, 2)
 	test.Equal("FB", bars[0].GetSymbol())
@@ -165,10 +181,10 @@ func (test *InstrumentTests) TestLaterISINCannotOverlapTheOldFBMapping() {
 	test.Require().NoError(err)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence)
-		VALUES ($1, 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'migration')`, metaISIN)
+		VALUES ((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'migration')`, metaISIN)
 	test.Require().NoError(err)
 	test.storeBar(ctx, "FB", test.date(2022, 6, 8), 100)
-	before, err := test.ohlc.InstrumentBars(ctx, "yahoo", metaISIN, test.date(2022, 6, 8), test.date(2022, 6, 8))
+	before, err := test.ohlc.InstrumentBars(ctx, "yahoo", test.id(ctx, metaISIN), test.date(2022, 6, 8), test.date(2022, 6, 8))
 	test.Require().NoError(err)
 	test.Require().Len(before, 1)
 
@@ -179,7 +195,7 @@ func (test *InstrumentTests) TestLaterISINCannotOverlapTheOldFBMapping() {
 		[]*financepb.OHLC{test.bar("FB", test.date(2022, 6, 9), 1)}, nil)
 	test.Require().NoError(err)
 
-	after, err := test.ohlc.InstrumentBars(ctx, "yahoo", metaISIN, test.date(2022, 6, 8), test.date(2022, 6, 8))
+	after, err := test.ohlc.InstrumentBars(ctx, "yahoo", test.id(ctx, metaISIN), test.date(2022, 6, 8), test.date(2022, 6, 8))
 	test.Require().NoError(err)
 	test.Require().Len(after, 1)
 	test.InDelta(before[0].GetClose(), after[0].GetClose(), 0.0001)
@@ -198,8 +214,8 @@ func (test *InstrumentTests) TestRescaleKeepsTheOldTickersReturns() {
 	test.storeBar(ctx, "META", day3, 22)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence) VALUES
-		($1, 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'download'),
-		($1, 'yahoo', 'META', '2022-06-09', NULL, 'download')`, metaISIN)
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'download'),
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'META', '2022-06-09', NULL, 'download')`, metaISIN)
 	test.Require().NoError(err)
 	// The stored META close on the comparison day moves from 20 to 10.
 	err = test.ohlc.Sync(ctx, "yahoo", "META", day1, &day3, func(time.Time, *time.Time) ([]*financepb.OHLC, error) {
@@ -238,7 +254,7 @@ func (test *InstrumentTests) TestDownloadMappingMovesTheStartEarlier() {
 	var from string
 	var n int
 	err = test.conn.QueryRow(ctx, `
-		SELECT count(*), min(from_date)::text FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&n, &from)
+		SELECT count(*), min(from_date)::text FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&n, &from)
 	test.Require().NoError(err)
 	test.Equal(1, n)
 	test.Equal("2021-01-04", from)
@@ -281,7 +297,7 @@ func (test *InstrumentTests) TestBackfillLeavesACrossWindowBarUnmapped() {
 	test.Contains(logged, "META")
 	test.Contains(logged, "2022-06-08")
 	var n int
-	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&n)
+	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&n)
 	test.Require().NoError(err)
 	test.Zero(n)
 }
@@ -305,7 +321,7 @@ func (test *InstrumentTests) TestBackfillLeavesAMappedYahooSeriesUnchanged() {
 	var toDate *time.Time
 	err = test.conn.QueryRow(ctx, `
 		SELECT symbol, from_date::text, to_date, evidence
-		  FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&symbol, &fromDate, &toDate, &evidence)
+		  FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&symbol, &fromDate, &toDate, &evidence)
 	test.Require().NoError(err)
 
 	var buf bytes.Buffer
@@ -317,14 +333,14 @@ func (test *InstrumentTests) TestBackfillLeavesAMappedYahooSeriesUnchanged() {
 	test.NotContains(buf.String(), `"level":"error"`)
 
 	var n int
-	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&n)
+	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&n)
 	test.Require().NoError(err)
 	test.Equal(1, n)
 	var afterSymbol, afterFrom, afterEvidence string
 	var afterTo *time.Time
 	err = test.conn.QueryRow(ctx, `
 		SELECT symbol, from_date::text, to_date, evidence
-		  FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&afterSymbol, &afterFrom, &afterTo, &afterEvidence)
+		  FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&afterSymbol, &afterFrom, &afterTo, &afterEvidence)
 	test.Require().NoError(err)
 	test.Equal(symbol, afterSymbol)
 	test.Equal(fromDate, afterFrom)
@@ -345,7 +361,7 @@ func (test *InstrumentTests) TestBackfillConflictLeavesThatInstrumentUnmapped() 
 	test.Require().NoError(err)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence)
-		VALUES ($1, 'yahoo', 'FB', '2012-05-18', NULL, 'migration')`, metaISIN)
+		VALUES ((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2012-05-18', NULL, 'migration')`, metaISIN)
 	test.Require().NoError(err)
 	test.storeSymbol(ctx, next, "FB", test.date(2022, 6, 9), time.Time{})
 	test.storeBar(ctx, "FB", test.date(2022, 6, 9), 40)
@@ -357,13 +373,13 @@ func (test *InstrumentTests) TestBackfillConflictLeavesThatInstrumentUnmapped() 
 
 	test.Require().NoError(repository.BackfillProviderSymbols(ctx, test.conn))
 	logged := buf.String()
-	test.Contains(logged, next)
+	test.Contains(logged, test.id(ctx, next))
 	test.Contains(logged, "conflicted")
 	var n int
-	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = $1`, next).Scan(&n)
+	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, next).Scan(&n)
 	test.Require().NoError(err)
 	test.Zero(n)
-	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&n)
+	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&n)
 	test.Require().NoError(err)
 	test.Equal(1, n)
 }
@@ -381,11 +397,11 @@ func (test *InstrumentTests) TestBackfillKeepsEachCompanysOwnFBBars() {
 	test.storeBar(ctx, "FB", test.date(2022, 6, 9), 40)
 	test.Require().NoError(repository.BackfillProviderSymbols(ctx, test.conn))
 
-	metaBars, err := test.ohlc.InstrumentBars(ctx, "yahoo", metaISIN, test.date(2022, 6, 8), test.date(2022, 6, 9))
+	metaBars, err := test.ohlc.InstrumentBars(ctx, "yahoo", test.id(ctx, metaISIN), test.date(2022, 6, 8), test.date(2022, 6, 9))
 	test.Require().NoError(err)
 	test.Require().Len(metaBars, 1)
 	test.InDelta(100, metaBars[0].GetClose(), 0.0001)
-	nextBars, err := test.ohlc.InstrumentBars(ctx, "yahoo", next, test.date(2022, 6, 8), test.date(2022, 6, 9))
+	nextBars, err := test.ohlc.InstrumentBars(ctx, "yahoo", test.id(ctx, next), test.date(2022, 6, 8), test.date(2022, 6, 9))
 	test.Require().NoError(err)
 	test.Require().Len(nextBars, 1)
 	test.InDelta(40, nextBars[0].GetClose(), 0.0001)
@@ -404,9 +420,9 @@ func (test *InstrumentTests) TestRescaleDoesNotTouchAnotherCompanysRows() {
 	test.storeBar(ctx, "FB", test.date(2022, 6, 10), 22)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence) VALUES
-		($1, 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'download'),
-		($1, 'yahoo', 'META', '2022-06-09', NULL, 'download'),
-		($2, 'yahoo', 'FB', '2022-06-09', NULL, 'download')`, metaISIN, next)
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'download'),
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'META', '2022-06-09', NULL, 'download'),
+		((SELECT id FROM instrument WHERE id = $2 OR isin = $2), 'yahoo', 'FB', '2022-06-09', NULL, 'download')`, metaISIN, next)
 	test.Require().NoError(err)
 	day := test.date(2022, 6, 9)
 	end := test.date(2022, 6, 10)
@@ -437,8 +453,8 @@ func (test *InstrumentTests) TestRescaleOfTheOldTickerLeavesTheNewTicker() {
 	test.storeBar(ctx, "META", day3, 40)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence) VALUES
-		($1, 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'download'),
-		($1, 'yahoo', 'META', '2022-06-09', NULL, 'download')`, metaISIN)
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2012-05-18', '2022-06-09', 'download'),
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'META', '2022-06-09', NULL, 'download')`, metaISIN)
 	test.Require().NoError(err)
 	err = test.ohlc.Sync(ctx, "yahoo", "FB", day1, &day2, func(time.Time, *time.Time) ([]*financepb.OHLC, error) {
 		return []*financepb.OHLC{test.bar("FB", day1, 5), test.bar("FB", day2, 5.5)}, nil
@@ -466,8 +482,8 @@ func (test *InstrumentTests) TestStooqSplitKeepsTheOldTickersReturnsAndTheJoin()
 	test.Require().NoError(test.ohlc.Store(ctx, "stooq", "META", at(day3), 121, 122, 120, 121, 100))
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence) VALUES
-		($1, 'stooq', 'FB', '2012-05-18', '2022-06-09', 'download'),
-		($1, 'stooq', 'META', '2022-06-09', NULL, 'download')`, metaISIN)
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'stooq', 'FB', '2012-05-18', '2022-06-09', 'download'),
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'stooq', 'META', '2022-06-09', NULL, 'download')`, metaISIN)
 	test.Require().NoError(err)
 	err = test.ohlc.Sync(ctx, "stooq", "META", day1, &day3, func(time.Time, *time.Time) ([]*financepb.OHLC, error) {
 		return []*financepb.OHLC{test.bar("META", day3, 60.5)}, nil
@@ -495,7 +511,7 @@ func (test *InstrumentTests) TestRefusedSyncLeavesNoMapping() {
 	err = test.ohlc.SyncSourceThen(ctx, "stooq", "META", day, &day, func(time.Time, *time.Time) ([]*financepb.OHLC, error) {
 		return []*financepb.OHLC{bar}, nil
 	}, nil, func(ctx context.Context, tx pgx.Tx) error {
-		if err := repository.WriteWindowMapping(ctx, tx, metaISIN, "stooq", "META", []*financepb.OHLC{bar}, nil); err != nil {
+		if err := repository.WriteWindowMapping(ctx, tx, test.id(ctx, metaISIN), "stooq", "META", []*financepb.OHLC{bar}, nil); err != nil {
 			return err
 		}
 		return errors.New("refuse after the mapping")
@@ -549,7 +565,7 @@ func (test *InstrumentTests) TestBarsBeforeTheFirstWindowMapToThatCompany() {
 	var from string
 	var to *time.Time
 	err = test.conn.QueryRow(ctx, `
-		SELECT from_date::text, to_date FROM provider_symbol WHERE instrument_id = $1 AND symbol = 'AAPL'`, apple).
+		SELECT from_date::text, to_date FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1) AND symbol = 'AAPL'`, apple).
 		Scan(&from, &to)
 	test.Require().NoError(err)
 	test.Equal("2021-01-04", from)
@@ -594,7 +610,7 @@ func (test *InstrumentTests) TestLaterTickerMappingStaysOnTheResolvedISIN() {
 	err = test.conn.QueryRow(ctx, `
 		SELECT instrument_id, from_date::text FROM provider_symbol WHERE symbol = 'META'`).Scan(&id, &from)
 	test.Require().NoError(err)
-	test.Equal(metaISIN, id)
+	test.Equal(test.id(ctx, metaISIN), id)
 	test.Equal("2021-06-01", from)
 
 	err = test.mapDownloaded(ctx, metaISIN, "FB", "yahoo", "META", []*financepb.OHLC{
@@ -604,7 +620,7 @@ func (test *InstrumentTests) TestLaterTickerMappingStaysOnTheResolvedISIN() {
 	test.Require().ErrorAs(err, &uncovered)
 	test.Require().EqualError(err, "no ticker window covers META on 2022-07-01")
 	var n int
-	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = $1`, next).Scan(&n)
+	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, next).Scan(&n)
 	test.Require().NoError(err)
 	test.Zero(n)
 }
@@ -622,7 +638,7 @@ func (test *InstrumentTests) TestLaterTickerKeepsBarsBeforeTheAskedWindow() {
 	var to *time.Time
 	err = test.conn.QueryRow(ctx, `
 		SELECT from_date::text, to_date FROM provider_symbol
-		 WHERE instrument_id = $1 AND symbol = 'META'`, metaISIN).Scan(&from, &to)
+		 WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1) AND symbol = 'META'`, metaISIN).Scan(&from, &to)
 	test.Require().NoError(err)
 	test.Equal("2021-01-04", from)
 	test.Nil(to)
@@ -642,7 +658,11 @@ func (test *InstrumentTests) TestLaterTickerFailsWhenAnotherCompanyHeldTheAskedT
 	})
 	var held *repository.HeldByError
 	test.Require().ErrorAs(err, &held)
-	test.Require().EqualError(err, "FB on 2021-01-04 is held by "+earlier+" and "+metaISIN)
+	left, right := test.id(ctx, earlier), test.id(ctx, metaISIN)
+	if right < left {
+		left, right = right, left
+	}
+	test.Require().EqualError(err, "FB on 2021-01-04 is held by "+left+" and "+right)
 	var n int
 	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol`).Scan(&n)
 	test.Require().NoError(err)
@@ -660,17 +680,21 @@ func (test *InstrumentTests) TestPreWindowClaimNamesAnotherCompanysMapping() {
 	test.storeSymbol(ctx, other, "FB", test.date(2022, 6, 9), time.Time{})
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence)
-		VALUES ($1, 'yahoo', 'FB', '2021-01-04', '2021-07-01', 'download')`, other)
+		VALUES ((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2021-01-04', '2021-07-01', 'download')`, other)
 	test.Require().NoError(err)
 	err = test.mapDownloaded(ctx, "", "FB", "yahoo", "FB", []*financepb.OHLC{
 		test.bar("FB", test.date(2021, 1, 4), 10),
 	})
 	var held *repository.HeldByError
 	test.Require().ErrorAs(err, &held)
-	test.Require().EqualError(err, "FB on 2021-01-04 is held by "+other+" and "+metaISIN)
+	left, right := test.id(ctx, other), test.id(ctx, metaISIN)
+	if right < left {
+		left, right = right, left
+	}
+	test.Require().EqualError(err, "FB on 2021-01-04 is held by "+left+" and "+right)
 	test.NotContains(err.Error(), "SQLSTATE")
 	var n int
-	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&n)
+	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&n)
 	test.Require().NoError(err)
 	test.Zero(n)
 }
@@ -681,18 +705,18 @@ func (test *InstrumentTests) TestWindowMappingClosesTheEarlierTicker() {
 	test.Require().NoError(err)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence)
-		VALUES ($1, 'yahoo', 'FB', '2012-05-18', NULL, 'download')`, metaISIN)
+		VALUES ((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2012-05-18', NULL, 'download')`, metaISIN)
 	test.Require().NoError(err)
 	test.Require().NoError(test.writeWindow(ctx, metaISIN, "yahoo", "META",
 		[]*financepb.OHLC{test.bar("META", test.date(2021, 10, 1), 40)}, nil))
 	var fbTo, metaFrom string
 	var metaTo *time.Time
 	err = test.conn.QueryRow(ctx, `
-		SELECT to_date::text FROM provider_symbol WHERE instrument_id = $1 AND symbol = 'FB'`, metaISIN).Scan(&fbTo)
+		SELECT to_date::text FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1) AND symbol = 'FB'`, metaISIN).Scan(&fbTo)
 	test.Require().NoError(err)
 	test.Equal("2021-10-01", fbTo)
 	err = test.conn.QueryRow(ctx, `
-		SELECT from_date::text, to_date FROM provider_symbol WHERE instrument_id = $1 AND symbol = 'META'`, metaISIN).
+		SELECT from_date::text, to_date FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1) AND symbol = 'META'`, metaISIN).
 		Scan(&metaFrom, &metaTo)
 	test.Require().NoError(err)
 	test.Equal("2021-10-01", metaFrom)
@@ -705,13 +729,13 @@ func (test *InstrumentTests) TestWindowMappingNamesAnOverlapItCannotClose() {
 	test.Require().NoError(err)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence)
-		VALUES ($1, 'yahoo', 'FB', '2022-06-08', '2022-06-09', 'download')`, metaISIN)
+		VALUES ((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2022-06-08', '2022-06-09', 'download')`, metaISIN)
 	test.Require().NoError(err)
 	err = test.writeWindow(ctx, metaISIN, "yahoo", "META",
 		[]*financepb.OHLC{test.bar("META", test.date(2022, 6, 8), 40)}, nil)
 	var overlap *repository.MappingOverlapError
 	test.Require().ErrorAs(err, &overlap)
-	test.Require().EqualError(err, "META overlaps FB for "+metaISIN+" on 2022-06-08")
+	test.Require().EqualError(err, "META overlaps FB for "+test.id(ctx, metaISIN)+" on 2022-06-08")
 	test.NotContains(err.Error(), "SQLSTATE")
 	var n int
 	err = test.conn.QueryRow(ctx, `SELECT count(*) FROM provider_symbol WHERE symbol = 'META'`).Scan(&n)

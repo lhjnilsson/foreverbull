@@ -1248,8 +1248,34 @@ func (fs *MarketdataServer) DownloadHistoricalData(req *servicePb.DownloadHistor
 		end = &e
 	}
 	ctx = withListingMemo(ctx)
+	var aliased map[string]struct{}
+	var aliasErr error
+	if fs.pgx != nil {
+		aliased, aliasErr = (&repository.Instruments{Conn: fs.pgx}).AliasedSymbols(ctx, symbols)
+		if aliasErr != nil {
+			// The batch read is the ticker history. A failure is that
+			// sentence for every symbol. The per-symbol lookup is not a
+			// fallback, and the database text stays in the log.
+			log.Error().Err(aliasErr).Msg("historical data download failed: couldn't read ticker history")
+		}
+	}
 	ask := make([]string, 0, len(symbols))
 	for _, symbol := range symbols {
+		if aliased != nil {
+			if _, ok := aliased[strings.ToUpper(strings.TrimSpace(symbol))]; !ok {
+				// No stored alias. The file ticker is the Yahoo ticker, and the
+				// per-symbol lookup would only learn that again.
+				if memo, ok := ctx.Value(listingMemoKey{}).(*listingMemo); ok {
+					memo.mu.Lock()
+					if _, seen := memo.got[symbol]; !seen {
+						memo.got[symbol] = listingHit{yahoo: symbol}
+					}
+					memo.mu.Unlock()
+				}
+				ask = append(ask, symbol)
+				continue
+			}
+		}
 		yahoo, _, resolveErr := fs.currentListing(ctx, symbol, start, end)
 		if resolveErr != nil {
 			continue
@@ -1304,6 +1330,12 @@ func (fs *MarketdataServer) DownloadHistoricalData(req *servicePb.DownloadHistor
 	var blocked *marketdata.BlockedError
 
 	sender := newDownloadSender(serverStream, cancel)
+	if aliasErr != nil {
+		for _, symbol := range symbols {
+			failSymbol(ctx, sender, &servicePb.DownloadHistoricalDataResponse{Symbol: symbol}, tickerHistoryError(symbol))
+		}
+		return sender.sendErr()
+	}
 	ctx = marketdata.WithRateLimitReport(ctx, func(provider string, waitSeconds int32) {
 		sender.send(&servicePb.DownloadHistoricalDataResponse{
 			RateLimit: &servicePb.DownloadHistoricalDataResponse_RateLimit{

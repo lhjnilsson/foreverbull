@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -462,7 +463,8 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETF() {
 	var instID, instISIN string
 	err = test.db.QueryRow(ctx, `SELECT id, isin FROM instrument WHERE isin=$1`, metaISIN).Scan(&instID, &instISIN)
 	test.Require().NoError(err)
-	test.Equal(metaISIN, instID)
+	test.True(strings.HasPrefix(instID, "ins_"), instID)
+	test.NotEqual(metaISIN, instID)
 	test.Equal(metaISIN, instISIN)
 
 	var n int64

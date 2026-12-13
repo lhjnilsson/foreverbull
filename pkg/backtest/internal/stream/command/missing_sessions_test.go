@@ -602,7 +602,14 @@ func (test *BacktestCommandTest) mapSymbol(instrumentID, provider, symbol, from,
 	if to != "" {
 		end = to
 	}
-	_, err := test.db.Exec(context.TODO(), `
+	var resolved string
+	err := test.db.QueryRow(context.TODO(), `
+		SELECT id FROM instrument WHERE id = $1 OR isin = $1
+		 ORDER BY (id = $1) DESC LIMIT 1`, instrumentID).Scan(&resolved)
+	if err == nil {
+		instrumentID = resolved
+	}
+	_, err = test.db.Exec(context.TODO(), `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence)
 		VALUES ($1, $2, $3, $4::date, $5::date, 'download')`,
 		instrumentID, provider, symbol, from, end)
