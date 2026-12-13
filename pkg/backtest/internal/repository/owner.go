@@ -169,7 +169,15 @@ func repointUniverse(ctx context.Context, conn postgres.Query) error {
 	if err := addBacktestID(ctx, conn, "universe_member", "backtest_name", true); err != nil {
 		return err
 	}
-	if err := auth.EnsurePrimaryKey(ctx, conn, "universe_member", "backtest_id", "isin", "from_date"); err != nil {
+	memberKey := []string{"backtest_id", "isin", "from_date"}
+	hasInstrument, err := auth.ColumnExists(ctx, conn, "universe_member", "instrument_id")
+	if err != nil {
+		return err
+	}
+	if hasInstrument {
+		memberKey = []string{"backtest_id", "instrument_id", "from_date"}
+	}
+	if err := auth.EnsurePrimaryKey(ctx, conn, "universe_member", memberKey...); err != nil {
 		return err
 	}
 	return replaceUniverseExclusion(ctx, conn)
@@ -264,14 +272,22 @@ func replaceUniverseExclusion(ctx context.Context, conn postgres.Query) error {
 			return err
 		}
 	}
-	_, err = conn.Exec(ctx, `
+	memberCol := "isin"
+	hasInstrument, err := auth.ColumnExists(ctx, conn, "universe_member", "instrument_id")
+	if err != nil {
+		return err
+	}
+	if hasInstrument {
+		memberCol = "instrument_id"
+	}
+	_, err = conn.Exec(ctx, fmt.Sprintf(`
 		ALTER TABLE universe_member
 			ADD CONSTRAINT universe_member_no_overlap
 			EXCLUDE USING gist (
 				backtest_id WITH =,
-				isin WITH =,
+				%s WITH =,
 				daterange(from_date, to_date, '[)') WITH &&
-			)`)
+			)`, memberCol))
 	if err != nil {
 		return fmt.Errorf("universe_member: exclusion: %w", err)
 	}

@@ -273,7 +273,7 @@ func (test *InstrumentTest) TestAssetSymbolRejectsOverlapAndAcceptsAdjacent() {
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO asset_symbol (isin, symbol, from_date)
 		VALUES ('US0000000000', 'ZZZ', '2020-01-01')`)
-	test.Require().ErrorContains(err, "asset_symbol_isin_fkey")
+	test.Require().ErrorContains(err, "has no instrument")
 }
 
 func (test *InstrumentTest) TestMigrateAssetSymbolLeavesOverlappingRows() {

@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"log"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -175,7 +176,11 @@ func migrateFinanceSchema(ctx context.Context, conn *pgxpool.Pool) error {
 	if err := MigrateProviderSymbol(ctx, conn); err != nil {
 		return err
 	}
-	if _, err := securitymaster.Migrate(ctx, conn); err != nil {
+	report, err := securitymaster.Migrate(ctx, conn)
+	if text := report.Text(); text != "" {
+		log.Printf("security master: %s", text)
+	}
+	if err != nil {
 		return err
 	}
 	return BackfillProviderSymbols(ctx, conn)

@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"log"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -157,7 +158,10 @@ func createIdentityTables(ctx context.Context, conn *pgxpool.Pool) error {
 	if err := MigrateUniverseMember(ctx, conn); err != nil {
 		return err
 	}
-	_, err := securitymaster.Migrate(ctx, conn)
+	report, err := securitymaster.Migrate(ctx, conn)
+	if text := report.Text(); text != "" {
+		log.Printf("security master: %s", text)
+	}
 	return err
 }
 
