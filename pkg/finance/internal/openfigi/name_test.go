@@ -56,6 +56,12 @@ func TestTypesMatch(t *testing.T) {
 	ok, err = TypesMatch("EQUITY", "ETP", "Mutual Fund")
 	require.NoError(t, err)
 	require.False(t, ok)
+	ok, err = TypesMatch("EQUITY", "REIT", "REIT")
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = TypesMatch("EQUITY", "Open-End Fund", "Mutual Fund")
+	require.NoError(t, err)
+	require.False(t, ok)
 	_, err = TypesMatch("INDEX", "Index", "Index")
 	require.Error(t, err)
 }
