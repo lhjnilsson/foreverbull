@@ -3,7 +3,6 @@ package openfigi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -42,5 +41,5 @@ func TestStaleNoMatchBeatsAnOlderOKDuringAnOutage(t *testing.T) {
 	ticker, _, err := resolver.CurrentTicker(context.Background(), "US0378331005")
 	require.ErrorIs(t, err, ErrNoMatch)
 	require.NotEqual(t, "AAPL", ticker)
-	require.False(t, errors.Is(err, ErrUnreachable))
+	require.NotErrorIs(t, err, ErrUnreachable)
 }

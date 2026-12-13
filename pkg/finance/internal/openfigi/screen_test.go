@@ -220,6 +220,7 @@ func newMappingServer(t *testing.T, down *bool, hits *int) *httptest.Server {
 		"TICKER|OEF|US":                    "testdata/oef.json",
 		"ID_ISIN|US30303M1027|US":          "testdata/isin_meta.json",
 		"ID_ISIN|US00507V1098|US":          "testdata/atvi_listed.json",
+		"ID_ISIN|US00507V1098|":            "testdata/atvi_listed.json",
 		"ID_ISIN|US00507V1098|US|unlisted": "testdata/atvi_unlisted.json",
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

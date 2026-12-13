@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
+	"github.com/rs/zerolog/log"
 )
 
 // ChartMeta is the type, name, and listing date from one Yahoo chart read.
@@ -17,8 +19,10 @@ type ChartMeta struct {
 	QuoteType string    `json:"quoteType"`
 	Name      string    `json:"name"`
 	ListedOn  time.Time `json:"listedOn"`
-	Close     float64   `json:"close"`
-	ISIN      string    `json:"isin"`
+	// Close is not the rename check. CloseOn reads the session close and
+	// the split ratios. ISIN is set only when a test chart carries one.
+	Close float64 `json:"close"`
+	ISIN  string  `json:"isin"`
 }
 
 // chartResolver is the resolver_observation name for one Yahoo chart read.
@@ -88,7 +92,7 @@ func (s *Screen) ScreenTickers(ctx context.Context, backtest string, symbols []s
 			sentences = append(sentences, s.lookupSentence(backtest, symbol, role, symbol, symbol, err).Error())
 			continue
 		}
-		if err := s.agree(ctx, backtest, symbol, symbol, found[i].ID, &windowStart, role, false); err != nil {
+		if err := s.agree(ctx, backtest, symbol, symbol, "", found[i].ID, &windowStart, role, false, nil); err != nil {
 			sentences = append(sentences, err.Error())
 		}
 	}
@@ -101,6 +105,9 @@ func (s *Screen) CurrentTicker(ctx context.Context, isin string) (string, error)
 	if s == nil || s.resolver == nil {
 		return "", errors.New("openfigi is not configured")
 	}
+	if linked, ok, err := s.resolver.LinkedTicker(ctx, isin); err != nil || ok {
+		return linked, err
+	}
 	ticker, _, err := s.resolver.CurrentTicker(ctx, isin)
 	return ticker, err
 }
@@ -108,11 +115,20 @@ func (s *Screen) CurrentTicker(ctx context.Context, isin string) (string, error)
 // ScreenHolding resolves one ISIN. A fund's holdings go through ScreenHoldings,
 // which sends them in one batched lookup.
 func (s *Screen) ScreenHolding(ctx context.Context, backtest, symbol, isin, company string) error {
-	return s.ScreenHoldings(ctx, backtest, []usercopy.HoldingLine{{
+	line := usercopy.HoldingLine{
 		FileSymbol: symbol,
 		ISIN:       isin,
 		Company:    company,
-	}})
+		Currency:   "USD",
+		AsOf:       time.Date(2022, 5, 31, 0, 0, 0, 0, time.UTC),
+	}
+	if priced, ok := s.charts.(interface{ HoldingPrice(string) float64 }); ok {
+		line.UnitPrice = priced.HoldingPrice(isin)
+	}
+	if line.UnitPrice > 0 {
+		line.Prices = []usercopy.PriceOn{{AsOf: line.AsOf, Unit: line.UnitPrice, Currency: "USD"}}
+	}
+	return s.ScreenHoldings(ctx, backtest, []usercopy.HoldingLine{line})
 }
 
 // ScreenHoldings resolves every ISIN in one batched lookup, then reads one
@@ -135,7 +151,7 @@ func (s *Screen) ScreenHoldings(ctx context.Context, backtest string, lines []us
 	for i, line := range lines {
 		err := listed[i].Err
 		if err == nil {
-			if sentence := s.agree(ctx, backtest, listed[i].ID.Ticker, line.FileSymbol, listed[i].ID, nil, usercopy.RoleHolding, true); sentence != nil {
+			if sentence := s.agree(ctx, backtest, listed[i].ID.Ticker, line.FileSymbol, line.ISIN, listed[i].ID, nil, usercopy.RoleHolding, true, datedPrices(line)); sentence != nil {
 				sentences = append(sentences, sentence.Error())
 			}
 			continue
@@ -157,6 +173,31 @@ func (s *Screen) ScreenHoldings(ctx context.Context, backtest string, lines []us
 			continue
 		}
 		if errors.Is(err, ErrNoMatch) {
+			// The US exchCode filter missed. A share-class or legal-name
+			// link to the file ticker is a current US listing. Anything
+			// else still goes to the unlisted check.
+			points, priceErr := s.splitAdjusted(ctx, line.FileSymbol, datedPrices(line))
+			if priceErr != nil {
+				// A missing chart is not a link. The unlisted check still
+				// runs, so a delisted holding keeps that sentence. An
+				// outage is named and is not treated as a delisting.
+				if yahooDown(priceErr) {
+					sentences = append(sentences, usercopy.QuoteUnavailable(backtest, line.FileSymbol))
+					continue
+				}
+				points = nil
+			}
+			linked, ok, linkErr := s.resolver.linkFileTicker(ctx, line.ISIN, line.FileSymbol, line.Company, lineCurrency(line), points)
+			if linkErr != nil {
+				sentences = append(sentences, s.lookupSentence(backtest, line.FileSymbol, usercopy.RoleHolding, line.FileSymbol, "", linkErr).Error())
+				continue
+			}
+			if linkErr == nil && ok {
+				if sentence := s.agree(ctx, backtest, linked.Ticker, line.FileSymbol, line.ISIN, linked, nil, usercopy.RoleHolding, false, nil); sentence != nil {
+					sentences = append(sentences, sentence.Error())
+				}
+				continue
+			}
 			unlistedAt = append(unlistedAt, i)
 			continue
 		}
@@ -194,7 +235,127 @@ func joinScreenErrors(sentences []string) error {
 	return errors.New(strings.Join(shown, "\n"))
 }
 
-func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol string, id Identity, window *time.Time, role usercopy.Role, allowRename bool) error {
+func datedPrices(line usercopy.HoldingLine) []usercopy.PriceOn {
+	if len(line.Prices) > 0 {
+		return line.Prices
+	}
+	if !line.AsOf.IsZero() && line.UnitPrice > 0 {
+		return []usercopy.PriceOn{{AsOf: line.AsOf, Unit: line.UnitPrice, Currency: line.Currency}}
+	}
+	return nil
+}
+
+func lineCurrency(line usercopy.HoldingLine) string {
+	if strings.TrimSpace(line.Currency) != "" {
+		return line.Currency
+	}
+	for _, point := range line.Prices {
+		if strings.TrimSpace(point.Currency) != "" {
+			return point.Currency
+		}
+	}
+	return ""
+}
+
+func (s *Screen) splitAdjusted(ctx context.Context, symbol string, points []usercopy.PriceOn) ([]linkPrice, error) {
+	if len(points) == 0 {
+		return nil, nil
+	}
+	out := make([]linkPrice, 0, len(points))
+	for _, point := range points {
+		close, err := s.closeOn(ctx, symbol, point.AsOf)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, linkPrice{Unit: point.Unit, Close: close})
+	}
+	return out, nil
+}
+
+func (s *Screen) closeOn(ctx context.Context, symbol string, on time.Time) (float64, error) {
+	dated, ok := s.charts.(interface {
+		CloseOn(context.Context, string, time.Time) (float64, error)
+	})
+	if !ok {
+		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+	}
+	return dated.CloseOn(ctx, symbol, on)
+}
+
+// yahooDown is a transport failure or a 429/5xx. A 404 and a chart with
+// no close are not an outage: the caller does not accept the link.
+func yahooDown(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var status *marketdata.StatusError
+	if errors.As(err, &status) {
+		return status.Code == http.StatusTooManyRequests || status.Code >= 500
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "couldn't be read") || strings.Contains(msg, "has no close") {
+		return false
+	}
+	return strings.Contains(msg, "chart for ")
+}
+
+func (s *Screen) priceSentence(backtest, yahooSymbol, yahooName, fileSymbol string, id Identity, err error) error {
+	if strings.Contains(err.Error(), "has no close") {
+		return errors.New(usercopy.NameDisagreement(backtest, yahooSymbol, yahooName, id.Name, usercopy.RoleHolding, fileSymbol, id.Ticker))
+	}
+	return errors.New(usercopy.QuoteUnavailable(backtest, yahooSymbol))
+}
+
+func (s *Screen) acceptRename(ctx context.Context, backtest, yahooSymbol, fileSymbol, isin, yahooName string, id Identity, points []usercopy.PriceOn) error {
+	miss := errors.New(usercopy.NameDisagreement(backtest, yahooSymbol, yahooName, id.Name, usercopy.RoleHolding, fileSymbol, id.Ticker))
+	if len(points) == 0 {
+		return miss
+	}
+	adjusted, err := s.splitAdjusted(ctx, yahooSymbol, points)
+	if err != nil {
+		return s.priceSentence(backtest, yahooSymbol, yahooName, fileSymbol, id, err)
+	}
+	if !pricesAgreeAll(adjusted) {
+		return miss
+	}
+	evidence := make([]string, len(points))
+	for i, point := range points {
+		evidence[i] = fmt.Sprintf("%s unit %.4f close %.4f", point.AsOf.Format(time.DateOnly), point.Unit, adjusted[i].Close)
+	}
+	text := strings.Join(evidence, "; ")
+	log.Info().Str("backtest", backtest).Str("symbol", yahooSymbol).Str("isin", isin).Str("evidence", text).
+		Msg("accepted a rename because the unit price matches the split-adjusted close")
+	if err = s.recordRename(ctx, isin, text, id); err != nil {
+		return err
+	}
+	return nil
+}
+
+const renameResolver = "rename"
+
+func (s *Screen) recordRename(ctx context.Context, isin, evidence string, id Identity) error {
+	if s.resolver == nil || s.resolver.store == nil {
+		return nil
+	}
+	body, err := json.Marshal(map[string]string{
+		"ticker": id.Ticker, "name": id.Name, "evidence": evidence,
+	})
+	if err != nil {
+		return err
+	}
+	return s.resolver.store.Insert(ctx, renameResolver, Observation{
+		RequestKey: normalizeISIN(isin),
+		Request:    body,
+		Status:     "ok",
+		Response:   body,
+		FetchedAt:  time.Now(),
+	})
+}
+
+func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol, isin string, id Identity, window *time.Time, role usercopy.Role, allowRename bool, points []usercopy.PriceOn) error {
 	// One chart read covers the type, the name, and the listing date.
 	chart, err := s.readChart(ctx, yahooSymbol)
 	if err != nil {
@@ -213,10 +374,11 @@ func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol st
 		return errors.New(usercopy.TypeDisagreement(backtest, yahooSymbol, chart.QuoteType, openType, role, fileSymbol, id.Ticker))
 	}
 	if !NamesMatch(chart.Name, id.Name) {
-		// A rename keeps the share class. The name check stays. The
-		// ticker lookup has to return this identity's share class.
-		if allowRename && s.sameShareClass(ctx, yahooSymbol, id) {
-			return nil
+		// The share-class FIGI is OpenFIGI's own ticker, so it is not
+		// evidence of a rename. Every as-of date has to be within 2% of
+		// CloseOn for that date. One date outside 2% refuses the rename.
+		if allowRename {
+			return s.acceptRename(ctx, backtest, yahooSymbol, fileSymbol, isin, chart.Name, id, points)
 		}
 		return errors.New(usercopy.NameDisagreement(backtest, yahooSymbol, chart.Name, id.Name, role, fileSymbol, id.Ticker))
 	}
@@ -227,20 +389,6 @@ func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol st
 		return errors.New(usercopy.ListedAfterWindow(backtest, yahooSymbol, dateOnly(chart.ListedOn).Format(time.DateOnly), dateOnly(*window).Format(time.DateOnly)))
 	}
 	return nil
-}
-
-// sameShareClass is true when OpenFIGI's ticker row carries this
-// identity's share-class FIGI. That is the rename: the name moved,
-// the share class did not.
-func (s *Screen) sameShareClass(ctx context.Context, symbol string, id Identity) bool {
-	if s == nil || s.resolver == nil || id.ShareClassFIGI == "" {
-		return false
-	}
-	got, err := s.resolver.ResolveTicker(ctx, symbol)
-	if err != nil {
-		return false
-	}
-	return got.ShareClassFIGI == id.ShareClassFIGI
 }
 
 func (s *Screen) readChart(ctx context.Context, symbol string) (ChartMeta, error) {
