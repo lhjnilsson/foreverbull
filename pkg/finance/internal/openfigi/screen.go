@@ -17,6 +17,8 @@ type ChartMeta struct {
 	QuoteType string    `json:"quoteType"`
 	Name      string    `json:"name"`
 	ListedOn  time.Time `json:"listedOn"`
+	Close     float64   `json:"close"`
+	ISIN      string    `json:"isin"`
 }
 
 // chartResolver is the resolver_observation name for one Yahoo chart read.
@@ -86,7 +88,7 @@ func (s *Screen) ScreenTickers(ctx context.Context, backtest string, symbols []s
 			sentences = append(sentences, s.lookupSentence(backtest, symbol, role, symbol, symbol, err).Error())
 			continue
 		}
-		if err := s.agree(ctx, backtest, symbol, symbol, found[i].ID, &windowStart, role); err != nil {
+		if err := s.agree(ctx, backtest, symbol, symbol, found[i].ID, &windowStart, role, false); err != nil {
 			sentences = append(sentences, err.Error())
 		}
 	}
@@ -133,7 +135,7 @@ func (s *Screen) ScreenHoldings(ctx context.Context, backtest string, lines []us
 	for i, line := range lines {
 		err := listed[i].Err
 		if err == nil {
-			if sentence := s.agree(ctx, backtest, listed[i].ID.Ticker, line.FileSymbol, listed[i].ID, nil, usercopy.RoleHolding); sentence != nil {
+			if sentence := s.agree(ctx, backtest, listed[i].ID.Ticker, line.FileSymbol, listed[i].ID, nil, usercopy.RoleHolding, true); sentence != nil {
 				sentences = append(sentences, sentence.Error())
 			}
 			continue
@@ -192,7 +194,7 @@ func joinScreenErrors(sentences []string) error {
 	return errors.New(strings.Join(shown, "\n"))
 }
 
-func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol string, id Identity, window *time.Time, role usercopy.Role) error {
+func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol string, id Identity, window *time.Time, role usercopy.Role, allowRename bool) error {
 	// One chart read covers the type, the name, and the listing date.
 	chart, err := s.readChart(ctx, yahooSymbol)
 	if err != nil {
@@ -211,6 +213,11 @@ func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol st
 		return errors.New(usercopy.TypeDisagreement(backtest, yahooSymbol, chart.QuoteType, openType, role, fileSymbol, id.Ticker))
 	}
 	if !NamesMatch(chart.Name, id.Name) {
+		// A rename keeps the share class. The name check stays. The
+		// ticker lookup has to return this identity's share class.
+		if allowRename && s.sameShareClass(ctx, yahooSymbol, id) {
+			return nil
+		}
 		return errors.New(usercopy.NameDisagreement(backtest, yahooSymbol, chart.Name, id.Name, role, fileSymbol, id.Ticker))
 	}
 	if window == nil {
@@ -220,6 +227,20 @@ func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol st
 		return errors.New(usercopy.ListedAfterWindow(backtest, yahooSymbol, dateOnly(chart.ListedOn).Format(time.DateOnly), dateOnly(*window).Format(time.DateOnly)))
 	}
 	return nil
+}
+
+// sameShareClass is true when OpenFIGI's ticker row carries this
+// identity's share-class FIGI. That is the rename: the name moved,
+// the share class did not.
+func (s *Screen) sameShareClass(ctx context.Context, symbol string, id Identity) bool {
+	if s == nil || s.resolver == nil || id.ShareClassFIGI == "" {
+		return false
+	}
+	got, err := s.resolver.ResolveTicker(ctx, symbol)
+	if err != nil {
+		return false
+	}
+	return got.ShareClassFIGI == id.ShareClassFIGI
 }
 
 func (s *Screen) readChart(ctx context.Context, symbol string) (ChartMeta, error) {
