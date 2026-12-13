@@ -97,7 +97,9 @@ func TestRehearsalMigratesAPopulatedDatabase(t *testing.T) {
 	hash1 := rehearsalHash(t, ctx, pool)
 	again, err := Migrate(ctx, pool)
 	require.NoError(t, err)
-	require.Equal(t, report.Text(), again.Text())
+	require.Contains(t, report.Text(), "elapsed: ")
+	require.Contains(t, again.Text(), "elapsed: ")
+	require.Equal(t, withoutElapsed(report.Text()), withoutElapsed(again.Text()))
 	require.Equal(t, hash1, rehearsalHash(t, ctx, pool))
 
 	require.NoError(t, Down(ctx, pool))
@@ -108,7 +110,8 @@ func TestRehearsalMigratesAPopulatedDatabase(t *testing.T) {
 
 	restored, err := Migrate(ctx, pool)
 	require.NoError(t, err)
-	require.Equal(t, report.Text(), restored.Text())
+	require.Contains(t, restored.Text(), "elapsed: ")
+	require.Equal(t, withoutElapsed(report.Text()), withoutElapsed(restored.Text()))
 	require.Equal(t, hash1, rehearsalHash(t, ctx, pool))
 
 	t.Logf("rehearsal elapsed: %s", elapsed.Round(time.Millisecond))
@@ -129,6 +132,126 @@ func mapCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tables ...s
 
 func rehearsalHash(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
 	t.Helper()
-	sum := sha256.Sum256([]byte(dumpIdentifiers(t, ctx, pool) + dumpLegacy(t, ctx, pool)))
+	body := dumpIdentifiers(t, ctx, pool) + dumpLegacy(t, ctx, pool) + dumpListings(t, ctx, pool) + dumpPins(t, ctx, pool)
+	sum := sha256.Sum256([]byte(body))
 	return fmt.Sprintf("%x", sum[:])
+}
+
+func dumpListings(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
+	t.Helper()
+	return mustText(t, ctx, pool, `
+		SELECT id::text || '|' || instrument_id || '|' || market || '|' || COALESCE(mic, '') || '|' || currency
+		       || '|' || COALESCE(price_unit, '') || '|' || valid_from::text || '|' || COALESCE(valid_to::text, '')
+		  FROM listing
+		 ORDER BY id`)
+}
+
+func dumpPins(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
+	t.Helper()
+	return mustText(t, ctx, pool, `
+		SELECT backtest_id || '|' || backtest_name || '|' || instrument_id || '|' || isin || '|' || as_of::text || '|' || listing_id::text
+		  FROM backtest_pin
+		 ORDER BY backtest_id, instrument_id, as_of`)
+}
+
+func schemaSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
+	t.Helper()
+	return strings.Join([]string{
+		mustText(t, ctx, pool, `
+			SELECT table_name || '|' || column_name || '|' || data_type || '|' || udt_name || '|' || is_nullable || '|' || COALESCE(column_default, '')
+			  FROM information_schema.columns
+			 WHERE table_schema = 'public'
+			 ORDER BY table_name, ordinal_position, column_name`),
+		mustText(t, ctx, pool, `
+			SELECT table_name || '|' || constraint_name || '|' || constraint_type
+			  FROM information_schema.table_constraints
+			 WHERE table_schema = 'public'
+			 ORDER BY table_name, constraint_name, constraint_type`),
+		mustText(t, ctx, pool, `
+			SELECT tablename || '|' || indexname || '|' || indexdef
+			  FROM pg_indexes
+			 WHERE schemaname = 'public'
+			 ORDER BY tablename, indexname`),
+	}, "\n")
+}
+
+func rehearsalOrphans(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	queries := []string{
+		`SELECT count(*) FROM asset_symbol a WHERE a.instrument_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM instrument i WHERE i.id = a.instrument_id)`,
+		`SELECT count(*) FROM universe_member m WHERE m.instrument_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM instrument i WHERE i.id = m.instrument_id)`,
+		`SELECT count(*) FROM listing l WHERE NOT EXISTS (SELECT 1 FROM instrument i WHERE i.id = l.instrument_id)`,
+		`SELECT count(*) FROM instrument_identifier d WHERE NOT EXISTS (SELECT 1 FROM instrument i WHERE i.id = d.instrument_id)`,
+		`SELECT count(*) FROM backtest_period_asset p WHERE p.instrument_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM instrument i WHERE i.id = p.instrument_id)`,
+		`SELECT count(*) FROM backtest_pin p WHERE NOT EXISTS (SELECT 1 FROM instrument i WHERE i.id = p.instrument_id)`,
+		`SELECT count(*) FROM backtest_pin p WHERE NOT EXISTS (SELECT 1 FROM listing l WHERE l.id = p.listing_id)`,
+		`SELECT count(*) FROM backtest_pin p WHERE NOT EXISTS (SELECT 1 FROM backtest b WHERE b.name = p.backtest_name)`,
+	}
+	for _, query := range queries {
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, query).Scan(&n), query)
+		require.Zero(t, n, query)
+	}
+}
+
+func TestRehearsalRoundTripWithPinsIsSchemaOnly(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	resetSecurityDB(t, ctx, pool)
+	require.NoError(t, execScript(ctx, pool, legacySchema))
+	require.NoError(t, execScript(ctx, pool, legacyRows))
+	require.NoError(t, execScript(ctx, pool, `
+		INSERT INTO backtest (name, benchmark) VALUES ('second', 'AAPL')`))
+
+	beforeSchema := schemaSnapshot(t, ctx, pool)
+	beforeLegacy := dumpLegacy(t, ctx, pool)
+	beforeObservations := dumpObservations(t, ctx, pool)
+
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+	first := rehearsalHash(t, ctx, pool)
+
+	var apple, other string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM instrument WHERE isin = 'US0378331005'`).Scan(&apple))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM instrument WHERE isin = 'US0000000002'`).Scan(&other))
+	var appleListing, otherListing int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM listing WHERE instrument_id = $1 ORDER BY id LIMIT 1`, apple).Scan(&appleListing))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM listing WHERE instrument_id = $1 ORDER BY id LIMIT 1`, other).Scan(&otherListing))
+	_, err = pool.Exec(ctx, `
+		INSERT INTO backtest_pin (backtest_id, backtest_name, instrument_id, isin, as_of, listing_id)
+		VALUES
+			('demo', 'demo', $1, 'US0378331005', '2021-01-04', $3),
+			('demo', 'demo', $1, 'US0378331005', '2021-06-30', $3),
+			('second', 'second', $2, 'US0000000002', '2021-01-04', $4),
+			('second', 'second', $2, 'US0000000002', '2021-06-30', $4)`,
+		apple, other, appleListing, otherListing)
+	require.NoError(t, err)
+	rehearsalOrphans(t, ctx, pool)
+
+	withPins := rehearsalHash(t, ctx, pool)
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+	require.Equal(t, withPins, rehearsalHash(t, ctx, pool))
+
+	require.NoError(t, Down(ctx, pool))
+	require.Equal(t, beforeSchema, schemaSnapshot(t, ctx, pool))
+	require.Equal(t, beforeLegacy, dumpLegacy(t, ctx, pool))
+	require.Equal(t, beforeObservations, dumpObservations(t, ctx, pool))
+
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+	require.Equal(t, first, rehearsalHash(t, ctx, pool))
+	require.Equal(t, beforeObservations, dumpObservations(t, ctx, pool))
+	rehearsalOrphans(t, ctx, pool)
+}
+
+func dumpObservations(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
+	t.Helper()
+	return mustText(t, ctx, pool, `
+		SELECT resolver || '|' || request_key || '|' || status || '|' || request::text || '|' || COALESCE(response::text, '') || '|' || (fetched_at AT TIME ZONE 'UTC')::text
+		  FROM resolver_observation
+		 ORDER BY resolver, request_key, fetched_at`)
 }
