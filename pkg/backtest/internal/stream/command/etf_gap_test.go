@@ -116,6 +116,30 @@ func TestLoadETFSnapshotsSeedsFromLastListingOnOrBeforeStart(t *testing.T) {
 	}
 }
 
+// The file's as-of is 29 November and the download date is 30 November.
+// Membership opens on 30 December. The price check uses 29 November.
+func TestPriceCheckUsesTheFileAsOfNotTheDownloadDate(t *testing.T) {
+	download := day(t, "2022-11-30")
+	fileAsOf := day(t, "2022-11-29")
+	start := day(t, "2022-12-30")
+	ge := dependency.Asset{
+		Symbol: "GE", Name: "GENERAL ELECTRIC", AssetType: "Equity",
+		ISIN: "US3696043013", UnitPrice: 85.97, Exchange: "NYSE",
+		HoldingsAsOf: fileAsOf,
+	}
+	scraper := gapScraper{
+		dates: []time.Time{download},
+		byDay: map[string][]dependency.Asset{"2022-11-30": {ge}},
+	}
+	snaps, err := loadETFSnapshots(scraper, gapETF, start, start)
+	require.NoError(t, err)
+	require.Len(t, snaps, 1)
+	require.Equal(t, start, snaps[0].AsOf)
+	require.Equal(t, fileAsOf, snaps[0].PricedOn)
+	require.Equal(t, fileAsOf, priceDate(snaps[0]))
+	require.NotEqual(t, download, priceDate(snaps[0]))
+}
+
 // A stock that joins in January is not a member before the as-of that first
 // lists it, for a 2020-01-01 start. With only month-ends that is 2020-01-31;
 // with a mid-January as-of (a cached file) it is that day. It is a member from

@@ -537,12 +537,92 @@ func TestParseProductDataHoldings(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "20251231", asOf)
 	require.Equal(t, []Asset{{
-		Symbol:    "AAPL",
-		Name:      "APPLE INC",
-		Sector:    "Information Technology",
-		AssetType: "Equity",
-		ISIN:      "US0378331005",
+		Symbol:       "AAPL",
+		Name:         "APPLE INC",
+		Sector:       "Information Technology",
+		AssetType:    "Equity",
+		ISIN:         "US0378331005",
+		HoldingsAsOf: testDate(t, "2025-12-31"),
 	}}, assets)
+}
+
+func TestParseProductDataUsesTheFileAsOfWhenTheDownloadDateDiffers(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{
+		"componentsByNameMap": {"holdings": {"containersByNameMap": {"all": {"dataPointsByNameMap": {
+			"asOfDate": {"value": 20221129},
+			"ticker": {"value": ["GE"]},
+			"issueName": {"value": ["GENERAL ELECTRIC"]},
+			"sectorName": {"value": ["Industrials"]},
+			"assetClass": {"value": ["Equity"]},
+			"isin": {"value": ["US3696043013"]}
+		}}}}}
+	}`)
+	downloaded := testDate(t, "2022-11-30")
+	assets, _, err := parseProductDataHoldings(body, "iShares S&P 100", downloaded, false)
+	require.NoError(t, err)
+	require.Equal(t, testDate(t, "2022-11-29"), assets[0].HoldingsAsOf)
+	require.False(t, assets[0].HoldingsAsOf.Equal(downloaded))
+}
+
+func TestParseProductDataMissingAsOfIsRefused(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{
+		"componentsByNameMap": {"holdings": {"containersByNameMap": {"all": {"dataPointsByNameMap": {
+			"ticker": {"value": ["GE"]},
+			"issueName": {"value": ["GENERAL ELECTRIC"]},
+			"sectorName": {"value": ["Industrials"]},
+			"assetClass": {"value": ["Equity"]},
+			"isin": {"value": ["US3696043013"]}
+		}}}}}
+	}`)
+	downloaded := testDate(t, "2022-11-30")
+	_, _, err := parseProductDataHoldings(body, "iShares S&P 100", downloaded, false)
+	require.EqualError(t, err, "The iShares S&P 100 holdings list downloaded for 2022-11-30 has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.")
+	require.NotContains(t, err.Error(), "holdings as-of is missing")
+
+	bad := []byte(`{
+		"componentsByNameMap": {"holdings": {"containersByNameMap": {"all": {"dataPointsByNameMap": {
+			"asOfDate": {"value": "not-a-date"},
+			"ticker": {"value": ["GE"]},
+			"issueName": {"value": ["GENERAL ELECTRIC"]},
+			"sectorName": {"value": ["Industrials"]},
+			"assetClass": {"value": ["Equity"]},
+			"isin": {"value": ["US3696043013"]}
+		}}}}}
+	}`)
+	_, _, err = parseProductDataHoldings(bad, "iShares S&P 100", downloaded, false)
+	require.EqualError(t, err, "The iShares S&P 100 holdings list downloaded for 2022-11-30 has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.")
+	require.NotContains(t, err.Error(), "parsing time")
+}
+
+// GetSnapshot is the error CreateBacktestFromETF returns to the CLI.
+// parseHoldingsAsOf's raw text is replaced before that return.
+func TestGetSnapshotMissingAsOfReachesTheCLIAsTheUserSentence(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{
+		"componentsByNameMap": {"holdings": {"containersByNameMap": {"all": {"dataPointsByNameMap": {
+			"ticker": {"value": ["GE"]},
+			"issueName": {"value": ["GENERAL ELECTRIC"]},
+			"sectorName": {"value": ["Industrials"]},
+			"assetClass": {"value": ["Equity"]},
+			"isin": {"value": ["US3696043013"]}
+		}}}}}
+	}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	scraper := &ISharesETFLoopup{
+		products: map[string]string{"iShares S&P 100": srv.URL},
+		cache:    &fsSnapshotCache{dir: t.TempDir()},
+		client:   srv.Client(),
+	}
+	downloaded := testDate(t, "2022-11-30")
+	_, err := scraper.GetSnapshot("iShares S&P 100", downloaded)
+	require.EqualError(t, err, "The iShares S&P 100 holdings list downloaded for 2022-11-30 has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.")
+	require.NotContains(t, err.Error(), "holdings as-of is missing")
 }
 
 func TestGetSnapshotRejectsMismatchedProductDataAsOf(t *testing.T) {
@@ -749,7 +829,7 @@ func TestRecordedOEF2015HoldingsContainFB(t *testing.T) {
 	}
 	require.Equal(t, Asset{
 		Symbol: "FB", Name: "FACEBOOK CLASS A  INC", Sector: "Information Technology",
-		AssetType: "Equity", ISIN: "US30303M1027",
+		AssetType: "Equity", ISIN: "US30303M1027", HoldingsAsOf: asOf,
 	}, fb)
 }
 
@@ -763,7 +843,7 @@ func TestRecordedIVV2022HoldingsContainATVI(t *testing.T) {
 	require.Equal(t, "20220630", published)
 	require.Equal(t, []Asset{{
 		Symbol: "ATVI", Name: "ACTIVISION BLIZZARD INC", Sector: "Communication",
-		AssetType: "Equity", ISIN: "US00507V1098",
+		AssetType: "Equity", ISIN: "US00507V1098", HoldingsAsOf: asOf,
 	}}, assets)
 }
 
@@ -914,11 +994,12 @@ func TestGetSnapshotWalksBackNullProductData(t *testing.T) {
 	assets, err := scraper.GetSnapshot("iShares S&P 100", testDate(t, "2022-07-31"))
 	require.NoError(t, err)
 	require.Equal(t, []Asset{{
-		Symbol:    "AAPL",
-		Name:      "APPLE INC",
-		Sector:    "",
-		AssetType: "Equity",
-		ISIN:      "US0378331005",
+		Symbol:       "AAPL",
+		Name:         "APPLE INC",
+		Sector:       "",
+		AssetType:    "Equity",
+		ISIN:         "US0378331005",
+		HoldingsAsOf: testDate(t, "2022-07-29"),
 	}}, assets)
 	mu.Lock()
 	require.Equal(t, []string{"20220731", "20220730", "20220729"}, asOfs)

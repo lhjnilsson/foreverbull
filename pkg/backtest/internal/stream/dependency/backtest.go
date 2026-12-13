@@ -51,9 +51,13 @@ type Asset struct {
 	// NeedsPlace is an exchange name that is not in the map. OpenFIGI
 	// is asked for that row only.
 	NeedsPlace bool
-	// UnitPrice is the iShares unit price on the as-of date. Zero means
+	// UnitPrice is the iShares unit price on HoldingsAsOf. Zero means
 	// the file did not name one.
 	UnitPrice float64
+	// HoldingsAsOf is the holdings file's own as-of date, the day the
+	// unit prices refer to. It is not the day the file was downloaded
+	// and not the backtest start. Zero means the file did not say.
+	HoldingsAsOf time.Time
 }
 
 func NewETFScaper() ETFScraper {

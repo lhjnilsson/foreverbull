@@ -522,14 +522,20 @@ func parseProductDataHoldings(body []byte, etf string, asOf time.Time, matchAsOf
 	}
 	points := payload.Components["holdings"].Containers["all"].Points
 	publishedAsOf := rawScalar(points["asOfDate"].Value)
+	if columnsBlank(points["ticker"].Value, points["issueName"].Value, points["sectorName"].Value, points["assetClass"].Value, points["isin"].Value) {
+		return nil, publishedAsOf, nil
+	}
+	priced, priceErr := parseHoldingsAsOf(publishedAsOf)
+	if priceErr != nil {
+		// The file's own as-of is the day the unit prices refer to.
+		// A missing field is not filled from the download date.
+		return nil, publishedAsOf, errors.New(usercopy.HoldingsAsOfMissing(etf, asOf))
+	}
 	if matchAsOf && publishedAsOf != dateOnly(asOf).Format("20060102") {
 		return nil, publishedAsOf, nil
 	}
 
 	names := []string{"ticker", "issueName", "sectorName", "assetClass", "isin"}
-	if columnsBlank(points["ticker"].Value, points["issueName"].Value, points["sectorName"].Value, points["assetClass"].Value, points["isin"].Value) {
-		return nil, publishedAsOf, nil
-	}
 	decoded := make(map[string][]json.RawMessage, len(names)+3)
 	decodedOK := make(map[string]bool, len(names)+3)
 	columnProblems := make([]usercopy.HoldingsFault, 0)
@@ -557,7 +563,24 @@ func parseProductDataHoldings(body []byte, etf string, asOf time.Time, matchAsOf
 	if fail := unusableSnapshot(etf, asOf, append(rowProblems, columnProblems...)); fail != nil {
 		return nil, publishedAsOf, fail
 	}
+	for i := range assets {
+		assets[i].HoldingsAsOf = priced
+	}
 	return assets, publishedAsOf, nil
+}
+
+// parseHoldingsAsOf reads the holdings file's asOfDate. An empty or
+// unreadable value is an error. The download date is not a substitute.
+func parseHoldingsAsOf(raw string) (time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) != 8 {
+		return time.Time{}, errors.New("holdings as-of is missing")
+	}
+	parsed, err := time.Parse("20060102", raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 0, 0, 0, 0, time.UTC), nil
 }
 
 func columnsBlank(values ...json.RawMessage) bool {
@@ -873,9 +896,13 @@ func (e *ISharesETFLoopup) GetSnapshot(etf string, asOf time.Time) ([]Asset, err
 
 // Listing is the equity holdings published for one as-of in a create window.
 // An empty Assets slice means that as-of had no holdings file.
+// AsOf is the day the file was requested. PricedOn is the file's own
+// as-of, the day the unit prices refer to. They differ when the file
+// was downloaded for a later day. Zero PricedOn means the file did not say.
 type Listing struct {
-	AsOf   time.Time
-	Assets []Asset
+	AsOf     time.Time
+	PricedOn time.Time
+	Assets   []Asset
 }
 
 // LoadSnapshotWindow loads each sampled as-of in [start, end], plus the seed:
@@ -908,7 +935,7 @@ func LoadSnapshotWindow(scraper ETFScraper, etf string, start, end time.Time) ([
 		if err != nil {
 			return nil, err
 		}
-		listings = append(listings, Listing{AsOf: asOf, Assets: assets})
+		listings = append(listings, Listing{AsOf: asOf, PricedOn: filePriceDate(assets), Assets: assets})
 	}
 	sort.Slice(listings, func(i, j int) bool { return listings[i].AsOf.Before(listings[j].AsOf) })
 	if err := RejectUnpublishedListings(etf, start, end, listings); err != nil {
@@ -944,10 +971,30 @@ func loadSeedListing(scraper ETFScraper, etf string, start time.Time) (Listing, 
 			return Listing{}, false, err
 		}
 		if len(assets) > 0 {
-			return Listing{AsOf: asOf, Assets: assets}, true, nil
+			return Listing{AsOf: asOf, PricedOn: filePriceDate(assets), Assets: assets}, true, nil
 		}
 	}
 	return Listing{}, false, nil
+}
+
+// filePriceDate is the holdings file's own as-of. Assets that do not
+// carry one are left out. A mix of dates is not a date.
+func filePriceDate(assets []Asset) time.Time {
+	var found time.Time
+	for _, asset := range assets {
+		if asset.HoldingsAsOf.IsZero() {
+			continue
+		}
+		day := dateOnly(asset.HoldingsAsOf)
+		if found.IsZero() {
+			found = day
+			continue
+		}
+		if !found.Equal(day) {
+			return time.Time{}
+		}
+	}
+	return found
 }
 
 // RejectUnpublishedListings fails create when no holdings list was published

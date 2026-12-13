@@ -431,7 +431,9 @@ func loadETFSnapshots(scraper dependency.ETFScraper, etf string, start, end time
 			missing = append(missing, dateOnly(listing.AsOf))
 			continue
 		}
-		snaps = append(snaps, universe.Snapshot{AsOf: listing.AsOf, Holdings: holdings})
+		snaps = append(snaps, universe.Snapshot{
+			AsOf: listing.AsOf, PricedOn: pricedOn(listing), Holdings: holdings,
+		})
 	}
 	if len(missing) > 0 {
 		return nil, errors.New(usercopy.ETFHoldingsGap(etf, missing))
@@ -468,9 +470,13 @@ func seedBacktestStart(etf string, listings []dependency.Listing, start, end tim
 		panic("seedBacktestStart: no holdings list on or before the start")
 	}
 	seeded := make([]dependency.Listing, 0, len(listings)+1)
+	// Membership opens on the start. The unit price belongs to the
+	// file's own as-of, which the seed copy keeps. Splits are dated
+	// after that same day. The download date and the start are not it.
 	seeded = append(seeded, dependency.Listing{
-		AsOf:   start,
-		Assets: slices.Clone(listings[src].Assets),
+		AsOf:     start,
+		PricedOn: pricedOn(listings[src]),
+		Assets:   slices.Clone(listings[src].Assets),
 	})
 	for _, listing := range listings {
 		if dateOnly(listing.AsOf).After(start) {
@@ -1008,6 +1014,11 @@ func screenSnapshot(ctx context.Context, name string, snaps []universe.Snapshot)
 	if screen == nil {
 		return nil
 	}
+	for _, snap := range snaps {
+		if priceDate(snap).IsZero() {
+			return errors.New(usercopy.BacktestHoldingsAsOfMissing(name))
+		}
+	}
 	type holding struct {
 		symbol, isin, company, currency string
 		prices                          []usercopy.PriceOn
@@ -1020,7 +1031,7 @@ func screenSnapshot(ctx context.Context, name string, snaps []universe.Snapshot)
 			if isin == "" || isin == "-" {
 				continue
 			}
-			point := usercopy.PriceOn{AsOf: snap.AsOf, Unit: row.UnitPrice, Currency: row.Currency}
+			point := usercopy.PriceOn{AsOf: priceDate(snap), Unit: row.UnitPrice, Currency: row.Currency}
 			got, ok := rows[isin]
 			if !ok {
 				rows[isin] = holding{
@@ -1065,6 +1076,21 @@ func screenSnapshot(ctx context.Context, name string, snaps []universe.Snapshot)
 func dateOnly(t time.Time) time.Time {
 	year, month, day := t.Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+// pricedOn is the holdings file's own as-of. Zero means the file did
+// not say, and the download date is not filled in.
+func pricedOn(listing dependency.Listing) time.Time {
+	if listing.PricedOn.IsZero() {
+		return time.Time{}
+	}
+	return dateOnly(listing.PricedOn)
+}
+
+// priceDate is the as-of the price check compares. Zero means the file
+// did not name one. Membership stays on snap.AsOf.
+func priceDate(snap universe.Snapshot) time.Time {
+	return pricedOn(dependency.Listing{PricedOn: snap.PricedOn})
 }
 
 func ingestSymbols(ctx context.Context, db *pgxpool.Pool, b *backtest.Backtest, backtestID string) ([]string, error) {

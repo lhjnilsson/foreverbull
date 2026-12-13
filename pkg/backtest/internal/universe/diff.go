@@ -20,8 +20,12 @@ type Holding struct {
 }
 
 // Snapshot is the Equity holdings of an ETF on one as-of date.
+// AsOf is the membership date. PricedOn is the holdings file's own as-of,
+// the day the unit prices refer to. It is not the download date and not
+// the backtest start. The price check uses PricedOn. Diff uses AsOf.
 type Snapshot struct {
 	AsOf     time.Time
+	PricedOn time.Time
 	Holdings []Holding
 }
 
