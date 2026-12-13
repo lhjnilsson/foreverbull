@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 )
 
 // InstrumentTable and AssetSymbolTable match pkg/finance/internal/repository/instrument.go.
@@ -197,11 +199,7 @@ func (db *Instrument) Upsert(ctx context.Context, isin, name string) error {
 		return fmt.Errorf("missing ISIN")
 	}
 
-	_, err := db.Conn.Exec(ctx,
-		`INSERT INTO instrument(id, isin, name) VALUES($1, $1, $2)
-		ON CONFLICT (id) DO UPDATE SET name = COALESCE(NULLIF(EXCLUDED.name, ''), instrument.name)`,
-		isin, name)
-	if err != nil {
+	if _, err := securitymaster.SaveEquity(ctx, db.Conn, isin, name, "ishares"); err != nil {
 		return fmt.Errorf("failed to upsert instrument: %w", err)
 	}
 	return nil
@@ -283,6 +281,13 @@ func (db *Instrument) StoreAlias(ctx context.Context, alias AliasInterval) error
 	if _, err := tx.Exec(ctx, `INSERT INTO asset_symbol (isin, symbol, from_date, to_date) VALUES ($1, $2, $3::date, $4::date)`,
 		isin, symbol, dateString(plan.row.FromDate), to); err != nil {
 		return fmt.Errorf("failed to store asset_symbol: %w", err)
+	}
+	var instrumentID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM instrument WHERE isin = $1`, isin).Scan(&instrumentID); err != nil {
+		return fmt.Errorf("failed to store asset_symbol: %w", err)
+	}
+	if err := securitymaster.SyncUSTickers(ctx, tx, instrumentID, "ishares"); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to store asset_symbol: %w", err)

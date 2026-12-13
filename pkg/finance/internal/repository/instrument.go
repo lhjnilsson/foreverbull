@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 )
 
 // InstrumentTable and AssetSymbolTable match pkg/backtest/internal/repository/instrument.go.
@@ -187,7 +189,9 @@ var ErrMissingISIN = errors.New("missing ISIN")
 // company's prices, so callers refuse it.
 var ErrAmbiguousSymbol = errors.New("symbol maps to more than one instrument")
 
-// Instrument is a stable economic asset. ID equals ISIN when iShares supplies one.
+// Instrument is a stable economic asset. ID is opaque. A row stored before
+// the security master keeps the ISIN it was given; a new row is ins_ plus a ULID.
+// ISIN is an identifier, not the key.
 type Instrument struct {
 	ID   string
 	ISIN string
@@ -214,11 +218,7 @@ func (db *Instruments) Store(ctx context.Context, isin, name string) (*Instrumen
 		return nil, ErrMissingISIN
 	}
 
-	_, err := db.Conn.Exec(ctx,
-		`INSERT INTO instrument(id, isin, name) VALUES($1, $1, $2)
-		ON CONFLICT (id) DO UPDATE SET name = COALESCE(NULLIF(EXCLUDED.name, ''), instrument.name)`,
-		isin, name)
-	if err != nil {
+	if _, err := securitymaster.SaveEquity(ctx, db.Conn, isin, name, "broker"); err != nil {
 		return nil, fmt.Errorf("failed to store instrument: %w", err)
 	}
 
@@ -231,15 +231,11 @@ func (db *Instruments) Get(ctx context.Context, isin string) (*Instrument, error
 		return nil, ErrMissingISIN
 	}
 
-	inst := Instrument{}
-	err := db.Conn.QueryRow(ctx,
-		`SELECT id, isin, name FROM instrument WHERE isin=$1`, isin).
-		Scan(&inst.ID, &inst.ISIN, &inst.Name)
+	id, name, err := securitymaster.ByISIN(ctx, db.Conn, isin)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get instrument: %w", err)
 	}
-
-	return &inst, nil
+	return &Instrument{ID: id, ISIN: isin, Name: name}, nil
 }
 
 // Resolve maps a ticker at t to the ISIN-keyed instrument. Ticker is not identity.
@@ -294,6 +290,50 @@ func (db *Instruments) Resolve(ctx context.Context, symbol string, t time.Time) 
 // last calendar day of the backtest, so a window that starts after end or
 // ends on start does not overlap. None is pgx.ErrNoRows. More than one ISIN
 // is ErrAmbiguousSymbol: the caller must not pick one.
+// AliasedSymbols is the subset of symbols that have any asset_symbol row.
+// A download uses it so a ticker with no stored alias is not looked up
+// once per symbol before the fetch starts.
+func (db *Instruments) AliasedSymbols(ctx context.Context, symbols []string) (map[string]struct{}, error) {
+	out := map[string]struct{}{}
+	if db == nil || db.Conn == nil || len(symbols) == 0 {
+		return out, nil
+	}
+	asked := make([]string, 0, len(symbols))
+	seen := map[string]struct{}{}
+	for _, symbol := range symbols {
+		symbol = strings.ToUpper(strings.TrimSpace(symbol))
+		if symbol == "" {
+			continue
+		}
+		if _, ok := seen[symbol]; ok {
+			continue
+		}
+		seen[symbol] = struct{}{}
+		asked = append(asked, symbol)
+	}
+	if len(asked) == 0 {
+		return out, nil
+	}
+	rows, err := db.Conn.Query(ctx, `
+		SELECT DISTINCT upper(symbol) FROM asset_symbol
+		 WHERE upper(symbol) = ANY($1)`, asked)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve symbols: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var symbol string
+		if err = rows.Scan(&symbol); err != nil {
+			return nil, fmt.Errorf("failed to resolve symbols: %w", err)
+		}
+		out[symbol] = struct{}{}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to resolve symbols: %w", err)
+	}
+	return out, nil
+}
+
 func (db *Instruments) Overlapping(ctx context.Context, symbol string, start time.Time, end *time.Time) (*Instrument, error) {
 	symbol = strings.TrimSpace(symbol)
 	if symbol == "" {
@@ -509,6 +549,9 @@ func (db *Instruments) ensureLaterAlias(ctx context.Context, isin, current, late
 		isin, later, laterFrom.Format("2006-01-02"), instrumentID)
 	if err != nil {
 		return fmt.Errorf("failed to store later asset_symbol: %w", err)
+	}
+	if err = securitymaster.SyncUSTickers(ctx, db.Conn, instrumentID, "broker"); err != nil {
+		return err
 	}
 	return nil
 }

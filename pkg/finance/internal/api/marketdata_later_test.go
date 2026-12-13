@@ -146,7 +146,7 @@ func TestDownloadHistoricalDataNamesACurrencyOnlyLaterTicker(t *testing.T) {
 	t.Cleanup(pool.Close)
 	require.NoError(t, repository.Recreate(context.Background(), pool))
 
-	const isin = "CA9999999991"
+	const isin = "CA9999999993"
 	instruments := repository.Instruments{Conn: pool}
 	_, err = instruments.Store(context.Background(), isin, "Example")
 	require.NoError(t, err)

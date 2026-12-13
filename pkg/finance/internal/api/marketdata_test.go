@@ -578,7 +578,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataUsesLaterTickerWhenAskedH
 	var mapped string
 	var to *time.Time
 	suite.Require().NoError(suite.pgx.QueryRow(ctx, `
-		SELECT symbol, to_date FROM provider_symbol WHERE instrument_id = $1`, metaISIN).Scan(&mapped, &to))
+		SELECT symbol, to_date FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, metaISIN).Scan(&mapped, &to))
 	suite.Equal("META", mapped)
 	suite.Nil(to)
 }
@@ -625,9 +625,11 @@ func (suite *MarketdataTest) TestDownloadMapsBarsWhenTheAliasStartsAfterTheReque
 	var mapped string
 	var instrument string
 	suite.Require().NoError(suite.pgx.QueryRow(ctx, `
-		SELECT symbol, instrument_id FROM provider_symbol WHERE instrument_id = $1`, rtxISIN).Scan(&mapped, &instrument))
+		SELECT symbol, instrument_id FROM provider_symbol WHERE instrument_id = (SELECT id FROM instrument WHERE id = $1 OR isin = $1)`, rtxISIN).Scan(&mapped, &instrument))
 	suite.Equal("RTX", mapped)
-	suite.Equal(rtxISIN, instrument)
+	var isin string
+	suite.Require().NoError(suite.pgx.QueryRow(ctx, `SELECT isin FROM instrument WHERE id = $1`, instrument).Scan(&isin))
+	suite.Equal(rtxISIN, isin)
 	suite.marketdata.AssertNotCalled(suite.T(), "GetAsset", mock.Anything, "UTX")
 }
 
@@ -691,14 +693,14 @@ func (suite *MarketdataTest) TestDownloadUnknownSymbolWithAKnownAliasResolvesThr
 func (suite *MarketdataTest) TestDownloadUnknownSymbolHeldByTwoCompaniesIsAmbiguous() {
 	ctx := context.Background()
 	instruments := repository.Instruments{Conn: suite.pgx}
-	_, err := instruments.Store(ctx, "US1111111111", "One Inc")
+	_, err := instruments.Store(ctx, "US1111111118", "One Inc")
 	suite.Require().NoError(err)
-	_, err = instruments.Store(ctx, "US2222222222", "Two Inc")
+	_, err = instruments.Store(ctx, "US2222222224", "Two Inc")
 	suite.Require().NoError(err)
 	_, err = suite.pgx.Exec(ctx, `
 		INSERT INTO asset_symbol (isin, symbol, from_date, to_date) VALUES
-		('US1111111111', 'FB', '2019-01-01'::date, '2020-06-01'::date),
-		('US2222222222', 'FB', '2020-06-01'::date, NULL)`)
+		('US1111111118', 'FB', '2019-01-01'::date, '2020-06-01'::date),
+		('US2222222224', 'FB', '2020-06-01'::date, NULL)`)
 	suite.Require().NoError(err)
 	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(nil, yahooUnknown{text: "Quote not found for symbol: FB"})
 

@@ -420,8 +420,8 @@ func TestDownloadUsesTheYahooShareClassSpelling(t *testing.T) {
 	}{
 		{open: "BRK/B", yahoo: "BRK-B", file: "BRKB", isin: "US0846707026"},
 		{open: "BF/B", yahoo: "BF-B", file: "BFB", isin: "US1156372096"},
-		{open: "ABCDE/B", yahoo: "ABCDE-B", file: "ABCDEB", isin: "US0000000001"},
-		{open: "BRK/A", yahoo: "BRK-A", file: "BRKA", isin: "US0000000003"},
+		{open: "ABCDE/B", yahoo: "ABCDE-B", file: "ABCDEB", isin: "US0000000010"},
+		{open: "BRK/A", yahoo: "BRK-A", file: "BRKA", isin: "US0000000036"},
 	} {
 		t.Run(tc.yahoo, func(t *testing.T) {
 			require.NoError(t, repository.Recreate(context.Background(), pool))
@@ -461,7 +461,9 @@ func TestDownloadUsesTheYahooShareClassSpelling(t *testing.T) {
 			require.NoError(t, pool.QueryRow(context.Background(), `
 				SELECT symbol, instrument_id FROM provider_symbol WHERE provider = 'yahoo'`).Scan(&mapped, &instrument))
 			require.Equal(t, tc.yahoo, mapped)
-			require.Equal(t, tc.isin, instrument)
+			var storedID string
+			require.NoError(t, pool.QueryRow(context.Background(), `SELECT id FROM instrument WHERE isin = $1`, tc.isin).Scan(&storedID))
+			require.Equal(t, storedID, instrument)
 		})
 	}
 }

@@ -569,8 +569,8 @@ func (test *OHLCTests) TestListResolvedFollowsTickerAliases() {
 	test.Require().NoError(err)
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, to_date, evidence) VALUES
-		($1, 'yahoo', 'FB', '2021-07-01', '2021-10-31', 'download'),
-		($1, 'yahoo', 'META', '2021-10-31', NULL, 'download')`, "US30303M1027")
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'FB', '2021-07-01', '2021-10-31', 'download'),
+		((SELECT id FROM instrument WHERE id = $1 OR isin = $1), 'yahoo', 'META', '2021-10-31', NULL, 'download')`, "US30303M1027")
 	test.Require().NoError(err)
 
 	oct := time.Date(2021, 10, 1, 21, 0, 0, 0, time.UTC)
