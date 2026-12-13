@@ -481,6 +481,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The key is optional. A fork pull request has an empty value and
+      # runs without a file. The session fixture writes the file after purge.
       - uses: ./.github/actions/product-e2e
         with:
           pytest_args: ../tests/e2e --smoke -vs
+          openfigi_api_key: ${{ secrets.OPENFIGI_API_KEY }}

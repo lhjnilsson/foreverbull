@@ -172,3 +172,7 @@ jobs:
     uses: ./.github/workflows/run_kind_e2e.yaml
     with:
       pytest_args: ../tests/e2e -vs -rxX
+    # Passed by name. The callee does not receive every repository secret.
+    # An empty value runs the broker without a key.
+    secrets:
+      OPENFIGI_API_KEY: ${{ secrets.OPENFIGI_API_KEY }}

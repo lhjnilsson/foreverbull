@@ -23,6 +23,10 @@ on:
         description: Arguments passed to pytest, including the tests path
         required: true
         type: string
+    secrets:
+      OPENFIGI_API_KEY:
+        description: Optional OpenFIGI API key. Empty runs the broker without one.
+        required: false
 
 permissions:
   contents: read
@@ -42,3 +46,4 @@ jobs:
       - uses: ./.github/actions/product-e2e
         with:
           pytest_args: ${{ inputs.pytest_args }}
+          openfigi_api_key: ${{ secrets.OPENFIGI_API_KEY }}

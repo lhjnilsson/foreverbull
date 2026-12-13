@@ -8,6 +8,10 @@ inputs:
   pytest_args:
     description: Arguments passed to pytest, including the tests path
     required: true
+  openfigi_api_key:
+    description: Optional OpenFIGI API key. Empty runs the broker without one.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -89,12 +93,22 @@ runs:
       shell: bash
       working-directory: ${{ github.workspace }}
       run: bash .github/scripts/product_e2e_disk.sh host
+    # Log only. Purge deletes .foreverbull before fbenv create, so the
+    # session fixture writes the key file after that purge.
+    - name: Record whether the OpenFIGI key is set
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        OPENFIGI_API_KEY: ${{ inputs.openfigi_api_key }}
+        OPENFIGI_KEY_FILE: ""
+      run: bash .github/scripts/place_openfigi_key.sh
     - name: Run the Kind backtest
       id: kind-backtest
       shell: bash
       working-directory: ${{ github.workspace }}/client
       env:
         PYTEST_ARGS: ${{ inputs.pytest_args }}
+        OPENFIGI_API_KEY: ${{ inputs.openfigi_api_key }}
       run: uv run pytest $PYTEST_ARGS --inline-snapshot=report
     - name: Record host and Kind node disk
       if: success() || steps.kind-backtest.outcome == 'failure'

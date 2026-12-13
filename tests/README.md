@@ -70,7 +70,7 @@ Tag a scenario `@smoke` when it runs on the session cluster and a pull request s
 
 | Fixture | Scope | Role |
 | --- | --- | --- |
-| `kind_cluster` | session | `fbenv stop --remove --purge`, then `create` and `start` with `VERSION=local`, once per session. |
+| `kind_cluster` | session | `fbenv stop --remove --purge`, then a non-empty `OPENFIGI_API_KEY` is written to `client/.foreverbull/openfigi-api-key` (mode 0600), then `create` and `start` with `VERSION=local`, once per session. An empty key removes a stale file. |
 | `runner` | function | Typer runner. Prints stdout when `ECHO` is set. |
 | `simple_algorithm` | function | Cookiecutter simple project (`crossover.py`, `backtest.yaml`). |
 | `scenario_name` | function | The Gherkin scenario title, from `tests/conftest.py`. Shared steps use it as the snapshot key. |
