@@ -120,6 +120,109 @@ func (s quietScreen) CurrentTicker(context.Context, string) (string, error) {
 	return s.ticker, s.err
 }
 
+func (test *BacktestCommandTest) TestTwoBacktestsKeepDifferentPins() {
+	undo := financepkg.SetIdentityScreen(quietScreen{ticker: "AAPL"})
+	defer undo()
+	restore := financepkg.SetQuoteReader(func(context.Context, string, string, string) (financepkg.Quote, error) {
+		return financepkg.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+	})
+	defer restore()
+	nyse := dependency.Asset{Symbol: "AAPL", Name: "Apple", AssetType: "Equity", ISIN: aaplISIN, MIC: "XNYS", Currency: "USD"}
+	nasdaq := dependency.Asset{Symbol: "AAPL", Name: "Apple", AssetType: "Equity", ISIN: aaplISIN, MIC: "XNAS", Currency: "USD"}
+	err := test.createETFBacktestNamed("pin-nyse", "iShares S&P 100", "OEF", "2017-06-30", "2017-06-30",
+		map[time.Time][]dependency.Asset{test.date("2017-06-30"): {nyse}})
+	test.Require().NoError(err)
+	err = test.createETFBacktestNamed("pin-nasdaq", "iShares S&P 100", "OEF", "2023-06-30", "2023-06-30",
+		map[time.Time][]dependency.Asset{test.date("2023-06-30"): {nasdaq}})
+	test.Require().NoError(err)
+	var nysePin, nasdaqPin int64
+	test.Require().NoError(test.db.QueryRow(context.Background(), `
+		SELECT listing_id FROM backtest_pin WHERE backtest_name = 'pin-nyse' AND isin = $1`, aaplISIN).Scan(&nysePin))
+	test.Require().NoError(test.db.QueryRow(context.Background(), `
+		SELECT listing_id FROM backtest_pin WHERE backtest_name = 'pin-nasdaq' AND isin = $1`, aaplISIN).Scan(&nasdaqPin))
+	test.NotEqual(nysePin, nasdaqPin)
+	var listingID *int64
+	test.Require().NoError(test.db.QueryRow(context.Background(), `
+		SELECT listing_id FROM instrument_identifier
+		 WHERE scheme = 'isin' AND value = $1 AND superseded_at IS NULL`, aaplISIN).Scan(&listingID))
+	test.Nil(listingID)
+}
+
+func (test *BacktestCommandTest) TestVenueMoveIsDatedAndOrderIndependent() {
+	undo := financepkg.SetIdentityScreen(quietScreen{ticker: "PEP"})
+	defer undo()
+	restore := financepkg.SetQuoteReader(func(context.Context, string, string, string) (financepkg.Quote, error) {
+		return financepkg.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+	})
+	defer restore()
+	const pep = "US7134481081"
+	nyse := dependency.Asset{Symbol: "PEP", Name: "PepsiCo", AssetType: "Equity", ISIN: pep, MIC: "XNYS", Currency: "USD"}
+	nasdaq := dependency.Asset{Symbol: "PEP", Name: "PepsiCo", AssetType: "Equity", ISIN: pep, MIC: "XNAS", Currency: "USD"}
+	forward := map[time.Time][]dependency.Asset{}
+	for year := 2017; year <= 2023; year++ {
+		for month := time.January; month <= time.December; month++ {
+			if year == 2017 && month < time.June || year == 2023 && month > time.June {
+				continue
+			}
+			day := time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC)
+			asset := nyse
+			if year >= 2023 {
+				asset = nasdaq
+			}
+			forward[day] = []dependency.Asset{asset}
+		}
+	}
+	err := test.createETFBacktestNamed("pep-forward", "iShares S&P 100", "OEF", "2017-06-30", "2023-06-30", forward)
+	test.Require().NoError(err)
+	first := test.listingWindows(pep)
+	_, err = test.db.Exec(context.Background(), `DELETE FROM backtest_pin`)
+	test.Require().NoError(err)
+	_, err = test.db.Exec(context.Background(), `DELETE FROM listing`)
+	test.Require().NoError(err)
+	lateOnly := map[time.Time][]dependency.Asset{test.date("2023-06-30"): {nasdaq}}
+	err = test.createETFBacktestNamed("pep-late", "iShares S&P 100", "OEF", "2023-06-30", "2023-06-30", lateOnly)
+	test.Require().NoError(err)
+	err = test.createETFBacktestNamed("pep-both", "iShares S&P 100", "OEF", "2017-06-30", "2023-06-30", forward)
+	test.Require().NoError(err)
+	test.Equal(first, test.listingWindows(pep))
+}
+
+func (test *BacktestCommandTest) listingWindows(isin string) []string {
+	test.T().Helper()
+	rows, err := test.db.Query(context.Background(), `
+		SELECT l.mic, l.valid_from::text, COALESCE(l.valid_to::text, '')
+		  FROM listing l
+		  JOIN instrument i ON i.id = l.instrument_id
+		 WHERE i.isin = $1
+		 ORDER BY l.valid_from, l.mic`, isin)
+	test.Require().NoError(err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var mic, from, to string
+		test.Require().NoError(rows.Scan(&mic, &from, &to))
+		out = append(out, mic+" "+from+" "+to)
+	}
+	test.Require().NoError(rows.Err())
+	return out
+}
+
+func (test *BacktestCommandTest) TestCreateIncludingWBAStoresNothing() {
+	undo := financepkg.SetIdentityScreen(wbaScreen{})
+	defer undo()
+	err := test.createOneHolding("wba", "WBA", "US9314271084")
+	test.Require().EqualError(err, usercopy.NoLongerListed("wba", "WBA", "US9314271084", "WALGREEN BOOTS ALLIANCE INC"))
+	test.Require().Contains(err.Error(), "WBA")
+	test.Require().Contains(err.Error(), "US9314271084")
+	test.assertNothingStored("wba")
+}
+
+type wbaScreen struct{ quietScreen }
+
+func (wbaScreen) ScreenHoldings(context.Context, string, []usercopy.HoldingLine) error {
+	return errors.New(usercopy.NoLongerListed("wba", "WBA", "US9314271084", "WALGREEN BOOTS ALLIANCE INC"))
+}
+
 func (test *BacktestCommandTest) TestCreateHidesAnUpstreamTickerFailure() {
 	undo := financepkg.SetIdentityScreen(quietScreen{
 		err: errors.New("api.openfigi.com: something went wrong upstream"),

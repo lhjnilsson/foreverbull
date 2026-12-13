@@ -18,6 +18,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/numfmt"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/storage"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
@@ -163,20 +164,39 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 	if err != nil {
 		return err
 	}
-	result := universe.Diff(snapshots)
-
 	benchmark, err := etfscraper.GetBenchmark(command.ETFName)
 	if err != nil {
 		return fmt.Errorf("error getting benchmark: %w", err)
 	}
+	db := msg.MustGet(stream.DBDep).(*pgxpool.Pool)
+	// Known exchange names are checked before any provider call. OpenFIGI
+	// is asked only for a row whose exchange name is not in the map.
+	if err := placeUnknownExchanges(ctx, command.BacktestName, command.ETFName, snapshots); err != nil {
+		return err
+	}
+	if err := refuseHoldingsMarket(ctx, db, command.BacktestName, snapshots); err != nil {
+		return err
+	}
+	if err := refuseBenchmarkMarket(ctx, db, command.BacktestName, benchmark); err != nil {
+		return err
+	}
+	result := universe.Diff(snapshots)
 
 	marketdataClient, isMarketdataClient := msg.MustGet(dependency.GetMarketdataClient).(financeServicePB.MarketdataClient)
 	if !isMarketdataClient {
 		return errors.New("error casting marketdata client")
 	}
 
+	if err := securitymaster.RefuseUnusable(ctx, db, command.BacktestName, universeISINs(snapshots, benchmarkISIN(ctx, db, benchmark))); err != nil {
+		return err
+	}
 	if err := screenSnapshot(ctx, command.BacktestName, snapshots); err != nil {
 		return err
+	}
+	if mapper := securitymaster.CurrentMapper(); mapper != nil {
+		if err := securitymaster.ResolveForCreate(ctx, db, mapper, command.BacktestName, universeISINs(snapshots, benchmarkISIN(ctx, db, benchmark))); err != nil {
+			return err
+		}
 	}
 	if screen := finance.CurrentIdentityScreen(); screen != nil {
 		// The ETF benchmark comes from the fund catalog, not the backtest file.
@@ -206,7 +226,6 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 	if err := refuseCreateMarkets(ctx, command.BacktestName, command.Provider, command.Profile, benchmark, marketSymbols, true, true); err != nil {
 		return err
 	}
-	db := msg.MustGet(stream.DBDep).(*pgxpool.Pool)
 	// Every member must resolve before anything is stored. A member that
 	// is left out instead changes the universe without a word. A ticker
 	// asset_symbol already ties to one ISIN on these dates is not unknown:
@@ -452,10 +471,14 @@ func holdingsFromAssets(assets []dependency.Asset) []universe.Holding {
 	holdings := make([]universe.Holding, 0, len(assets))
 	for _, asset := range assets {
 		holdings = append(holdings, universe.Holding{
-			ISIN:      asset.ISIN,
-			Symbol:    asset.Symbol,
-			Name:      asset.Name,
-			AssetType: asset.AssetType,
+			ISIN:       asset.ISIN,
+			Symbol:     asset.Symbol,
+			Name:       asset.Name,
+			AssetType:  asset.AssetType,
+			MIC:        asset.MIC,
+			Currency:   asset.Currency,
+			Exchange:   asset.Exchange,
+			NeedsPlace: asset.NeedsPlace,
 		})
 	}
 	return holdings

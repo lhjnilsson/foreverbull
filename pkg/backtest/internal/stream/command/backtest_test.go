@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/storage"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
@@ -117,6 +119,8 @@ func (test *BacktestCommandTest) SetupTest() {
 	test.restoreQuote = financepkg.SetQuoteReader(func(context.Context, string, string, string) (financepkg.Quote, error) {
 		return financepkg.Quote{}, nil
 	})
+	restoreMapper := securitymaster.SetMapper(unmatchedMapper{})
+	test.T().Cleanup(restoreMapper)
 	test.restoreInspect = command.SetSymbolInspector(func(
 		context.Context, *pgxpool.Pool, string, string, string, *time.Time, *time.Time,
 	) (financepkg.SymbolFacts, error) {
@@ -371,6 +375,241 @@ func (test *BacktestCommandTest) TestCreateBacktestFromBacktestStoresOneNamePerS
 		),
 	})
 	test.Require().ErrorContains(err, "BRKB is listed twice")
+}
+
+func (test *BacktestCommandTest) TestCreateFromEWDRefusesOffMarketHoldingsBeforeOpenFIGI() {
+	screen := &screenNotAsked{}
+	restore := financepkg.SetIdentityScreen(screen)
+	test.T().Cleanup(restore)
+	body, err := os.ReadFile("../dependency/testdata/ewd_20251210.json")
+	test.Require().NoError(err)
+	assets, _, err := dependency.ParseRecordedProductData(body, "iShares MSCI Sweden")
+	test.Require().NoError(err)
+	day := test.date("2025-12-01")
+	err = test.createETFBacktestNamed("ewd", "iShares S&P 100", "OEF", "2025-12-01", "2025-12-31",
+		map[time.Time][]dependency.Asset{day: assets})
+	test.Require().EqualError(err, "Couldn't create backtest 'ewd': the fund holds ALFA, ASSA B, ATCO A, ATCO B, BOL and 13 more stocks, which aren't listed in the United States (USD). foreverbull runs each backtest in one market. The backtest wasn't saved. Choose a fund that holds only stocks listed in the United States, then run `fbull backtest create` again.")
+	test.Empty(screen.asked)
+}
+
+func (test *BacktestCommandTest) TestCreateRefusesAnOffMarketBenchmark() {
+	screen := &screenNotAsked{}
+	restore := financepkg.SetIdentityScreen(screen)
+	test.T().Cleanup(restore)
+	_, err := test.db.Exec(context.Background(), `
+		INSERT INTO instrument (id, isin, name, kind, created_by)
+		VALUES ('ins_ericbench', 'SE0000108656', 'Telefonaktiebolaget LM Ericsson', 'equity', 'test')
+		ON CONFLICT (isin) DO NOTHING`)
+	test.Require().NoError(err)
+	_, err = test.db.Exec(context.Background(), `
+		INSERT INTO instrument_identifier (instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		SELECT id, 'ticker', 'SE', 'ERIC', '2020-01-02', 'test', now()
+		  FROM instrument WHERE isin = 'SE0000108656'
+		   AND NOT EXISTS (
+			SELECT 1 FROM instrument_identifier d
+			 WHERE d.instrument_id = instrument.id AND d.scheme = 'ticker' AND d.value = 'ERIC' AND d.superseded_at IS NULL)`)
+	test.Require().NoError(err)
+	_, err = test.db.Exec(context.Background(), `
+		INSERT INTO market (code, country, currency, calendar, venue_order)
+		VALUES ('SE', 'SE', 'SEK', 'XSTO', ARRAY['XSTO'])
+		ON CONFLICT (code) DO NOTHING`)
+	test.Require().NoError(err)
+	_, err = test.db.Exec(context.Background(), `
+		INSERT INTO listing (instrument_id, market, mic, currency, valid_from)
+		SELECT id, 'SE', 'XSTO', 'SEK', '2020-01-02' FROM instrument WHERE isin = 'SE0000108656'`)
+	test.Require().NoError(err)
+	day := test.date("2024-06-28")
+	err = test.createETFBacktestNamed("bench", "iShares S&P 100", "ERIC", "2024-06-28", "2024-06-30",
+		map[time.Time][]dependency.Asset{day: []dependency.Asset{{Symbol: "AAPL", Name: "Apple", AssetType: "Equity", ISIN: aaplISIN}}})
+	test.Require().EqualError(err, "Couldn't create backtest 'bench': the benchmark ERIC isn't listed in the United States (USD). foreverbull runs each backtest in one market. The backtest wasn't saved. Choose a benchmark listed in the United States, then run `fbull backtest create` again.")
+	test.Empty(screen.asked)
+}
+
+func (test *BacktestCommandTest) createETFBacktestNamed(name, etf, benchmark, start, end string, listings map[time.Time][]dependency.Asset) error {
+	from, to := test.date(start), test.date(end)
+	lookback := time.Date(from.Year(), from.Month()-3, 1, 0, 0, 0, 0, time.UTC)
+	window := make([]time.Time, 0)
+	before := make([]time.Time, 0)
+	for asOf := range listings {
+		if !asOf.Before(from) && !asOf.After(to) {
+			window = append(window, asOf)
+		}
+		if !asOf.Before(lookback) && !asOf.After(from) {
+			before = append(before, asOf)
+		}
+	}
+	slices.SortFunc(window, func(a, b time.Time) int { return a.Compare(b) })
+	slices.SortFunc(before, func(a, b time.Time) int { return a.Compare(b) })
+	scraper := new(dependency.MockETFScraper)
+	scraper.On("ListSnapshotDates", etf, from, to).Return(window, nil)
+	scraper.On("ListSnapshotDates", etf, lookback, from).Return(before, nil)
+	for asOf, assets := range listings {
+		scraper.On("GetSnapshot", etf, asOf).Return(assets, nil)
+	}
+	scraper.On("GetBenchmark", etf).Return(benchmark, nil)
+	message := etfCreateMessage(test.T(), name, etf, start, end)
+	message.On("MustGet", stream.DBDep).Return(test.db)
+	message.On("MustGet", dependency.GetMarketdataClient).Return(test.mdclient)
+	message.On("MustGet", dependency.GetETFScraper).Return(scraper)
+	allowCalendar(message)
+	return command.CreateBacktestFromETF(context.Background(), message)
+}
+
+type countingPlacer struct {
+	n     int
+	place securitymaster.ExchangePlace
+	err   error
+}
+
+func (p *countingPlacer) Place(context.Context, string) (securitymaster.ExchangePlace, error) {
+	p.n++
+	return p.place, p.err
+}
+
+func (test *BacktestCommandTest) TestUnknownExchangeOpenFIGINonUSIsOffMarket() {
+	placer := &countingPlacer{place: securitymaster.ExchangePlace{MIC: "XSTO", Currency: "SEK", Country: "SE"}}
+	restore := securitymaster.SetExchangePlacer(placer)
+	test.T().Cleanup(restore)
+	screen := &screenNotAsked{}
+	restoreScreen := financepkg.SetIdentityScreen(screen)
+	test.T().Cleanup(restoreScreen)
+	day := test.date("2025-12-01")
+	asset := dependency.Asset{
+		Symbol: "ABB", Name: "ABB", AssetType: "Equity", ISIN: "SE0000108656",
+		Exchange: "Oslo Bors", NeedsPlace: true,
+	}
+	err := test.createETFBacktestNamed("oslo", "iShares S&P 100", "OEF", "2025-12-01", "2025-12-31",
+		map[time.Time][]dependency.Asset{day: {asset}})
+	test.Require().EqualError(err, "Couldn't create backtest 'oslo': the fund holds ABB, which isn't listed in the United States (USD). foreverbull runs each backtest in one market. The backtest wasn't saved. Choose a fund that holds only stocks listed in the United States, then run `fbull backtest create` again.")
+	test.Equal(1, placer.n)
+	test.Empty(screen.asked)
+}
+
+func (test *BacktestCommandTest) TestUnknownExchangeOpenFIGIMissIsTheFaultReport() {
+	placer := &countingPlacer{err: securitymaster.ErrNoExchange}
+	restore := securitymaster.SetExchangePlacer(placer)
+	test.T().Cleanup(restore)
+	day := test.date("2025-12-10")
+	asset := dependency.Asset{
+		Symbol: "ABB", Name: "ABB", AssetType: "Equity", ISIN: "SE0000108656",
+		Exchange: "Oslo Bors", NeedsPlace: true,
+	}
+	err := test.createETFBacktestNamed("oslo", "iShares S&P 100", "OEF", "2025-12-10", "2025-12-31",
+		map[time.Time][]dependency.Asset{day: {asset}})
+	test.Require().EqualError(err, "The iShares S&P 100 holdings list for 2025-12-10 can't be used: row 1 (ABB) is on an exchange foreverbull doesn't recognize (\"Oslo Bors\"). Choose dates that don't include 2025-12-10. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.")
+	test.Equal(1, placer.n)
+}
+
+func (test *BacktestCommandTest) TestCreateRefusesAPendingMappingInItsUniverse() {
+	_, err := test.db.Exec(context.Background(), `
+		INSERT INTO isin_map_status (isin, status, detail, recorded_at)
+		VALUES ('US0378331005', 'pending', '', now())`)
+	test.Require().NoError(err)
+	_, err = test.db.Exec(context.Background(), `
+		INSERT INTO isin_map_status (isin, status, detail, recorded_at)
+		VALUES ('US5949181045', 'ok', '', now())`)
+	test.Require().NoError(err)
+	restore := securitymaster.SetMapper(outageMapper{})
+	test.T().Cleanup(restore)
+	day := test.date("2024-06-28")
+	err = test.createETFBacktestNamed("pending", "iShares S&P 100", "OEF", "2024-06-28", "2024-06-30",
+		map[time.Time][]dependency.Asset{day: []dependency.Asset{{Symbol: "AAPL", Name: "Apple", AssetType: "Equity", ISIN: aaplISIN}}})
+	test.Require().EqualError(err, "Couldn't create backtest 'pending': foreverbull hasn't finished looking up US0378331005 yet. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.")
+}
+
+// The create gate names every unusable or unchecked ISIN in this backtest.
+// An ISIN that is not in the holdings is left out. The list is sorted, and
+// a sixth ISIN is counted rather than named.
+func (test *BacktestCommandTest) TestCreateListsEveryAffectedISIN() {
+	one := []dependency.Asset{equityAsset("AAPL", "Apple", aaplISIN)}
+	two := []dependency.Asset{
+		equityAsset("MSFT", "Microsoft", msftISIN),
+		equityAsset("AAPL", "Apple", aaplISIN),
+	}
+	many := []dependency.Asset{
+		equityAsset("TSLA", "Tesla", "US88160R1014"),
+		equityAsset("MSFT", "Microsoft", msftISIN),
+		equityAsset("META", "Meta", metaISIN),
+		equityAsset("AMZN", "Amazon", "US0231351067"),
+		equityAsset("AAPL", "Apple", aaplISIN),
+		equityAsset("CSPX", "iShares Core S&P 500", "IE00B4BNMY34"),
+	}
+	const unrelated = "LU1778762911"
+	cases := []struct {
+		name   string
+		status string
+		assets []dependency.Asset
+		want   string
+	}{
+		{
+			name: "one-bad", status: "invalid", assets: one,
+			want: "Couldn't create backtest 'one-bad': the fund holds US0378331005, an ISIN foreverbull can't use. The backtest wasn't saved. Choose another fund, then run `fbull backtest create` again. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		},
+		{
+			name: "two-bad", status: "invalid", assets: two,
+			want: "Couldn't create backtest 'two-bad': the fund holds US0378331005 and US5949181045, ISINs foreverbull can't use. The backtest wasn't saved. Choose another fund, then run `fbull backtest create` again. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		},
+		{
+			name: "many-bad", status: "duplicate_figi", assets: many,
+			want: "Couldn't create backtest 'many-bad': the fund holds IE00B4BNMY34, US0231351067, US0378331005, US30303M1027, US5949181045 and 1 more ISIN, which foreverbull can't use. The backtest wasn't saved. Choose another fund, then run `fbull backtest create` again. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		},
+		{
+			name: "one-wait", status: "pending", assets: one,
+			want: "Couldn't create backtest 'one-wait': foreverbull hasn't finished looking up US0378331005 yet. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.",
+		},
+		{
+			name: "two-wait", status: "failed", assets: two,
+			want: "Couldn't create backtest 'two-wait': foreverbull hasn't finished looking up US0378331005 and US5949181045 yet. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.",
+		},
+		{
+			name: "many-wait", status: "pending", assets: many,
+			want: "Couldn't create backtest 'many-wait': foreverbull hasn't finished looking up IE00B4BNMY34, US0231351067, US0378331005, US30303M1027, US5949181045 and 1 more ISIN yet. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.",
+		},
+	}
+	for _, tc := range cases {
+		test.Run(tc.name, func() {
+			if tc.status == "pending" || tc.status == "failed" {
+				restore := securitymaster.SetMapper(outageMapper{})
+				test.T().Cleanup(restore)
+			}
+			_, err := test.db.Exec(context.Background(), `DELETE FROM isin_map_status`)
+			test.Require().NoError(err)
+			test.insertMapStatus(unrelated, tc.status)
+			for _, asset := range tc.assets {
+				test.insertMapStatus(asset.ISIN, tc.status)
+			}
+			day := test.date("2024-06-28")
+			err = test.createETFBacktestNamed(tc.name, "iShares S&P 100", "OEF", "2024-06-28", "2024-06-30",
+				map[time.Time][]dependency.Asset{day: tc.assets})
+			test.Require().EqualError(err, tc.want)
+			test.NotContains(err.Error(), unrelated)
+			test.requireNothingStored(tc.name)
+		})
+	}
+}
+
+func equityAsset(symbol, name, isin string) dependency.Asset {
+	return dependency.Asset{Symbol: symbol, Name: name, AssetType: "Equity", ISIN: isin}
+}
+
+type unmatchedMapper struct{}
+
+func (unmatchedMapper) MapISIN(context.Context, string) (securitymaster.ISINHit, error) {
+	return securitymaster.ISINHit{}, securitymaster.ErrUnmatched
+}
+
+type outageMapper struct{}
+
+func (outageMapper) MapISIN(context.Context, string) (securitymaster.ISINHit, error) {
+	return securitymaster.ISINHit{}, errors.New("openfigi timeout")
+}
+
+func (test *BacktestCommandTest) insertMapStatus(isin, status string) {
+	test.T().Helper()
+	_, err := test.db.Exec(context.Background(), `
+		INSERT INTO isin_map_status (isin, status, detail, recorded_at)
+		VALUES ($1, $2, '', now())`, isin, status)
+	test.Require().NoError(err)
 }
 
 func (test *BacktestCommandTest) TestCreateBacktestFromETF() {

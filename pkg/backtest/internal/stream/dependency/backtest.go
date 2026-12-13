@@ -43,6 +43,17 @@ type Asset struct {
 	Sector    string
 	AssetType string
 	ISIN      string
+	// Exchange, Currency, and MIC are set when the holdings file names a venue.
+	// A file that does not have those columns leaves them empty.
+	Exchange string
+	Currency string
+	MIC      string
+	// NeedsPlace is an exchange name that is not in the map. OpenFIGI
+	// is asked for that row only.
+	NeedsPlace bool
+	// UnitPrice is the iShares unit price on the as-of date. Zero means
+	// the file did not name one.
+	UnitPrice float64
 }
 
 func NewETFScaper() ETFScraper {
