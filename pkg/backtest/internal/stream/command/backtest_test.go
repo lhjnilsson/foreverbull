@@ -425,6 +425,19 @@ func (test *BacktestCommandTest) TestCreateRefusesAnOffMarketBenchmark() {
 	test.Empty(screen.asked)
 }
 
+// stampHoldingsAsOf copies the download date onto assets that do not
+// already carry the file's own as-of. A test that sets HoldingsAsOf
+// keeps that day.
+func stampHoldingsAsOf(asOf time.Time, assets []dependency.Asset) []dependency.Asset {
+	stamped := slices.Clone(assets)
+	for i := range stamped {
+		if stamped[i].HoldingsAsOf.IsZero() {
+			stamped[i].HoldingsAsOf = asOf
+		}
+	}
+	return stamped
+}
+
 func (test *BacktestCommandTest) createETFBacktestNamed(name, etf, benchmark, start, end string, listings map[time.Time][]dependency.Asset) error {
 	from, to := test.date(start), test.date(end)
 	lookback := time.Date(from.Year(), from.Month()-3, 1, 0, 0, 0, 0, time.UTC)
@@ -444,7 +457,7 @@ func (test *BacktestCommandTest) createETFBacktestNamed(name, etf, benchmark, st
 	scraper.On("ListSnapshotDates", etf, from, to).Return(window, nil)
 	scraper.On("ListSnapshotDates", etf, lookback, from).Return(before, nil)
 	for asOf, assets := range listings {
-		scraper.On("GetSnapshot", etf, asOf).Return(assets, nil)
+		scraper.On("GetSnapshot", etf, asOf).Return(stampHoldingsAsOf(asOf, assets), nil)
 	}
 	scraper.On("GetBenchmark", etf).Return(benchmark, nil)
 	message := etfCreateMessage(test.T(), name, etf, start, end)
@@ -968,7 +981,7 @@ func (test *BacktestCommandTest) createETFBacktestWith(ctx context.Context, mdcl
 	scraper.On("ListSnapshotDates", etf, from, to).Return(window, nil)
 	scraper.On("ListSnapshotDates", etf, lookback, from).Return(before, nil)
 	for asOf, assets := range listings {
-		scraper.On("GetSnapshot", etf, asOf).Return(assets, nil)
+		scraper.On("GetSnapshot", etf, asOf).Return(stampHoldingsAsOf(asOf, assets), nil)
 	}
 	scraper.On("GetBenchmark", etf).Return("OEF", nil)
 

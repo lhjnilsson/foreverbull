@@ -108,6 +108,26 @@ func TestHoldingsListUnusableCapsAfterFive(t *testing.T) {
 	require.NotContains(t, got, "row 6")
 }
 
+func TestHoldingsAsOfSentences(t *testing.T) {
+	t.Parallel()
+	dated := day(t, "2025-12-10")
+	require.Equal(t,
+		"Couldn't create backtest 'demo': a holdings list has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.BacktestHoldingsAsOfMissing("demo"))
+	require.Equal(t,
+		"The IVV holdings list has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.HoldingsAsOfMissing("IVV", time.Time{}))
+	require.Equal(t,
+		"The IVV holdings list downloaded for 2025-12-10 has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.HoldingsAsOfMissing("IVV", dated))
+	require.Equal(t,
+		"The iShares holdings list has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.HoldingsAsOfMissing("", time.Time{}))
+	require.Equal(t,
+		"The iShares holdings list downloaded for 2025-12-10 has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.HoldingsAsOfMissing("", dated))
+}
+
 func TestETFHoldingsGapRangeAndMonth(t *testing.T) {
 	got := usercopy.ETFHoldingsGap("iShares S&P 100", []time.Time{
 		day(t, "2020-04-30"), day(t, "2020-01-31"), day(t, "2020-02-29"),

@@ -160,6 +160,29 @@ func holdingsListSubject(etf string, asOf time.Time) string {
 	}
 }
 
+// BacktestHoldingsAsOfMissing is the create refusal when a holdings
+// list reached the price check without its own as-of date.
+func BacktestHoldingsAsOfMissing(name string) string {
+	return fmt.Sprintf("Couldn't create backtest '%s': a holdings list has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. %s",
+		name, ReportIt)
+}
+
+// HoldingsAsOfMissing is the refusal when a holdings file does not say
+// which day its unit prices are for. The download date is not used
+// in its place.
+func HoldingsAsOfMissing(etf string, downloaded time.Time) string {
+	etf = strings.TrimSpace(etf)
+	if etf == "" {
+		etf = "iShares"
+	}
+	if downloaded.IsZero() {
+		return fmt.Sprintf("The %s holdings list has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. %s",
+			etf, ReportIt)
+	}
+	return fmt.Sprintf("The %s holdings list downloaded for %s has no as-of date, so foreverbull can't check the unit prices. The backtest wasn't saved. %s",
+		etf, calendarDate(downloaded), ReportIt)
+}
+
 // ETFHoldingsGap is the sentence when sampled months inside the backtest
 // window have no holdings list. missing is those as-of dates; at least one.
 // Months in a row with no list are one gap ("2020-01-31 to 2020-02-29").

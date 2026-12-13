@@ -433,10 +433,14 @@ func (test *BacktestCommandTest) createOneHolding(name, symbol, isin string) err
 	end := test.date("2024-03-31")
 	seed := test.date("2023-12-31")
 	holding := dependency.Asset{Symbol: symbol, Name: "Example", AssetType: "Equity", ISIN: isin}
+	seedHolding := holding
+	seedHolding.HoldingsAsOf = seed
+	startHolding := holding
+	startHolding.HoldingsAsOf = start
 	test.etfscraper.On("ListSnapshotDates", "iShares S&P 100", start, end).Return([]time.Time{start}, nil)
 	test.etfscraper.On("ListSnapshotDates", "iShares S&P 100", test.date("2023-10-01"), start).Return([]time.Time{seed}, nil)
-	test.etfscraper.On("GetSnapshot", "iShares S&P 100", seed).Return([]dependency.Asset{holding}, nil)
-	test.etfscraper.On("GetSnapshot", "iShares S&P 100", start).Return([]dependency.Asset{holding}, nil)
+	test.etfscraper.On("GetSnapshot", "iShares S&P 100", seed).Return([]dependency.Asset{seedHolding}, nil)
+	test.etfscraper.On("GetSnapshot", "iShares S&P 100", start).Return([]dependency.Asset{startHolding}, nil)
 	test.etfscraper.On("GetBenchmark", "iShares S&P 100").Return("SPY", nil)
 	return command.CreateBacktestFromETF(context.Background(), message)
 }
