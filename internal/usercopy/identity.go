@@ -211,6 +211,24 @@ func NoStartDate(name string) string {
 	return fmt.Sprintf("Couldn't create backtest '%s': it has no start date, so foreverbull can't check the symbols. The backtest wasn't saved. Check that the backtest file has at least one period and that each period has a `start_date`, then run `fbull backtest create` again.", name)
 }
 
+// CloseNotReturned is the price-check refusal when Yahoo returns an HTTP
+// error, including 429, and no cached close is stored for the symbol and
+// date. Nothing is stored.
+func CloseNotReturned(name, symbol string) string {
+	symbol = clipName(symbol)
+	return fmt.Sprintf("Couldn't create backtest '%s': yahoo didn't return a closing price for %s, so foreverbull can't confirm it's the same stock the fund holds. %s Wait a few minutes, then run `fbull backtest create` again.",
+		name, symbol, BacktestNotSaved)
+}
+
+// CloseOutsideLookback is the price-check refusal when the chart has no
+// close within five sessions of the holdings as-of, and no cached close
+// is stored. The date is the holdings file's as-of.
+func CloseOutsideLookback(name, symbol string, asOf time.Time) string {
+	symbol = clipName(symbol)
+	return fmt.Sprintf("Couldn't create backtest '%s': yahoo has no closing price for %s within five trading days of %s, so foreverbull can't confirm it's the same stock the fund holds. %s Choose another fund, then run `fbull backtest create` again. %s",
+		name, symbol, calendarDate(asOf), BacktestNotSaved, ReportIt)
+}
+
 // QuoteUnavailable is the create failure when Yahoo does not answer the
 // cross-check. The provider's own text stays in the log.
 func QuoteUnavailable(name, symbol string) string {

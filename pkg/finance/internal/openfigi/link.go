@@ -41,8 +41,11 @@ func (r *Resolver) linkFileTicker(ctx context.Context, isin, fileTicker, company
 	// is Irish-domiciled and listed in the United States. The holding's
 	// currency has to be the ticker's currency, USD.
 	prefix := securitymaster.CountryPrefix(isin)
+	// A price, currency, or prefix miss is this as-of only. Recording it
+	// as no_match would hide an earlier ok link, and a later window whose
+	// price does agree would then refuse without looking.
 	if (prefix != "US" && prefix != "IE") || !strings.EqualFold(strings.TrimSpace(currency), "USD") || !pricesAgreeAll(points) {
-		return Identity{}, false, r.recordLink(ctx, isin, fileTicker, Identity{}, "", "", nil, false)
+		return Identity{}, false, nil
 	}
 	if cached, decided, err := r.cachedLink(ctx, isin); err != nil || decided {
 		return cached, cached.Ticker != "", err
