@@ -195,7 +195,7 @@ func (c *Client) mapBatch(ctx context.Context, jobs []Job) ([]Result, error) {
 			break
 		}
 		if retryAfter > maxRetryAfter {
-			return nil, fmt.Errorf("%s asked to wait longer than %s", c.host(), maxRetryAfter)
+			return nil, fmt.Errorf("%s asked to wait longer than %s: %w", c.host(), maxRetryAfter, ErrRateLimited)
 		}
 		if err := c.wait(ctx, retryAfter); err != nil {
 			return nil, err
@@ -384,9 +384,14 @@ func retryAfter(header string) time.Duration {
 	if header == "" {
 		return 0
 	}
-	seconds, err := strconv.Atoi(header)
+	seconds, err := strconv.ParseInt(header, 10, 64)
 	if err != nil || seconds < 0 {
 		return 0
+	}
+	// Cap before the multiply so a huge Retry-After cannot overflow.
+	maxSeconds := int64(maxRetryAfter / time.Second)
+	if seconds > maxSeconds {
+		seconds = maxSeconds + 1
 	}
 	return time.Duration(seconds) * time.Second
 }
