@@ -23,6 +23,13 @@ from foreverbull.pb.foreverbull.finance.service.v1 import trading_pb_grpc as tra
 from foreverbull.pb.foreverbull.finance.v1 import trading_pb
 
 
+def _free_grpc_port(server: grpc.Server) -> int:
+    port = server.add_insecure_port("[::]:0")
+    if port == 0:
+        raise RuntimeError("grpc server did not bind a port")
+    return port
+
+
 class TestBacktestSession:
     @pytest.fixture
     def start_grpc_server(self):
@@ -32,7 +39,7 @@ class TestBacktestSession:
             backtest_session_service_pb_grpc.SessionServicerServiceSync.add_to_server(
                 backtest_session_servicer, grpc_server
             )
-            server_port = grpc_server.add_insecure_port("[::]:7877")
+            server_port = _free_grpc_port(grpc_server)
             grpc_server.start()
             time.sleep(0.5)
             stub = backtest_session_service_pb_grpc.SessionServicerClientSync(
@@ -84,7 +91,7 @@ class TestTradingSession:
 
         def _add_servicer(trading_session_servicer):
             trading_service_pb_grpc.SessionServicerServiceSync.add_to_server(trading_session_servicer, grpc_server)
-            server_port = grpc_server.add_insecure_port("[::]:7877")
+            server_port = _free_grpc_port(grpc_server)
             grpc_server.start()
             time.sleep(0.5)
             stub = trading_service_pb_grpc.SessionServicerClientSync(grpc.insecure_channel(f"localhost:{server_port}"))
@@ -126,7 +133,7 @@ class TestForeverbull:
                 backtest_session_service_pb_grpc.SessionServicerServiceSync.add_to_server(
                     backtest_session_servicer, grpc_server
                 )
-            server_port = grpc_server.add_insecure_port("[::]:7877")
+            server_port = _free_grpc_port(grpc_server)
             grpc_server.start()
             time.sleep(1)
             return server_port
@@ -145,7 +152,7 @@ class TestForeverbull:
             trading_service_pb_grpc.TradingServicerServiceSync.add_to_server(trading_servicer, grpc_server)
             if trading_session_servicer:
                 trading_service_pb_grpc.SessionServicerServiceSync.add_to_server(trading_session_servicer, grpc_server)
-            server_port = grpc_server.add_insecure_port("[::]:7877")
+            server_port = _free_grpc_port(grpc_server)
             grpc_server.start()
             time.sleep(1)
             return server_port

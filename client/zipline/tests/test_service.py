@@ -29,23 +29,30 @@ from foreverbull.pb.foreverbull.finance.service.v1 import calendar_pb as calenda
 from foreverbull.pb.foreverbull.finance.service.v1 import calendar_pb_grpc as calendar_service_pb_grpc
 
 
+def _free_grpc_port(server: grpc.Server) -> int:
+    port = server.add_insecure_port("[::]:0")
+    if port == 0:
+        raise RuntimeError("grpc server did not bind a port")
+    return port
+
+
 class TestCalendarService:
     @pytest.fixture
     def servicer(self, fb_env):
         server = grpc.server(thread_pool=futures.ThreadPoolExecutor())
         servicer = service.CalendarService()
         calendar_service_pb_grpc.CalendarServiceSync.add_to_server(servicer, server)
-        server.add_insecure_port("[::]:60066")
+        port = _free_grpc_port(server)
         server.start()
         time.sleep(1)
         try:
-            yield server
+            yield port
         finally:
             server.stop(None)
 
     @pytest.fixture
     def stub(self, servicer):
-        return calendar_service_pb_grpc.CalendarClientSync(grpc.insecure_channel("localhost:60066"))
+        return calendar_service_pb_grpc.CalendarClientSync(grpc.insecure_channel(f"localhost:{servicer}"))
 
     def test_list_calendar_dates(self, stub: calendar_service_pb_grpc.CalendarClientSync):
         req = calendar_service_pb.ListCalendarDatesRequest(
@@ -144,22 +151,26 @@ class TestCalendarService:
 
 class TestBacktestService:
     @pytest.fixture
-    def servicer(self):
+    def bound_service(self):
         server = grpc.server(thread_pool=futures.ThreadPoolExecutor())
         servicer = service.BacktestService()
         engine_service_pb_grpc.EngineServiceSync.add_to_server(servicer, server)
-        server.add_insecure_port("[::]:60066")
+        port = _free_grpc_port(server)
         server.start()
         time.sleep(1)
         try:
-            yield servicer
+            yield servicer, port
         finally:
             servicer.stop()
             server.stop(None)
 
     @pytest.fixture
-    def stub(self, servicer):
-        return engine_service_pb_grpc.EngineClientSync(grpc.insecure_channel("localhost:60066"))
+    def servicer(self, bound_service: tuple[service.BacktestService, int]):
+        return bound_service[0]
+
+    @pytest.fixture
+    def stub(self, bound_service: tuple[service.BacktestService, int]):
+        return engine_service_pb_grpc.EngineClientSync(grpc.insecure_channel(f"localhost:{bound_service[1]}"))
 
     def test_ingest(
         self,
@@ -348,6 +359,8 @@ class TestIngestRefusalReachesTheBrokerAsWritten:
         server = grpc.server(thread_pool=futures.ThreadPoolExecutor())
         engine_service_pb_grpc.EngineServiceSync.add_to_server(service.BacktestService(), server)
         port = server.add_insecure_port("localhost:0")
+        if port == 0:
+            raise RuntimeError("grpc server did not bind a port")
         server.start()
         try:
             yield engine_service_pb_grpc.EngineClientSync(grpc.insecure_channel(f"localhost:{port}"))

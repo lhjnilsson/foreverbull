@@ -19,11 +19,14 @@ from foreverbull.pb.foreverbull.service.v1 import worker_pb
 
 
 class Broker:
-    def __init__(self, engine: engine_service_pb_grpc.EngineSessionClientSync, *, connection):
+    def __init__(self, engine: engine_service_pb_grpc.EngineSessionClientSync, *, connection, port: int):
         if connection is None:
             raise RuntimeError("broker database connection is not set")
+        if port == 0:
+            raise RuntimeError("grpc server did not bind a port")
         self.engine = engine
         self._connection = connection
+        self._session_port = port
         self._broker_port = 7878
         self._namespace_port = 7879
         self._worker_socket: pynng.Socket | None = None
@@ -51,7 +54,7 @@ class Broker:
         return backtest_service_pb.CreateSessionResponse(
             session=session_pb.Session(
                 id="abc123",
-                port=6067,
+                port=self._session_port,
             )
         )
 
@@ -61,7 +64,7 @@ class Broker:
         return backtest_service_pb.GetSessionResponse(
             session=session_pb.Session(
                 id="abc123",
-                port=6067,
+                port=self._session_port,
             )
         )
 

@@ -24,10 +24,12 @@ def uut(fb_env, fb_database, backtest_entity):
         assert engine.is_ready.wait(5.0), "engine was never ready"
         servicer = SessionServiceServicer(engine)
         engine_service_pb_grpc.EngineSessionServiceSync.add_to_server(servicer, server)
-        server.add_insecure_port("[::]:60066")
+        port = server.add_insecure_port("[::]:0")
+        if port == 0:
+            raise RuntimeError("grpc server did not bind a port")
         server.start()
         time.sleep(1)
-        yield engine_service_pb_grpc.EngineSessionClientSync(grpc.insecure_channel("localhost:60066"))
+        yield engine_service_pb_grpc.EngineSessionClientSync(grpc.insecure_channel(f"localhost:{port}"))
     finally:
         server.stop(None)
         engine.stop()
