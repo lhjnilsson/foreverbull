@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // SnapshotCacheReadFailed is the sentence for an ETF holdings cache folder
@@ -40,18 +42,22 @@ func ETFNoHoldingsInWindow(etf string, start, end time.Time) string {
 // HoldingsNoISIN is an Equity row with no ISIN. HoldingsUnread is a row or
 // column that couldn't be read. The exact sentences are pinned in snapshot_test.go.
 const (
-	HoldingsNoISIN = "no-isin"
-	HoldingsUnread = "unread"
+	HoldingsNoISIN          = "no-isin"
+	HoldingsUnread          = "unread"
+	HoldingsUnknownExchange = "unknown-exchange"
+	HoldingsBadISIN         = "bad-isin"
+	HoldingsBadFX           = "bad-fx"
 )
 
 // HoldingsFault is one row or column in a holdings list that can't be used.
 // Row is 1-based. Column is the JSON column name; set it and leave Row empty
 // for a column. Kind is HoldingsNoISIN or HoldingsUnread.
 type HoldingsFault struct {
-	Row    int
-	Label  string
-	Column string
-	Kind   string
+	Row      int
+	Label    string
+	Column   string
+	Kind     string
+	Exchange string
 }
 
 func (f HoldingsFault) text() string {
@@ -65,7 +71,36 @@ func (f HoldingsFault) text() string {
 	if f.Kind == HoldingsNoISIN {
 		return head + " has no ISIN"
 	}
+	if f.Kind == HoldingsBadISIN {
+		return head + " has an invalid ISIN " + quoteExchange(clipEcho(f.Exchange, 40))
+	}
+	if f.Kind == HoldingsBadFX {
+		return head + " has a localFxRate that isn't a number (" + quoteExchange(clipEcho(f.Exchange, 40)) + ")"
+	}
+	if f.Kind == HoldingsUnknownExchange {
+		return head + " is on an exchange foreverbull doesn't recognize (" + quoteExchange(clipEcho(f.Exchange, 40)) + ")"
+	}
 	return head + " couldn't be read"
+}
+
+func clipEcho(value string, limit int) string {
+	var b strings.Builder
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := b.String()
+	runes := utf8.RuneCountInString(cleaned)
+	if runes <= limit {
+		return cleaned
+	}
+	return string([]rune(cleaned)[:limit]) + fmt.Sprintf(" (%d characters)", runes)
+}
+
+func quoteExchange(exchange string) string {
+	return `"` + exchange + `"`
 }
 
 // HoldingsListUnusable is the sentence when a holdings list has rows or columns

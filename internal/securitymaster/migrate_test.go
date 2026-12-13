@@ -2,6 +2,7 @@ package securitymaster
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,14 +18,28 @@ func TestMigrateUpDownUpKeepsMembersAndAliases(t *testing.T) {
 	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
+	resetSecurityDB(t, ctx, pool)
 
 	require.NoError(t, execScript(ctx, pool, legacySchema))
 	require.NoError(t, execScript(ctx, pool, legacyRows))
 
 	before := dumpLegacy(t, ctx, pool)
-	report, err := Migrate(ctx, pool)
+	mapper := scriptedMapper{
+		hits: map[string]ISINHit{
+			"US0378331005": {ShareClassFIGI: "BBG001S5N8V8", CompositeFIGI: "BBG000B9XRY4"},
+		},
+		errs: map[string]error{
+			"US0000000001": ErrUnmatched,
+			"US0000000002": ErrUnmatched,
+			"US0000000003": ErrAmbiguous,
+		},
+	}
+
+	report, err := migrateAndMap(ctx, pool, mapper)
 	require.NoError(t, err)
-	const wantReport = "period symbols with no covering alias: demo NOPE 2021-01-04/2021-06-30\n" +
+	const wantReport = "unmatched ISINs: US0000000002\n" +
+		"invalid ISINs: US0000000001, US0000000003\n" +
+		"period symbols with no covering alias: demo NOPE 2021-01-04/2021-06-30\n" +
 		"ISINs with no alias date: US0000000001, US0000000002, US0000000003"
 	require.Equal(t, wantReport, report.Text())
 	t.Logf("migration report:\n%s", report.Text())
@@ -34,8 +49,14 @@ func TestMigrateUpDownUpKeepsMembersAndAliases(t *testing.T) {
 	require.Equal(t, "US0378331005", periodInstrument(t, ctx, pool, "AAPL"))
 	require.Empty(t, periodInstrument(t, ctx, pool, "NOPE"))
 
+	var figi int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM instrument_identifier
+		 WHERE scheme IN ('figi_share_class', 'figi_composite') AND superseded_at IS NULL`).Scan(&figi))
+	require.Equal(t, 2, figi)
+
 	idents := dumpIdentifiers(t, ctx, pool)
-	again, err := Migrate(ctx, pool)
+	again, err := migrateAndMap(ctx, pool, mapper)
 	require.NoError(t, err)
 	require.Equal(t, wantReport, again.Text())
 	require.Equal(t, idents, dumpIdentifiers(t, ctx, pool))
@@ -52,7 +73,7 @@ func TestMigrateUpDownUpKeepsMembersAndAliases(t *testing.T) {
 	require.False(t, tableExistsTest(t, ctx, pool, "instrument_identifier"))
 	require.False(t, tableExistsTest(t, ctx, pool, "exch_code_mic"))
 
-	restored, err := Migrate(ctx, pool)
+	restored, err := migrateAndMap(ctx, pool, mapper)
 	require.NoError(t, err)
 	require.Equal(t, wantReport, restored.Text())
 	require.Equal(t, before, dumpLegacy(t, ctx, pool))
@@ -84,6 +105,93 @@ func TestMigrateUpDownUpKeepsMembersAndAliases(t *testing.T) {
 			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
 		VALUES ('ins_sapus', 'isin', '', 'DE0007164600', '2020-06-01', 'migration', now())`)
 	require.ErrorContains(t, err, "instrument_identifier_value_excl")
+}
+
+type scriptedMapper struct {
+	hits map[string]ISINHit
+	errs map[string]error
+}
+
+func migrateAndMap(ctx context.Context, pool *pgxpool.Pool, mapper ISINMapper) (Report, error) {
+	report, err := Migrate(ctx, pool)
+	if err != nil {
+		return report, err
+	}
+	mapped, err := MapISINs(ctx, pool, mapper)
+	report.UnmatchedISINs = append(report.UnmatchedISINs, mapped.UnmatchedISINs...)
+	report.AmbiguousISINs = append(report.AmbiguousISINs, mapped.AmbiguousISINs...)
+	report.InvalidISINs = append(report.InvalidISINs, mapped.InvalidISINs...)
+	report.DuplicateFIGIs = append(report.DuplicateFIGIs, mapped.DuplicateFIGIs...)
+	report.FailedISINs = append(report.FailedISINs, mapped.FailedISINs...)
+	return report, err
+}
+
+func TestMapISINsRequiresAMapper(t *testing.T) {
+	_, err := MapISINs(context.Background(), nil, nil)
+	require.EqualError(t, err, "isin mapper is missing")
+}
+
+func TestMapISINsNamesEveryCauseAndDoesNotGuess(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	resetSecurityDB(t, ctx, pool)
+
+	require.NoError(t, execScript(ctx, pool, `
+		CREATE TABLE instrument (
+			id text PRIMARY KEY,
+			isin text UNIQUE,
+			name text
+		);
+		CREATE TABLE asset_symbol (
+			isin text NOT NULL REFERENCES instrument (isin),
+			symbol text NOT NULL,
+			from_date date NOT NULL,
+			to_date date,
+			PRIMARY KEY (isin, from_date)
+		)`))
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+	require.NoError(t, execScript(ctx, pool, `
+		INSERT INTO instrument (id, isin, name) VALUES
+			('US0378331005', 'US0378331005', 'Unmatched'),
+			('US30303M1027', 'US30303M1027', 'Ambiguous'),
+			('US5949181045', 'US5949181045', 'Unreachable'),
+			('US88160R1014', 'US88160R1014', 'Not asked')`))
+
+	mapper := scriptedMapper{
+		errs: map[string]error{
+			"US0378331005": ErrUnmatched,
+			"US30303M1027": ErrAmbiguous,
+			"US5949181045": errors.New("dial tcp: connection refused"),
+		},
+	}
+	report, err := MapISINs(ctx, pool, mapper)
+	require.NoError(t, err)
+	require.Equal(t, []string{"US0378331005"}, report.UnmatchedISINs)
+	require.Equal(t, []string{"US30303M1027"}, report.AmbiguousISINs)
+	require.Equal(t, []string{"US5949181045", "US88160R1014"}, report.FailedISINs)
+	require.Contains(t, report.Text(), "US5949181045 (dial tcp: connection refused)")
+	var figi int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM instrument_identifier WHERE scheme IN ('figi_share_class', 'figi_composite')`).Scan(&figi))
+	require.Zero(t, figi)
+
+	again, err := MapISINs(ctx, pool, NoFIGI{})
+	require.NoError(t, err)
+	require.NotEmpty(t, again.FailedISINs)
+}
+
+func (s scriptedMapper) MapISIN(_ context.Context, isin string) (ISINHit, error) {
+	if err, ok := s.errs[isin]; ok {
+		return ISINHit{}, err
+	}
+	hit, ok := s.hits[isin]
+	if !ok {
+		return ISINHit{}, ErrUnmatched
+	}
+	return hit, nil
 }
 
 func execScript(ctx context.Context, pool *pgxpool.Pool, sql string) error {
