@@ -12,11 +12,14 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 )
 
@@ -229,13 +232,29 @@ func unusableSnapshot(etf string, asOf time.Time, problems []usercopy.HoldingsFa
 }
 
 func labelFrom(symbol, symbolKind, name, nameKind string) string {
+	var label string
 	if symbolKind == cellString && symbol != "" {
-		return symbol
+		label = symbol
+	} else if nameKind == cellString && name != "" {
+		label = name
 	}
-	if nameKind == cellString && name != "" {
-		return name
+	return clipLabel(label)
+}
+
+func clipLabel(value string) string {
+	const limit = 40
+	var b strings.Builder
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
 	}
-	return ""
+	cleaned := b.String()
+	if utf8.RuneCountInString(cleaned) <= limit {
+		return cleaned
+	}
+	return string([]rune(cleaned)[:limit])
 }
 
 func aaCell(row []interface{}, index int) (string, string) {
@@ -335,6 +354,9 @@ func parseHoldings(body []byte, etf string, asOf time.Time) (assets []Asset, pub
 
 const productDataHoldingsURL = "https://www.ishares.com/varnish-api/blk-one01-product-data/product-data/api/v2/get-product-data"
 
+// holdingsBodyLimit is the largest holdings file the broker will read.
+const holdingsBodyLimit = 32 << 20
+
 func holdingsURL(baseurl string, asOf time.Time) (string, error) {
 	if resolved, ok, err := productDataHoldingsRequest(baseurl, asOf); ok || err != nil {
 		return resolved, err
@@ -377,14 +399,28 @@ func productDataHoldingsRequest(baseurl string, asOf time.Time) (string, bool, e
 	q.Set("appSubType", "ISHARES")
 	q.Set("appType", "PRODUCT_PAGE")
 	q.Set("component", "holdings.all")
-	q.Set("locale", "en_US")
+	locale, targetSite := isharesLocale(u.Path)
+	q.Set("locale", locale)
 	q.Set("portfolioId", portfolioID)
-	q.Set("targetSite", "us-ishares")
+	q.Set("targetSite", targetSite)
 	q.Set("userType", "individual")
 	q.Set("excludeContent", "true")
 	q.Set("includeConfig", "true")
 	q.Set("asOfDate", dateOnly(asOf).Format("20060102"))
 	return productDataHoldingsURL + "?" + q.Encode(), true, nil
+}
+
+// isharesLocale asks for an English holdings file. assetClass is translated
+// on the local sites, and only "Equity" is a share the snapshot keeps.
+func isharesLocale(path string) (locale, targetSite string) {
+	switch {
+	case strings.Contains(path, "/uk/"):
+		return "en_GB", "uk-ishares"
+	case strings.Contains(path, "/de/"):
+		return "en_DE", "de-ishares"
+	default:
+		return "en_US", "us-ishares"
+	}
 }
 
 func isDigits(s string) bool {
@@ -418,7 +454,10 @@ func (e *ISharesETFLoopup) fetchHoldings(etf, baseurl string, asOf time.Time) ([
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil, false, fmt.Errorf("error status code: %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, holdingsBodyLimit+1))
+	if err == nil && int64(len(body)) > holdingsBodyLimit {
+		return nil, nil, false, fmt.Errorf("the holdings list is larger than %d bytes", holdingsBodyLimit)
+	}
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("error reading body: %w", err)
 	}
@@ -491,16 +530,28 @@ func parseProductDataHoldings(body []byte, etf string, asOf time.Time, matchAsOf
 	if columnsBlank(points["ticker"].Value, points["issueName"].Value, points["sectorName"].Value, points["assetClass"].Value, points["isin"].Value) {
 		return nil, publishedAsOf, nil
 	}
-	decoded := make(map[string][]json.RawMessage, len(names))
-	decodedOK := make(map[string]bool, len(names))
+	decoded := make(map[string][]json.RawMessage, len(names)+3)
+	decodedOK := make(map[string]bool, len(names)+3)
 	columnProblems := make([]usercopy.HoldingsFault, 0)
 	for _, name := range names {
-		items, ok := decodeColumn(points[name].Value)
+		items, present, err := decodeColumn(points[name].Value)
 		decoded[name] = items
-		decodedOK[name] = ok
-		if !ok {
+		decodedOK[name] = present && err == nil
+		if !present || err != nil {
 			columnProblems = append(columnProblems, usercopy.HoldingsFault{Column: name, Kind: usercopy.HoldingsUnread})
 		}
+	}
+	for _, name := range []string{"exchange", "localFxRate", "marketCurrencyCode", "unitPrice"} {
+		items, present, err := decodeColumn(points[name].Value)
+		if !present {
+			continue
+		}
+		if err != nil {
+			columnProblems = append(columnProblems, usercopy.HoldingsFault{Column: name, Kind: usercopy.HoldingsUnread})
+			continue
+		}
+		decoded[name] = items
+		decodedOK[name] = true
 	}
 	assets, rowProblems := equityRows(decoded, decodedOK)
 	if fail := unusableSnapshot(etf, asOf, append(rowProblems, columnProblems...)); fail != nil {
@@ -524,7 +575,7 @@ func columnsBlank(values ...json.RawMessage) bool {
 // out. A blank or null ticker, and a null asset class, couldn't be read.
 func equityRows(cols map[string][]json.RawMessage, okCol map[string]bool) ([]Asset, []usercopy.HoldingsFault) {
 	n := 0
-	for _, name := range []string{"ticker", "issueName", "sectorName", "assetClass", "isin"} {
+	for _, name := range []string{"ticker", "issueName", "sectorName", "assetClass", "isin", "exchange", "localFxRate", "marketCurrencyCode"} {
 		if okCol[name] && len(cols[name]) > n {
 			n = len(cols[name])
 		}
@@ -542,6 +593,21 @@ func equityRows(cols map[string][]json.RawMessage, okCol map[string]bool) ([]Ass
 		}
 	}
 	return assets, problems
+}
+
+func unitPriceAt(cols map[string][]json.RawMessage, okCol map[string]bool, index int) float64 {
+	if !okCol["unitPrice"] {
+		return 0
+	}
+	text, kind := locatedCell(cols, okCol, "unitPrice", index)
+	if kind != cellString {
+		return 0
+	}
+	parsed, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return 0
+	}
+	return parsed
 }
 
 func equityAt(cols map[string][]json.RawMessage, okCol map[string]bool, index int) (Asset, usercopy.HoldingsFault, bool) {
@@ -567,19 +633,71 @@ func equityAt(cols map[string][]json.RawMessage, okCol map[string]bool, index in
 	if !usableISIN(isin, isinKind) {
 		return Asset{}, usercopy.HoldingsFault{Row: rowNum, Label: label, Kind: usercopy.HoldingsNoISIN}, false
 	}
+	if isin != "-" {
+		if _, err := securitymaster.NormalizeISIN(isin); err != nil {
+			return Asset{}, usercopy.HoldingsFault{Row: rowNum, Label: label, Kind: usercopy.HoldingsBadISIN, Exchange: strings.TrimSpace(isin)}, false
+		}
+	}
 	if sectorKind != cellString {
 		sector = ""
 	}
 	if nameKind != cellString {
 		name = ""
 	}
-	return Asset{
+	asset := Asset{
 		Symbol:    ticker,
 		Name:      name,
 		Sector:    sector,
 		AssetType: "Equity",
 		ISIN:      isin,
-	}, usercopy.HoldingsFault{}, true
+		UnitPrice: unitPriceAt(cols, okCol, index),
+	}
+	if fault, ok := venueOf(cols, okCol, index, rowNum, label, &asset); !ok {
+		return Asset{}, fault, false
+	}
+	return asset, usercopy.HoldingsFault{}, true
+}
+
+// venueOf fills exchange, currency, and MIC when the file has those columns.
+// A file without them leaves the venue empty. An unknown exchange name fails
+// the row and names it.
+func venueOf(cols map[string][]json.RawMessage, okCol map[string]bool, index, rowNum int, label string, asset *Asset) (usercopy.HoldingsFault, bool) {
+	if !okCol["exchange"] && !okCol["localFxRate"] && !okCol["marketCurrencyCode"] {
+		return usercopy.HoldingsFault{}, true
+	}
+	exchange, exchangeKind := locatedCell(cols, okCol, "exchange", index)
+	fxText, fxKind := locatedCell(cols, okCol, "localFxRate", index)
+	marketCurrency, marketKind := locatedCell(cols, okCol, "marketCurrencyCode", index)
+	var localFx *float64
+	if okCol["localFxRate"] && fxKind == cellString {
+		parsed, err := strconv.ParseFloat(fxText, 64)
+		if err != nil {
+			return usercopy.HoldingsFault{Row: rowNum, Label: label, Kind: usercopy.HoldingsBadFX, Exchange: fxText}, false
+		}
+		localFx = &parsed
+	}
+	if okCol["marketCurrencyCode"] && marketKind != cellString {
+		marketCurrency = ""
+	}
+	if exchangeKind != cellString {
+		exchange = ""
+	}
+	mic, currency, err := securitymaster.VenueFromIShares(asset.ISIN, exchange, localFx, marketCurrency)
+	if err != nil {
+		var unknown *securitymaster.ExchangeError
+		if errors.As(err, &unknown) {
+			// The name is not in the map. The caller asks OpenFIGI for this
+			// row only. A known name never reaches that call.
+			asset.Exchange = exchange
+			asset.NeedsPlace = true
+			return usercopy.HoldingsFault{}, true
+		}
+		return usercopy.HoldingsFault{Row: rowNum, Label: label, Kind: usercopy.HoldingsUnread}, false
+	}
+	asset.Exchange = exchange
+	asset.Currency = currency
+	asset.MIC = mic
+	return usercopy.HoldingsFault{}, true
 }
 
 func rowUnreadable(ticker, tickerKind, classKind, nameKind, sectorKind, isinKind string) bool {
@@ -609,15 +727,15 @@ func locatedCell(cols map[string][]json.RawMessage, okCol map[string]bool, name 
 	return rawCell(items[index])
 }
 
-func decodeColumn(raw json.RawMessage) ([]json.RawMessage, bool) {
+func decodeColumn(raw json.RawMessage) ([]json.RawMessage, bool, error) {
 	if rawBlank(raw) {
-		return nil, false
+		return nil, false, nil
 	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, false
+		return nil, true, err
 	}
-	return items, true
+	return items, true, nil
 }
 
 func rawCell(raw json.RawMessage) (string, string) {

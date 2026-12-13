@@ -8,10 +8,15 @@ import (
 
 // Holding is one ETF constituent as of a snapshot. Identity is ISIN; ticker is a dated alias.
 type Holding struct {
-	ISIN      string
-	Symbol    string
-	Name      string
-	AssetType string
+	ISIN       string
+	Symbol     string
+	Name       string
+	AssetType  string
+	MIC        string
+	Currency   string
+	Exchange   string
+	NeedsPlace bool
+	UnitPrice  float64
 }
 
 // Snapshot is the Equity holdings of an ETF on one as-of date.

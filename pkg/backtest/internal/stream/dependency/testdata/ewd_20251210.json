@@ -1,0 +1,183 @@
+{
+  "componentsByNameMap": {
+    "holdings": {
+      "containersByNameMap": {
+        "all": {
+          "dataPointsByNameMap": {
+            "asOfDate": {
+              "value": 20251210
+            },
+            "ticker": {
+              "value": [
+                "SPOT",
+                "INVE B",
+                "VOLV B",
+                "ATCO A",
+                "ASSA B",
+                "SAND",
+                "SEB A",
+                "SEK",
+                "SWED A",
+                "ERIC B",
+                "ATCO B",
+                "HEXA B",
+                "SHB A",
+                "EQT",
+                "SAAB B",
+                "ESSITY B",
+                "EPI A",
+                "BOL",
+                "ALFA",
+                "TELIA"
+              ]
+            },
+            "issueName": {
+              "value": [
+                "SPOTIFY TECHNOLOGY SA",
+                "INVESTOR CLASS B",
+                "VOLVO CLASS B",
+                "ATLAS COPCO CLASS A",
+                "ASSA ABLOY B",
+                "SANDVIK",
+                "SKANDINAVISKA ENSKILDA BANKEN",
+                "SEK CASH",
+                "SWEDBANK",
+                "ERICSSON B",
+                "ATLAS COPCO CLASS B",
+                "HEXAGON CLASS B",
+                "SVENSKA HANDELSBANKEN-A SHS",
+                "EQT",
+                "SAAB CLASS B",
+                "ESSITY CLASS B",
+                "EPIROC CLASS A",
+                "BOLIDEN",
+                "ALFA LAVAL",
+                "TELIA COMPANY"
+              ]
+            },
+            "sectorName": {
+              "value": [
+                "Communication",
+                "Financials",
+                "Industrials",
+                "Industrials",
+                "Industrials",
+                "Industrials",
+                "Financials",
+                "Cash and/or Derivatives",
+                "Financials",
+                "Information Technology",
+                "Industrials",
+                "Information Technology",
+                "Financials",
+                "Financials",
+                "Industrials",
+                "Consumer Staples",
+                "Industrials",
+                "Materials",
+                "Industrials",
+                "Communication"
+              ]
+            },
+            "assetClass": {
+              "value": [
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Cash",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity"
+              ]
+            },
+            "isin": {
+              "value": [
+                "LU1778762911",
+                "SE0015811963",
+                "SE0000115446",
+                "SE0017486889",
+                "SE0007100581",
+                "SE0000667891",
+                "SE0000148884",
+                null,
+                "SE0000242455",
+                "SE0000108656",
+                "SE0017486897",
+                "SE0015961909",
+                "SE0007100599",
+                "SE0012853455",
+                "SE0021921269",
+                "SE0009922164",
+                "SE0015658109",
+                "SE0020050417",
+                "SE0000695876",
+                "SE0000667925"
+              ]
+            },
+            "exchange": {
+              "value": [
+                "NYSE",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                null,
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic",
+                "Nasdaq Omx Nordic"
+              ]
+            },
+            "localFxRate": {
+              "value": [
+                1.0,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555,
+                9.31555
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

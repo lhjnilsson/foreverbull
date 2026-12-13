@@ -1,0 +1,183 @@
+{
+  "componentsByNameMap": {
+    "holdings": {
+      "containersByNameMap": {
+        "all": {
+          "dataPointsByNameMap": {
+            "asOfDate": {
+              "value": 20251128
+            },
+            "ticker": {
+              "value": [
+                "NVDA",
+                "AAPL",
+                "MSFT",
+                "AMZN",
+                "AVGO",
+                "GOOGL",
+                "GOOG",
+                "META",
+                "TSLA",
+                "BRKB",
+                "JPM",
+                "LLY",
+                "V",
+                "JNJ",
+                "XOM",
+                "WMT",
+                "NFLX",
+                "LIN",
+                "ACN",
+                "MDT"
+              ]
+            },
+            "issueName": {
+              "value": [
+                "NVIDIA CORP",
+                "APPLE INC",
+                "MICROSOFT CORP",
+                "AMAZON COM INC",
+                "BROADCOM INC",
+                "ALPHABET INC CLASS A",
+                "ALPHABET INC CLASS C",
+                "META PLATFORMS INC CLASS A",
+                "TESLA INC",
+                "BERKSHIRE HATHAWAY INC CLASS B",
+                "JPMORGAN CHASE & CO",
+                "ELI LILLY",
+                "VISA INC CLASS A",
+                "JOHNSON & JOHNSON",
+                "EXXON MOBIL CORP",
+                "WALMART INC",
+                "NETFLIX INC",
+                "LINDE PLC",
+                "ACCENTURE PLC CLASS A",
+                "MEDTRONIC PLC"
+              ]
+            },
+            "sectorName": {
+              "value": [
+                "Information Technology",
+                "Information Technology",
+                "Information Technology",
+                "Consumer Discretionary",
+                "Information Technology",
+                "Communication",
+                "Communication",
+                "Communication",
+                "Consumer Discretionary",
+                "Financials",
+                "Financials",
+                "Health Care",
+                "Financials",
+                "Health Care",
+                "Energy",
+                "Consumer Staples",
+                "Communication",
+                "Materials",
+                "Information Technology",
+                "Health Care"
+              ]
+            },
+            "assetClass": {
+              "value": [
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity",
+                "Equity"
+              ]
+            },
+            "isin": {
+              "value": [
+                "US67066G1040",
+                "US0378331005",
+                "US5949181045",
+                "US0231351067",
+                "US11135F1012",
+                "US02079K3059",
+                "US02079K1079",
+                "US30303M1027",
+                "US88160R1014",
+                "US0846707026",
+                "US46625H1005",
+                "US5324571083",
+                "US92826C8394",
+                "US4781601046",
+                "US30231G1022",
+                "US9311421039",
+                "US64110L1061",
+                "IE000S9YS762",
+                "IE00B4BNMY34",
+                "IE00BTN1Y115"
+              ]
+            },
+            "exchange": {
+              "value": [
+                "NASDAQ",
+                "NASDAQ",
+                "NASDAQ",
+                "NASDAQ",
+                "NASDAQ",
+                "NASDAQ",
+                "NASDAQ",
+                "NASDAQ",
+                "NASDAQ",
+                "NYSE",
+                "NYSE",
+                "NYSE",
+                "NYSE",
+                "NYSE",
+                "NYSE",
+                "NYSE",
+                "NASDAQ",
+                "NASDAQ",
+                "NYSE",
+                "NYSE"
+              ]
+            },
+            "localFxRate": {
+              "value": [
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

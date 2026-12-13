@@ -492,7 +492,20 @@ func TestProductDataHoldingsRequest(t *testing.T) {
 	require.Equal(t, "239723", u.Query().Get("portfolioId"))
 	require.Equal(t, "holdings.all", u.Query().Get("component"))
 	require.Equal(t, "20251231", u.Query().Get("asOfDate"))
+	require.Equal(t, "en_US", u.Query().Get("locale"))
+	require.Equal(t, "us-ishares", u.Query().Get("targetSite"))
 	require.Contains(t, u.Path, "/get-product-data")
+
+	uk, ok, err := productDataHoldingsRequest(
+		"https://www.ishares.com/uk/products/251882/ishares-core-dax-ucits-etf-de/1467271812596.ajax",
+		testDate(t, "2025-12-31"),
+	)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ukURL, err := url.Parse(uk)
+	require.NoError(t, err)
+	require.Equal(t, "en_GB", ukURL.Query().Get("locale"))
+	require.Equal(t, "uk-ishares", ukURL.Query().Get("targetSite"))
 
 	_, ok, err = productDataHoldingsRequest("http://127.0.0.1:9/holdings", testDate(t, "2025-12-31"))
 	require.NoError(t, err)
@@ -916,6 +929,25 @@ func TestGetSnapshotWalksBackNullProductData(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "AAPL", assets[0].Symbol)
 	require.Equal(t, int32(3), calls.Load())
+}
+
+func TestUnknownExchangeNamesTheRow(t *testing.T) {
+	t.Parallel()
+	body := productHoldingsJSON(t, `{
+		"asOfDate": {"value": 20251210},
+		"ticker": {"value": ["ABB", "SPOT"]},
+		"issueName": {"value": ["ABB LTD", "SPOTIFY"]},
+		"sectorName": {"value": ["Industrials", "Communication"]},
+		"assetClass": {"value": ["Equity", "Equity"]},
+		"isin": {"value": ["CH0012221716", "LU1778762911"]},
+		"exchange": {"value": ["Oslo Bors", "NYSE"]},
+		"localFxRate": {"value": [1.0, 1.0]}
+	}`)
+	assets, _, err := parseProductDataHoldings(body, "iShares MSCI Sweden", testDate(t, "2025-12-10"), false)
+	require.NoError(t, err)
+	require.True(t, assets[0].NeedsPlace, "Oslo Bors is not in the exchange map")
+	require.Empty(t, assets[0].MIC)
+	require.False(t, assets[1].NeedsPlace)
 }
 
 func productHoldingsJSON(t *testing.T, points string) []byte {
