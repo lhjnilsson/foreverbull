@@ -193,6 +193,12 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 		return errors.New("error casting marketdata client")
 	}
 
+	// The share-class write looks the instrument up by ISIN. Store the
+	// instrument rows first, so an ISIN that was not in an earlier
+	// backtest has a row. Aliases stay until the ticker lookup succeeds.
+	if err := persistInstrumentRows(ctx, db, snapshots, result); err != nil {
+		return err
+	}
 	isins := universeISINs(snapshots, benchmarkISIN(ctx, db, benchmark))
 	mapper := securitymaster.CurrentMapper()
 	if mapper == nil {
@@ -255,11 +261,10 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 	if err := requireStoredOwner(command.OwnerID, ""); err != nil {
 		return err
 	}
-	// Instrument and alias rows are shared by every ETF backtest. They are
-	// written before the backtest transaction and stay if it rolls back; a
-	// retry finds them. The backtest, its periods, its assets, and its
-	// members commit together, so a failed member write does not leave the
-	// name taken.
+	// Aliases are shared by every ETF backtest. They are written after the
+	// ticker lookup and stay if the backtest transaction rolls back. The
+	// backtest, its periods, its assets, and its members commit together,
+	// so a failed member write does not leave the name taken.
 	if err := persistInstruments(ctx, db, snapshots, result); err != nil {
 		return err
 	}
@@ -901,7 +906,7 @@ func intervalOverlapsPeriod(from time.Time, to *time.Time, start, end time.Time)
 	return dateOnly(*to).After(start)
 }
 
-func persistInstruments(ctx context.Context, db *pgxpool.Pool, snaps []universe.Snapshot, result universe.Result) error {
+func persistInstrumentRows(ctx context.Context, db *pgxpool.Pool, snaps []universe.Snapshot, result universe.Result) error {
 	names := instrumentNames(snaps)
 	instruments := repository.Instrument{Conn: db}
 	for _, member := range result.Members {
@@ -909,6 +914,14 @@ func persistInstruments(ctx context.Context, db *pgxpool.Pool, snaps []universe.
 			return fmt.Errorf("error storing instrument %s: %w", member.ISIN, err)
 		}
 	}
+	return nil
+}
+
+func persistInstruments(ctx context.Context, db *pgxpool.Pool, snaps []universe.Snapshot, result universe.Result) error {
+	if err := persistInstrumentRows(ctx, db, snaps, result); err != nil {
+		return err
+	}
+	instruments := repository.Instrument{Conn: db}
 	for _, alias := range result.Aliases {
 		if err := instruments.StoreAlias(ctx, repository.AliasInterval{
 			ISIN:     alias.ISIN,

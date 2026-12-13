@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 
 	"github.com/jackc/pgx/v5"
@@ -185,6 +186,59 @@ func (test *BacktestCommandTest) TestVenueMoveIsDatedAndOrderIndependent() {
 	err = test.createETFBacktestNamed("pep-both", "iShares S&P 100", "OEF", "2017-06-30", "2023-06-30", forward)
 	test.Require().NoError(err)
 	test.Equal(first, test.listingWindows(pep))
+}
+
+type shareClassMapper struct{}
+
+func (shareClassMapper) MapISIN(context.Context, string) (securitymaster.ISINHit, error) {
+	return securitymaster.ISINHit{ShareClassFIGI: "BBG000AMD001", CompositeFIGI: "BBG000AMD002"}, nil
+}
+
+func (test *BacktestCommandTest) TestLaterWindowKeepsTheFirstPinsWhenAMDOverlaps() {
+	undo := financepkg.SetIdentityScreen(quietScreen{ticker: "AMD"})
+	defer undo()
+	restore := financepkg.SetQuoteReader(func(context.Context, string, string, string) (financepkg.Quote, error) {
+		return financepkg.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+	})
+	defer restore()
+	restoreMapper := securitymaster.SetMapper(shareClassMapper{})
+	defer restoreMapper()
+	ctx := context.Background()
+	err := securitymaster.ResolveForCreate(ctx, test.db, shareClassMapper{}, "amd-later", []string{"US0079031078"})
+	test.Require().EqualError(err, usercopy.InstrumentNotStored("amd-later", "US0079031078"))
+	test.NotContains(err.Error(), "no rows")
+
+	amd := dependency.Asset{Symbol: "AMD", Name: "Advanced Micro Devices", AssetType: "Equity", ISIN: "US0079031078", MIC: "XNAS", Currency: "USD"}
+	err = test.createETFBacktestNamed("amd-early", "iShares S&P 100", "OEF", "2022-05-31", "2022-07-31",
+		map[time.Time][]dependency.Asset{
+			test.date("2022-05-31"): {amd},
+			test.date("2022-07-29"): {amd},
+		})
+	test.Require().NoError(err)
+	first := test.backtestPins("amd-early")
+	test.NotEmpty(first)
+	err = test.createETFBacktestNamed("amd-later", "iShares S&P 100", "OEF", "2024-06-28", "2024-06-28",
+		map[time.Time][]dependency.Asset{test.date("2024-06-28"): {amd}})
+	test.Require().NoError(err)
+	test.Equal(first, test.backtestPins("amd-early"))
+}
+
+func (test *BacktestCommandTest) backtestPins(name string) string {
+	test.T().Helper()
+	rows, err := test.db.Query(context.Background(), `
+		SELECT instrument_id || '|' || isin || '|' || as_of::text || '|' || listing_id::text
+		  FROM backtest_pin WHERE backtest_name = $1 ORDER BY 1`, name)
+	test.Require().NoError(err)
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var line string
+		test.Require().NoError(rows.Scan(&line))
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	test.Require().NoError(rows.Err())
+	return b.String()
 }
 
 func (test *BacktestCommandTest) TestListingWindowsDoNotDependOnOrder() {

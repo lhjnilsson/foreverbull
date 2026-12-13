@@ -22,6 +22,13 @@ func MappingUnusable(name string, isins []string) string {
 		name, unusableISINs(cleanIDs(isins)), BacktestNotSaved, ReportIt)
 }
 
+// InstrumentNotStored is the create refusal when a share class was found
+// for an ISIN that has no instrument row. The database error stays in the log.
+func InstrumentNotStored(name, isin string) string {
+	return fmt.Sprintf("Couldn't create backtest '%s': foreverbull couldn't find its own record for %s while checking the fund's stocks. %s %s",
+		name, strings.TrimSpace(isin), BacktestNotSaved, ReportIt)
+}
+
 // ListingRace is the create refusal when two creates insert the same
 // listing at the same time. The database error stays in the log.
 func ListingRace(name, symbol string) string {

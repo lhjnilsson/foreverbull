@@ -101,6 +101,9 @@ func ResolveForCreate(ctx context.Context, conn postgres.Query, mapper ISINMappe
 					}
 					continue
 				}
+				if errors.Is(werr, ErrInstrumentNotStored) {
+					return errors.New(usercopy.InstrumentNotStored(name, isin))
+				}
 				return werr
 			}
 			if err = recordStatus(ctx, conn, isin, "ok", ""); err != nil {
