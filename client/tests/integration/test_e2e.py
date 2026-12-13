@@ -20,7 +20,14 @@ from foreverbull.pb.foreverbull.backtest.service.v1 import session_pb_grpc as se
 from foreverbull.pb.foreverbull.backtest.v1 import backtest_pb
 from foreverbull.pb.foreverbull.backtest.v1 import execution_pb
 from foreverbull.pb.foreverbull.backtest.v1 import session_pb
-from tests.broker import Broker
+from tests.session_broker import Broker
+
+
+def _free_grpc_port(server: grpc.Server) -> int:
+    port = server.add_insecure_port("[::]:0")
+    if port == 0:
+        raise RuntimeError("grpc server did not bind a port")
+    return port
 
 
 @pytest.fixture(scope="session")
@@ -38,10 +45,10 @@ def engine_stub():
     server = grpc.server(thread_pool=futures.ThreadPoolExecutor())
     servicer = SessionServiceServicer(engine)
     engine_service_pb_grpc.EngineSessionServiceSync.add_to_server(servicer, server)
-    server.add_insecure_port("[::]:60066")
+    port = _free_grpc_port(server)
     server.start()
     time.sleep(1)
-    yield engine_service_pb_grpc.EngineSessionClientSync(grpc.insecure_channel("localhost:60066"))
+    yield engine_service_pb_grpc.EngineSessionClientSync(grpc.insecure_channel(f"localhost:{port}"))
     server.stop(None)
     engine.stop()
     engine.join()
@@ -51,12 +58,12 @@ def engine_stub():
 def broker_session_stub(engine_stub: engine_service_pb_grpc.EngineSessionClientSync, fb_database):
     connection, _ = fb_database
     server = grpc.server(thread_pool=futures.ThreadPoolExecutor())
-    bs = Broker(engine_stub, connection=connection)
+    port = _free_grpc_port(server)
+    bs = Broker(engine_stub, connection=connection, port=port)
     backtest_service_pb_grpc.BacktestServicerServiceSync.add_to_server(bs, server)
     session_service_pb_grpc.SessionServicerServiceSync.add_to_server(bs, server)
-    server.add_insecure_port("[::]:6067")
     server.start()
-    yield backtest_service_pb_grpc.BacktestServicerClientSync(grpc.insecure_channel("localhost:6067"))
+    yield backtest_service_pb_grpc.BacktestServicerClientSync(grpc.insecure_channel(f"localhost:{port}"))
     server.stop(None)
 
 

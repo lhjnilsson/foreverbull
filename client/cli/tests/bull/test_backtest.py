@@ -2004,7 +2004,9 @@ def start_grpc_server():
     def _add_servicer(broker_servicer, broker_session_servicer):
         backtest_service_pb_grpc.BacktestServicerServiceSync.add_to_server(broker_servicer, grpc_server)
         session_service_pb_grpc.SessionServicerServiceSync.add_to_server(broker_session_servicer, grpc_server)
-        server_port = grpc_server.add_insecure_port("[::]:7877")
+        server_port = grpc_server.add_insecure_port("[::]:0")
+        if server_port == 0:
+            raise RuntimeError("grpc server did not bind a port")
         grpc_server.start()
         time.sleep(1)
         return server_port
