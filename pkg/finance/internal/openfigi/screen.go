@@ -175,17 +175,20 @@ func (s *Screen) ScreenHoldings(ctx context.Context, backtest string, lines []us
 		if errors.Is(err, ErrNoMatch) {
 			// The US exchCode filter missed. A share-class or legal-name
 			// link to the file ticker is a current US listing. Anything
-			// else still goes to the unlisted check.
-			points, priceErr := s.splitAdjusted(ctx, line.FileSymbol, datedPrices(line))
-			if priceErr != nil {
-				// A missing chart is not a link. The unlisted check still
-				// runs, so a delisted holding keeps that sentence. An
-				// outage is named and is not treated as a delisting.
-				if yahooDown(priceErr) {
-					sentences = append(sentences, usercopy.QuoteUnavailable(backtest, line.FileSymbol))
+			// else still goes to the unlisted check. A price check that
+			// cannot run is its own sentence: it is not a delisting, and
+			// it stores nothing.
+			// A zero unit is not a Yahoo answer. The unlisted check still
+			// decides a holding that published no price. A positive unit
+			// whose chart cannot be read is its own sentence.
+			var points []linkPrice
+			if asked := positivePrices(datedPrices(line)); len(asked) > 0 {
+				adjusted, priceErr := s.splitAdjusted(ctx, line.FileSymbol, asked)
+				if priceErr != nil {
+					sentences = append(sentences, priceRefusal(backtest, line.FileSymbol, priceErr))
 					continue
 				}
-				points = nil
+				points = adjusted
 			}
 			linked, ok, linkErr := s.resolver.linkFileTicker(ctx, line.ISIN, line.FileSymbol, line.Company, lineCurrency(line), points)
 			if linkErr != nil {
@@ -235,6 +238,16 @@ func joinScreenErrors(sentences []string) error {
 	return errors.New(strings.Join(shown, "\n"))
 }
 
+func positivePrices(points []usercopy.PriceOn) []usercopy.PriceOn {
+	out := make([]usercopy.PriceOn, 0, len(points))
+	for _, point := range points {
+		if point.Unit > 0 {
+			out = append(out, point)
+		}
+	}
+	return out
+}
+
 func datedPrices(line usercopy.HoldingLine) []usercopy.PriceOn {
 	if len(line.Prices) > 0 {
 		return line.Prices
@@ -265,26 +278,111 @@ func (s *Screen) splitAdjusted(ctx context.Context, symbol string, points []user
 	for _, point := range points {
 		close, err := s.closeOn(ctx, symbol, point.AsOf)
 		if err != nil {
-			return nil, err
+			return nil, closeMiss{asOf: point.AsOf, err: err}
 		}
 		out = append(out, linkPrice{Unit: point.Unit, Close: close})
 	}
 	return out, nil
 }
 
+// closeMiss is a CloseOn failure for one holdings as-of.
+type closeMiss struct {
+	asOf time.Time
+	err  error
+}
+
+func (e closeMiss) Error() string { return e.err.Error() }
+
+func (e closeMiss) Unwrap() error { return e.err }
+
+// priceRefusal is the user sentence when no cached close was stored.
+// A chart with no close in the five-session lookback names the as-of.
+// Any other failure, including 429, asks the user to wait.
+func priceRefusal(name, symbol string, err error) string {
+	var missed closeMiss
+	if errors.As(err, &missed) && strings.Contains(missed.Error(), "has no close") {
+		return usercopy.CloseOutsideLookback(name, symbol, missed.asOf)
+	}
+	return usercopy.CloseNotReturned(name, symbol)
+}
+
+// storedClose is one split-adjusted close for a symbol on a holdings as-of.
+// The row is yahoo:chart, keyed by symbol and date. A row younger than
+// identityTTL is used as it is. On a 429 or when Yahoo is unreachable, a
+// stale row of any age is used and the staleness is logged.
+type storedClose struct {
+	Close float64 `json:"close"`
+	AsOf  string  `json:"as_of"`
+}
+
+func closeKey(symbol string, on time.Time) string {
+	return strings.ToUpper(strings.TrimSpace(symbol)) + "|" + on.UTC().Format(time.DateOnly)
+}
+
 func (s *Screen) closeOn(ctx context.Context, symbol string, on time.Time) (float64, error) {
+	key := closeKey(symbol, on)
+	var stale float64
+	var staleAt time.Time
+	var haveStale bool
+	if s.resolver != nil && s.resolver.store != nil {
+		obs, ok, err := s.resolver.store.NewestOK(ctx, chartResolver, key)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			var row storedClose
+			if err := json.Unmarshal(obs.Response, &row); err == nil && row.Close > 0 && row.AsOf == on.UTC().Format(time.DateOnly) {
+				if s.resolver.fresh(obs.FetchedAt) {
+					return row.Close, nil
+				}
+				stale, staleAt, haveStale = row.Close, obs.FetchedAt, true
+			}
+		}
+	}
 	dated, ok := s.charts.(interface {
 		CloseOn(context.Context, string, time.Time) (float64, error)
 	})
 	if !ok {
-		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+		err := fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+		if haveStale && closeStaleOK(err) {
+			s.logStaleClose(symbol, on, staleAt, err)
+			return stale, nil
+		}
+		return 0, err
 	}
-	return dated.CloseOn(ctx, symbol, on)
+	got, err := dated.CloseOn(ctx, symbol, on)
+	if err != nil {
+		if haveStale && closeStaleOK(err) {
+			s.logStaleClose(symbol, on, staleAt, err)
+			return stale, nil
+		}
+		return 0, err
+	}
+	if s.resolver != nil && s.resolver.store != nil {
+		body, err := json.Marshal(storedClose{Close: got, AsOf: on.UTC().Format(time.DateOnly)})
+		if err != nil {
+			return 0, err
+		}
+		request, err := json.Marshal(map[string]string{"symbol": strings.ToUpper(strings.TrimSpace(symbol)), "as_of": on.UTC().Format(time.DateOnly)})
+		if err != nil {
+			return 0, err
+		}
+		if err := s.resolver.store.Insert(ctx, chartResolver, Observation{
+			RequestKey: key,
+			Request:    request,
+			Status:     "ok",
+			Response:   body,
+			FetchedAt:  s.resolver.clock().UTC(),
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return got, nil
 }
 
-// yahooDown is a transport failure or a 429/5xx. A 404 and a chart with
-// no close are not an outage: the caller does not accept the link.
-func yahooDown(err error) bool {
+// closeStaleOK is a 429 or Yahoo being unreachable. A chart that has no
+// close, or a 404, is an answer, so a stored close is not used.
+func closeStaleOK(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -296,27 +394,37 @@ func yahooDown(err error) bool {
 		return status.Code == http.StatusTooManyRequests || status.Code >= 500
 	}
 	msg := err.Error()
-	if strings.Contains(msg, "couldn't be read") || strings.Contains(msg, "has no close") {
+	if strings.Contains(msg, "has no close") || strings.Contains(msg, "couldn't be read") {
 		return false
 	}
 	return strings.Contains(msg, "chart for ")
 }
 
-func (s *Screen) priceSentence(backtest, yahooSymbol, yahooName, fileSymbol string, id Identity, err error) error {
-	if strings.Contains(err.Error(), "has no close") {
-		return errors.New(usercopy.NameDisagreement(backtest, yahooSymbol, yahooName, id.Name, usercopy.RoleHolding, fileSymbol, id.Ticker))
+func (s *Screen) logStaleClose(symbol string, on, fetched time.Time, cause error) {
+	msg := "yahoo chart is unreachable; using the stale stored close"
+	var status *marketdata.StatusError
+	if errors.As(cause, &status) && status.Code == http.StatusTooManyRequests {
+		msg = "yahoo chart rate limited the request; using the stale stored close"
 	}
-	return errors.New(usercopy.QuoteUnavailable(backtest, yahooSymbol))
+	s.log.info().Str("symbol", strings.ToUpper(strings.TrimSpace(symbol))).
+		Str("as_of", on.UTC().Format(time.DateOnly)).
+		Time("fetched_at", fetched.UTC()).
+		Dur("age", s.resolver.clock().Sub(fetched)).
+		Msg(msg)
 }
 
 func (s *Screen) acceptRename(ctx context.Context, backtest, yahooSymbol, fileSymbol, isin, yahooName string, id Identity, points []usercopy.PriceOn) error {
 	miss := errors.New(usercopy.NameDisagreement(backtest, yahooSymbol, yahooName, id.Name, usercopy.RoleHolding, fileSymbol, id.Ticker))
-	if len(points) == 0 {
+	asked := positivePrices(points)
+	if len(asked) == 0 {
 		return miss
 	}
-	adjusted, err := s.splitAdjusted(ctx, yahooSymbol, points)
+	adjusted, err := s.splitAdjusted(ctx, yahooSymbol, asked)
 	if err != nil {
-		return s.priceSentence(backtest, yahooSymbol, yahooName, fileSymbol, id, err)
+		// A 429 or a missing session did not compare a price. It is
+		// not a name mismatch. A stored close was already used when
+		// one existed.
+		return errors.New(priceRefusal(backtest, yahooSymbol, err))
 	}
 	if !pricesAgreeAll(adjusted) {
 		return miss

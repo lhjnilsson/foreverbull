@@ -47,6 +47,33 @@ func TestComparableCloseBeforeTheReverseSplitAndAfterTheSpinOffs(t *testing.T) {
 	require.InDelta(t, 170.5, got, 0.001)
 }
 
+// 2022-12-30 is the last XNYS session of the year. Yahoo stamps it at
+// 09:30 America/New_York, which is 14:30 UTC that same day. The session
+// is the one compared. A later session and a split on the as-of are not.
+func TestComparableCloseMatchesTheLastSessionOfTheYear(t *testing.T) {
+	t.Parallel()
+	asOf := time.Date(2022, 12, 30, 0, 0, 0, 0, time.UTC)
+	dec29 := time.Date(2022, 12, 29, 9, 30, 0, 0, xnysZone).Unix()
+	dec30 := time.Date(2022, 12, 30, 9, 30, 0, 0, xnysZone).Unix()
+	jan3 := time.Date(2023, 1, 3, 9, 30, 0, 0, xnysZone).Unix()
+	spin1 := time.Date(2023, 1, 4, 0, 0, 0, 0, time.UTC).Unix()
+	spin2 := time.Date(2024, 4, 2, 0, 0, 0, 0, time.UTC).Unix()
+	onDay := time.Date(2022, 12, 30, 0, 0, 0, 0, time.UTC).Unix()
+	const raw = 52.20258331298828
+	body := fmt.Sprintf(`{"chart":{"result":[{
+		"timestamp":[%d,%d,%d],
+		"indicators":{"quote":[{"close":[50,%g,99]}],"adjclose":[{"adjclose":[1,1,1]}]},
+		"events":{"splits":{
+			"%d":{"date":%d,"numerator":1,"denominator":8,"splitRatio":"1:8"},
+			"%d":{"date":%d,"numerator":1281,"denominator":1000,"splitRatio":"1281:1000"},
+			"%d":{"date":%d,"numerator":1253,"denominator":1000,"splitRatio":"1253:1000"}
+		}}
+	}]}}`, dec29, dec30, jan3, raw, onDay, onDay, spin1, spin1, spin2, spin2)
+	got, err := ComparableClose("GE", asOf, []byte(body))
+	require.NoError(t, err)
+	require.InDelta(t, raw*(1281.0/1000.0)*(1253.0/1000.0), got, 1e-6)
+}
+
 func TestComparableCloseIgnoresAdjcloseAndRefusesAMissingClose(t *testing.T) {
 	t.Parallel()
 	asOf := time.Date(2022, 5, 31, 0, 0, 0, 0, time.UTC)

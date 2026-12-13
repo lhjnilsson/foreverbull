@@ -51,7 +51,7 @@ func TestRenameRefusesAMissingClose(t *testing.T) {
 		unit: 100, close: 0,
 	}, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
 	err := screen.ScreenHolding(context.Background(), "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
-	require.EqualError(t, err, usercopy.NameDisagreement("oef-2022", "GE", "GE Aerospace", "GENERAL ELECTRIC", usercopy.RoleHolding, "GE", "GE"))
+	require.EqualError(t, err, usercopy.CloseOutsideLookback("oef-2022", "GE", time.Date(2022, 5, 31, 0, 0, 0, 0, time.UTC)))
 }
 
 func TestRenameRefusesWhenALaterDateDiverges(t *testing.T) {
@@ -121,6 +121,9 @@ func TestGERenameUsesProductionCloseOn(t *testing.T) {
 		_, _ = w.Write([]byte(plain))
 	}))
 	t.Cleanup(plainSrv.Close)
+	// The first call stored the split-adjusted close. The second call
+	// has to read the chart that has no splits.
+	screen.resolver.store = &Memory{}
 	screen.charts = liveCharts{client: marketdata.ChartClient(plainSrv.URL + "/")}
 	err = screen.ScreenHoldings(context.Background(), "oef-2022", []usercopy.HoldingLine{{
 		FileSymbol: "GE", ISIN: "US3696043013", Company: "GENERAL ELECTRIC", Currency: "USD",

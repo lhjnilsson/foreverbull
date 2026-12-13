@@ -3,6 +3,7 @@ package usercopy
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -112,6 +113,12 @@ func TestIdentitySentences(t *testing.T) {
 		"Couldn't create backtest 'demo': OpenFIGI has no US listing for OEF, so foreverbull can't follow it across ticker changes. The backtest wasn't saved. The fund's benchmark is OEF, so it can't be left out. Use a different fund, then run `fbull backtest create` again.",
 		NoIdentity("demo", "OEF", RoleFundBenchmark, "", ""))
 
+	require.Equal(t,
+		"Couldn't create backtest 'demo': yahoo didn't return a closing price for GE, so foreverbull can't confirm it's the same stock the fund holds. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.",
+		CloseNotReturned("demo", "GE"))
+	require.Equal(t,
+		"Couldn't create backtest 'demo': yahoo has no closing price for GE within five trading days of 2022-12-30, so foreverbull can't confirm it's the same stock the fund holds. The backtest wasn't saved. Choose another fund, then run `fbull backtest create` again. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		CloseOutsideLookback("demo", "GE", time.Date(2022, 12, 30, 0, 0, 0, 0, time.UTC)))
 	require.Equal(t,
 		"Couldn't create backtest 'demo': yahoo didn't respond when foreverbull checked AAPL. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.",
 		QuoteUnavailable("demo", "AAPL"))
