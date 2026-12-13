@@ -25,6 +25,16 @@ func TestNamesMatch(t *testing.T) {
 		// fund "PROSHARES S&P DYNAMIC BUFFER". Meta overlaps neither.
 		{"Meta Platforms, Inc.", "ProShares S&P 500 Dynamic Daily Buffer ETF", false, 0},
 		{"SentinelOne, Inc.", "SPRINT CORP", false, 0},
+		// Recorded 2026-12-13. Yahoo's chart name and OpenFIGI's US row.
+		{"International Business Machines Corporation", "INTL BUSINESS MACHINES CORP", true, 1},
+		{"Lowe's Companies, Inc.", "LOWE'S COS INC", true, 1},
+		// A rename is not an abbreviation. GE stays a name miss.
+		{"GE Aerospace", "GENERAL ELECTRIC", false, 0},
+		// Recorded holding-company and replaced-line names.
+		{"EXXON MOBIL CORP", "EXXONMOBIL HOLDINGS CORP", true, 1},
+		{"LINDE PLC/OLD", "LINDE PLC", true, 1},
+		{"BLACKROCK INC", "BLACKROCK INC", true, 1},
+		{"ORANGE INC", "APPLE INC", false, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.a, func(t *testing.T) {
