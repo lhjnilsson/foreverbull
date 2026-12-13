@@ -129,6 +129,15 @@ func (y *YahooClient) ShareClasses() *mapping.Classes {
 	return y.classes
 }
 
+// ChartClient is a Yahoo client that reads charts from raw. The identity
+// screen uses the same CloseOn and ChartIdentity methods.
+func ChartClient(raw string) *YahooClient {
+	if raw == "" {
+		raw = defaultYahooChartURL
+	}
+	return &YahooClient{chartURL: raw}
+}
+
 func NewYahooClient() (supplier.Marketdata, error) {
 	yahoo := &YahooClient{classes: mapping.Process()}
 
@@ -468,6 +477,159 @@ func (y *YahooClient) ChartIdentity(ctx context.Context, symbol string) (quoteTy
 		return "", "", time.Time{}, lookupStatus("chart", asked, resp.StatusCode, resp.Status)
 	}
 	return chartIdentity(asked, body)
+}
+
+// CloseOn is the last close on or before on, looking back at most five
+// sessions, multiplied by the Yahoo split ratios dated after on. The
+// close field is the one compared. adjclose is never read. A chart that
+// cannot be read, or that has no close in that lookback, is an error.
+func (y *YahooClient) CloseOn(ctx context.Context, symbol string, on time.Time) (float64, error) {
+	chartURL := y.chartURL
+	if chartURL == "" {
+		chartURL = defaultYahooChartURL
+	}
+	asked := strings.ToUpper(strings.TrimSpace(symbol))
+	asOf := time.Date(on.Year(), on.Month(), on.Day(), 0, 0, 0, 0, time.UTC)
+	end := time.Now().UTC().AddDate(0, 0, 1)
+	if y.now != nil {
+		end = y.now().UTC().AddDate(0, 0, 1)
+	}
+	start := asOf.AddDate(0, 0, -14)
+	raw := fmt.Sprintf("%s%s?interval=1d&events=split&period1=%d&period2=%d",
+		chartURL, url.PathEscape(y.yahooTicker(symbol)), start.Unix(), end.Unix())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil {
+		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
+	}
+	req.Header.Add("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	resp, err := y.client().Do(req)
+	if err != nil {
+		return 0, lookupTransport("chart", asked, ctx, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return 0, lookupStatus("chart", asked, resp.StatusCode, resp.Status)
+	}
+	return ComparableClose(asked, asOf, body)
+}
+
+// ComparableClose is CloseOn's parser. It multiplies the session close by
+// the product of split ratios (numerator/denominator) dated after asOf.
+func ComparableClose(symbol string, asOf time.Time, body []byte) (float64, error) {
+	var data chartSplitBody
+	if err := json.Unmarshal(body, &data); err != nil || len(data.Chart.Result) == 0 {
+		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+	}
+	result := data.Chart.Result[0]
+	if len(result.Indicators.Quote) == 0 {
+		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+	}
+	day := time.Date(asOf.Year(), asOf.Month(), asOf.Day(), 0, 0, 0, 0, time.UTC)
+	closes := result.Indicators.Quote[0].Close
+	type session struct {
+		on    time.Time
+		close float64
+		ok    bool
+	}
+	var sessions []session
+	for i, stamp := range result.Timestamp {
+		at := time.Unix(stamp, 0).UTC()
+		on := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+		if on.After(day) {
+			continue
+		}
+		row := session{on: on}
+		if i < len(closes) && closes[i] != nil && *closes[i] > 0 {
+			row.close = *closes[i]
+			row.ok = true
+		}
+		sessions = append(sessions, row)
+	}
+	if len(sessions) == 0 {
+		return 0, fmt.Errorf("yahoo chart for %s has no close on or before %s", symbol, day.Format(time.DateOnly))
+	}
+	from := 0
+	if len(sessions) > 5 {
+		from = len(sessions) - 5
+	}
+	var close float64
+	var found bool
+	for i := len(sessions) - 1; i >= from; i-- {
+		if sessions[i].ok {
+			close = sessions[i].close
+			found = true
+			break
+		}
+	}
+	if !found {
+		return 0, fmt.Errorf("yahoo chart for %s has no close on or before %s", symbol, day.Format(time.DateOnly))
+	}
+	factor := 1.0
+	for _, split := range result.Events.Splits {
+		num, den, ok := splitRatio(split)
+		if !ok {
+			return 0, fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+		}
+		at := time.Unix(split.Date, 0).UTC()
+		on := time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC)
+		if !on.After(day) {
+			continue
+		}
+		factor *= num / den
+	}
+	return close * factor, nil
+}
+
+func splitRatio(split yahooSplit) (float64, float64, bool) {
+	if split.Numerator > 0 && split.Denominator > 0 {
+		return split.Numerator, split.Denominator, true
+	}
+	parts := strings.Split(split.SplitRatio, ":")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	num, numErr := parsePositive(parts[0])
+	den, denErr := parsePositive(parts[1])
+	if numErr != nil || denErr != nil {
+		return 0, 0, false
+	}
+	return num, den, true
+}
+
+func parsePositive(raw string) (float64, error) {
+	var value float64
+	_, err := fmt.Sscanf(strings.TrimSpace(raw), "%f", &value)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("not a split ratio")
+	}
+	return value, nil
+}
+
+type chartSplitBody struct {
+	Chart struct {
+		Result []struct {
+			Timestamp  []int64 `json:"timestamp"`
+			Indicators struct {
+				Quote []struct {
+					Close []*float64 `json:"close"`
+				} `json:"quote"`
+			} `json:"indicators"`
+			Events struct {
+				Splits map[string]yahooSplit `json:"splits"`
+			} `json:"events"`
+		} `json:"result"`
+	} `json:"chart"`
+}
+
+type yahooSplit struct {
+	Date        int64   `json:"date"`
+	Numerator   float64 `json:"numerator"`
+	Denominator float64 `json:"denominator"`
+	SplitRatio  string  `json:"splitRatio"`
 }
 
 // ChartIdentityFromChart reads type, name, and firstTradeDate from a chart body.

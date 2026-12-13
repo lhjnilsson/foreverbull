@@ -3,6 +3,7 @@ package usercopy
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -22,11 +23,23 @@ const (
 	RoleFundBenchmark
 )
 
+// PriceOn is the fund's unit price on one as-of date.
+type PriceOn struct {
+	AsOf     time.Time
+	Unit     float64
+	Currency string
+}
+
 // HoldingLine is one ETF holding the create check resolves.
 type HoldingLine struct {
 	FileSymbol string
 	ISIN       string
 	Company    string
+	Currency   string
+	UnitPrice  float64
+	AsOf       time.Time
+	// Prices is every as-of date in the window. A rename checks each one.
+	Prices []PriceOn
 }
 
 // nameEchoLimit is how much of a symbol, an ISIN, or an outside name a

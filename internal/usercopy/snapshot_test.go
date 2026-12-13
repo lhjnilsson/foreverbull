@@ -97,6 +97,17 @@ func TestETFHoldingsGapThreeSeparateMonths(t *testing.T) {
 		"Choose dates that don't include 2020-01-31, 2020-03-31 or 2020-05-31.", got)
 }
 
+func TestHoldingsListUnusableCapsAfterFive(t *testing.T) {
+	day := day(t, "2022-12-31")
+	faults := make([]usercopy.HoldingsFault, 7)
+	for i := range faults {
+		faults[i] = usercopy.HoldingsFault{Row: i + 1, Label: "R", Kind: usercopy.HoldingsUnread}
+	}
+	got := usercopy.HoldingsListUnusable("iShares S&P 100", day, faults)
+	require.Contains(t, got, "and 2 more")
+	require.NotContains(t, got, "row 6")
+}
+
 func TestETFHoldingsGapRangeAndMonth(t *testing.T) {
 	got := usercopy.ETFHoldingsGap("iShares S&P 100", []time.Time{
 		day(t, "2020-04-30"), day(t, "2020-01-31"), day(t, "2020-02-29"),

@@ -113,6 +113,11 @@ func (q yahooQuotes) Chart(ctx context.Context, symbol string) (openfigi.ChartMe
 	return openfigi.ChartMeta{QuoteType: kind, Name: name, ListedOn: listed}, nil
 }
 
+// CloseOn is Yahoo's split-adjusted close on the holding's as-of date.
+func (q yahooQuotes) CloseOn(ctx context.Context, symbol string, on time.Time) (float64, error) {
+	return q.client.CloseOn(ctx, symbol, on)
+}
+
 // ParseChartIdentity reads the type, the long name, and the listing date
 // from one Yahoo chart body, using the same parser as ChartIdentity.
 func ParseChartIdentity(symbol string, body []byte) (quoteType, name string, listed time.Time, err error) {

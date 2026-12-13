@@ -5,9 +5,14 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 )
 
 func Recreate(ctx context.Context, conn *pgxpool.Pool) error {
+	if err := securitymaster.Drop(ctx, conn); err != nil {
+		return fmt.Errorf("security master: %w", err)
+	}
 	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS trading_calendar_date`); err != nil {
 		return fmt.Errorf("failed to drop trading_calendar_date table: %w", err)
 	}
@@ -168,6 +173,9 @@ func migrateFinanceSchema(ctx context.Context, conn *pgxpool.Pool) error {
 		return err
 	}
 	if err := MigrateProviderSymbol(ctx, conn); err != nil {
+		return err
+	}
+	if _, err := securitymaster.Migrate(ctx, conn); err != nil {
 		return err
 	}
 	return BackfillProviderSymbols(ctx, conn)

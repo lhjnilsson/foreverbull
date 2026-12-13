@@ -7,9 +7,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 )
 
 func Recreate(ctx context.Context, conn *pgxpool.Pool) error { //nolint: cyclop
+	if err := securitymaster.Drop(ctx, conn); err != nil {
+		return fmt.Errorf("security master: %w", err)
+	}
 	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS backtest_symbol_event;`); err != nil {
 		return fmt.Errorf("failed to drop table backtest_symbol_event: %w", err)
 	}
@@ -150,7 +154,11 @@ func createIdentityTables(ctx context.Context, conn *pgxpool.Pool) error {
 	if _, err := conn.Exec(ctx, UniverseMemberTable); err != nil {
 		return fmt.Errorf("failed to create table universe_member: %w", err)
 	}
-	return MigrateUniverseMember(ctx, conn)
+	if err := MigrateUniverseMember(ctx, conn); err != nil {
+		return err
+	}
+	_, err := securitymaster.Migrate(ctx, conn)
+	return err
 }
 
 func CreateTables(ctx context.Context, conn *pgxpool.Pool) error {
