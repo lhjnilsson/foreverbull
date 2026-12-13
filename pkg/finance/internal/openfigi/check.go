@@ -5,13 +5,22 @@ import (
 	"time"
 )
 
+// equitySecurityType2 are the OpenFIGI securityType2 values Yahoo reports
+// as EQUITY. A REIT is an equity. An ETP, a mutual fund, or anything else
+// is not.
+var equitySecurityType2 = map[string]struct{}{
+	"Common Stock": {},
+	"REIT":         {},
+}
+
 // TypesMatch is the Yahoo quoteType and OpenFIGI type pair that may be the
-// same instrument. EQUITY matches securityType2 Common Stock. ETF matches
-// securityType ETP. Any other pair does not match.
+// same instrument. EQUITY matches securityType2 Common Stock or REIT. ETF
+// matches securityType ETP. Any other pair does not match.
 func TypesMatch(quoteType, securityType, securityType2 string) (bool, error) {
 	switch quoteType {
 	case "EQUITY":
-		return securityType2 == "Common Stock", nil
+		_, ok := equitySecurityType2[securityType2]
+		return ok, nil
 	case "ETF":
 		return securityType == "ETP", nil
 	default:
