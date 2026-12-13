@@ -181,22 +181,31 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 		return err
 	}
 	result := universe.Diff(snapshots)
+	// The cap is a local limit. It runs before OpenFIGI is asked, so a list
+	// that is already too big is refused without a mapping call.
+	symbols := uniqueAliasSymbols(result.Aliases)
+	if err := tooManySymbols(command.BacktestName, append([]string{benchmark}, symbols...)); err != nil {
+		return err
+	}
 
 	marketdataClient, isMarketdataClient := msg.MustGet(dependency.GetMarketdataClient).(financeServicePB.MarketdataClient)
 	if !isMarketdataClient {
 		return errors.New("error casting marketdata client")
 	}
 
-	if err := securitymaster.RefuseUnusable(ctx, db, command.BacktestName, universeISINs(snapshots, benchmarkISIN(ctx, db, benchmark))); err != nil {
+	isins := universeISINs(snapshots, benchmarkISIN(ctx, db, benchmark))
+	mapper := securitymaster.CurrentMapper()
+	if mapper == nil {
+		return errors.New("isin mapper is missing")
+	}
+	if err := securitymaster.ResolveForCreate(ctx, db, mapper, command.BacktestName, isins); err != nil {
+		return err
+	}
+	if err := securitymaster.RefuseUnusable(ctx, db, command.BacktestName, isins); err != nil {
 		return err
 	}
 	if err := screenSnapshot(ctx, command.BacktestName, snapshots); err != nil {
 		return err
-	}
-	if mapper := securitymaster.CurrentMapper(); mapper != nil {
-		if err := securitymaster.ResolveForCreate(ctx, db, mapper, command.BacktestName, universeISINs(snapshots, benchmarkISIN(ctx, db, benchmark))); err != nil {
-			return err
-		}
 	}
 	if screen := finance.CurrentIdentityScreen(); screen != nil {
 		// The ETF benchmark comes from the fund catalog, not the backtest file.
@@ -205,11 +214,6 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 		}
 	}
 
-	symbols := uniqueAliasSymbols(result.Aliases)
-	// Over the download cap: refuse before any provider call or store.
-	if err := tooManySymbols(command.BacktestName, append([]string{benchmark}, symbols...)); err != nil {
-		return err
-	}
 	// A joined iShares ticker (BRKB) is asked for as BRK-B only after the
 	// provider's symbol for that ISIN is known. This is before the listing
 	// check, which would otherwise ask for BRKB.
@@ -260,7 +264,11 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 		return err
 	}
 	backtests := repository.Backtest{Conn: db}
-	if err = createStoredBacktestWithMembers(repository.WithCreateMessage(ctx, command.CreateMessageID), backtests, command.OwnerID, &b, memberIntervals(result)); err != nil {
+	createCtx := repository.WithCreateMessage(ctx, command.CreateMessageID)
+	createCtx = repository.WithAfterCreate(createCtx, func(ctx context.Context, tx pgx.Tx, id string) error {
+		return pinUniverse(ctx, tx, id, command.BacktestName, snapshots, start)
+	})
+	if err = createStoredBacktestWithMembers(createCtx, backtests, command.OwnerID, &b, memberIntervals(result)); err != nil {
 		if errors.Is(err, repository.ErrProviderMissing) {
 			return err
 		}
@@ -479,6 +487,7 @@ func holdingsFromAssets(assets []dependency.Asset) []universe.Holding {
 			Currency:   asset.Currency,
 			Exchange:   asset.Exchange,
 			NeedsPlace: asset.NeedsPlace,
+			UnitPrice:  asset.UnitPrice,
 		})
 	}
 	return holdings
@@ -986,7 +995,10 @@ func screenSnapshot(ctx context.Context, name string, snaps []universe.Snapshot)
 	if screen == nil {
 		return nil
 	}
-	type holding struct{ symbol, isin, company string }
+	type holding struct {
+		symbol, isin, company, currency string
+		prices                          []usercopy.PriceOn
+	}
 	order := make([]string, 0)
 	rows := make(map[string]holding)
 	for _, snap := range snaps {
@@ -995,17 +1007,32 @@ func screenSnapshot(ctx context.Context, name string, snaps []universe.Snapshot)
 			if isin == "" || isin == "-" {
 				continue
 			}
-			if _, ok := rows[isin]; ok {
+			point := usercopy.PriceOn{AsOf: snap.AsOf, Unit: row.UnitPrice, Currency: row.Currency}
+			got, ok := rows[isin]
+			if !ok {
+				rows[isin] = holding{
+					symbol: row.Symbol, isin: isin, company: row.Name, currency: row.Currency,
+					prices: []usercopy.PriceOn{point},
+				}
+				order = append(order, isin)
 				continue
 			}
-			rows[isin] = holding{symbol: row.Symbol, isin: isin, company: row.Name}
-			order = append(order, isin)
+			got.prices = append(got.prices, point)
+			rows[isin] = got
 		}
 	}
 	lines := make([]usercopy.HoldingLine, 0, len(order))
 	for _, isin := range order {
 		row := rows[isin]
-		lines = append(lines, usercopy.HoldingLine{FileSymbol: row.symbol, ISIN: row.isin, Company: row.company})
+		line := usercopy.HoldingLine{
+			FileSymbol: row.symbol, ISIN: row.isin, Company: row.company, Currency: row.currency,
+			Prices: row.prices,
+		}
+		if len(row.prices) > 0 {
+			line.UnitPrice = row.prices[0].Unit
+			line.AsOf = row.prices[0].AsOf
+		}
+		lines = append(lines, line)
 	}
 	var sentences []string
 	if err := ctx.Err(); err != nil {

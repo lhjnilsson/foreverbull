@@ -387,6 +387,23 @@ func (test *BacktestCommandTest) TestTypeAndNameMismatchStoreNothing() {
 	}
 }
 
+// batchISINs are Luhn-valid stand-ins. The create gate resolves every
+// holding before the identity screen, so a check-digit failure would hide
+// the batch this test is about.
+var batchISINs = []string{
+	"USBT00000006",
+	"USBT00000014",
+	"USBT00000022",
+	"USBT00000030",
+	"USBT00000048",
+	"USBT00000055",
+	"USBT00000063",
+	"USBT00000071",
+	"USBT00000089",
+	"USBT00000097",
+	"USBT00000105",
+}
+
 func (test *BacktestCommandTest) TestCreateFromETFKeepsTheFirstBatchWhenTheNextFails() {
 	const (
 		name = "batch-11"
@@ -400,7 +417,7 @@ func (test *BacktestCommandTest) TestCreateFromETFKeepsTheFirstBatchWhenTheNextF
 		}
 		assets[i] = dependency.Asset{
 			Symbol: symbol, Name: "Stub Company", AssetType: "Equity",
-			ISIN: fmt.Sprintf("USBT%08d", i),
+			ISIN: batchISINs[i],
 		}
 	}
 	var requests int
@@ -455,6 +472,6 @@ func (test *BacktestCommandTest) TestCreateFromETFKeepsTheFirstBatchWhenTheNextF
 	var failed int
 	test.Require().NoError(test.db.QueryRow(context.Background(), `
 		SELECT count(*) FROM resolver_observation
-		 WHERE request_key = 'ID_ISIN|USBT00000010|US'`).Scan(&failed))
+		 WHERE request_key = 'ID_ISIN|USBT00000105|US'`).Scan(&failed))
 	test.Equal(0, failed)
 }

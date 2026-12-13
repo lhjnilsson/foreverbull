@@ -22,6 +22,14 @@ func MappingUnusable(name string, isins []string) string {
 		name, unusableISINs(cleanIDs(isins)), BacktestNotSaved, ReportIt)
 }
 
+// ListingRace is the create refusal when two creates insert the same
+// listing at the same time. The database error stays in the log.
+func ListingRace(name, symbol string) string {
+	symbol = clipName(symbol)
+	return fmt.Sprintf("Couldn't create backtest '%s': another backtest that was being created at the same time also saved a listing for %s. %s Wait for the other `fbull backtest create` to finish, then run `fbull backtest create` again.",
+		name, symbol, BacktestNotSaved)
+}
+
 // MappingUnchecked is the create refusal when OpenFIGI has not answered yet.
 func MappingUnchecked(name string, isins []string) string {
 	return fmt.Sprintf("Couldn't create backtest '%s': %s. %s Wait a few minutes, then run `fbull backtest create` again.",

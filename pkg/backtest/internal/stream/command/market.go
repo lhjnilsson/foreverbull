@@ -158,7 +158,7 @@ func refuseBenchmarkMarket(ctx context.Context, conn *pgxpool.Pool, name, symbol
 // create, so a name that is not stored yet uses the column default, US.
 // It does not count market rows: a later SE seed must not make a US
 // backtest fail.
-func runMarket(ctx context.Context, conn *pgxpool.Pool, name string) (country, currency string, err error) {
+func runMarket(ctx context.Context, conn dbQuery, name string) (country, currency string, err error) {
 	err = conn.QueryRow(ctx, `
 		SELECT m.country, m.currency
 		  FROM backtest b
@@ -235,7 +235,15 @@ func sameMarket(left, right string) bool {
 // this backtest. The shared isin identifier is not updated. A snapshot
 // with no venue is not pinned. A missing or still-ambiguous listing fails
 // create and names every symbol.
-func pinUniverse(ctx context.Context, conn *pgxpool.Pool, name string, snaps []universe.Snapshot, start time.Time) error {
+// dbQuery is the pool or the create transaction. Listings and pins are
+// written on the create transaction, after the backtest row.
+type dbQuery interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func pinUniverse(ctx context.Context, conn dbQuery, backtestID, name string, snaps []universe.Snapshot, start time.Time) error {
 	holdings := datedHoldings(snaps, start)
 	if len(holdings) == 0 {
 		return nil
@@ -247,7 +255,7 @@ func pinUniverse(ctx context.Context, conn *pgxpool.Pool, name string, snaps []u
 			next := holdings[i+1].AsOf
 			until = &next
 		}
-		if err := ensureListing(ctx, conn, holding, until); err != nil {
+		if err := ensureListing(ctx, conn, name, holding, until); err != nil {
 			return err
 		}
 		on := holding.AsOf.UTC().Format("2006-01-02")
@@ -263,7 +271,7 @@ func pinUniverse(ctx context.Context, conn *pgxpool.Pool, name string, snaps []u
 		if err != nil {
 			return err
 		}
-		if err = pinListing(ctx, conn, name, holding.ISIN, on, choice.ID); err != nil {
+		if err = pinListing(ctx, conn, backtestID, name, choice.InstrumentID, holding.ISIN, on, choice.ID); err != nil {
 			return err
 		}
 	}
@@ -323,22 +331,40 @@ func datedHoldings(snaps []universe.Snapshot, start time.Time) []venueHolding {
 	return out
 }
 
-func ensureListing(ctx context.Context, conn *pgxpool.Pool, holding venueHolding, until *time.Time) error {
+// listingMarket is the market a MIC belongs to. An empty MIC is the US
+// composite. A MIC from another country is not stored as a US listing.
+//
+// CreateBacktestFromETF calls refuseHoldingsMarket before pinUniverse.
+// pinUniverse is the only caller of ensureListing, which is the only
+// caller of listingMarket. refuseHoldingsMarket uses OffMarket, and for
+// the US market that check rejects every MIC this function rejects, so
+// the error below is not a sentence a create returns.
+func listingMarket(mic string) (string, error) {
+	country, ok := securitymaster.MicCountry(mic)
+	if !ok || country != "US" {
+		return "", fmt.Errorf("listing MIC %s is not in market US", mic)
+	}
+	return "US", nil
+}
+
+func ensureListing(ctx context.Context, conn dbQuery, name string, holding venueHolding, until *time.Time) error {
 	currency := strings.TrimSpace(holding.Currency)
 	if currency == "" {
 		return fmt.Errorf("listing %s: currency is blank", holding.Symbol)
+	}
+	market, err := listingMarket(holding.MIC)
+	if err != nil {
+		return fmt.Errorf("listing %s: %w", holding.Symbol, err)
 	}
 	from := holding.AsOf.UTC().Format("2006-01-02")
 	var to any
 	if until != nil {
 		to = until.UTC().Format("2006-01-02")
 	}
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("listing %s: %w", holding.Symbol, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err = tx.Exec(ctx, `
+	// A different MIC is closed at this as-of, which is the earliest date
+	// this write has seen the new MIC. A later write of an earlier as-of
+	// moves the close earlier. It is never moved later.
+	if _, err = conn.Exec(ctx, `
 		UPDATE listing l
 		   SET valid_to = $3::date
 		  FROM instrument i
@@ -349,53 +375,108 @@ func ensureListing(ctx context.Context, conn *pgxpool.Pool, holding venueHolding
 		holding.ISIN, holding.MIC, from); err != nil {
 		return fmt.Errorf("listing %s: %w", holding.Symbol, err)
 	}
-	if _, err = tx.Exec(ctx, `
-		UPDATE listing l
-		   SET valid_to = $4::date
-		  FROM instrument i
-		 WHERE l.instrument_id = i.id AND i.isin = $1
-		   AND l.mic IS NOT DISTINCT FROM $2 AND l.currency = $3
-		   AND l.valid_from = $5::date
-		   AND l.valid_to IS DISTINCT FROM $4::date`,
-		holding.ISIN, holding.MIC, currency, to, from); err != nil {
-		return fmt.Errorf("listing %s: %w", holding.Symbol, err)
-	}
-	_, err = tx.Exec(ctx, `
-		INSERT INTO listing (instrument_id, market, mic, currency, valid_from, valid_to)
-		SELECT i.id, 'US', $2, $3, $4::date, $5::date
-		  FROM instrument i
+	rows, err := conn.Query(ctx, `
+		SELECT l.id, l.valid_from, l.valid_to
+		  FROM listing l
+		  JOIN instrument i ON i.id = l.instrument_id
 		 WHERE i.isin = $1
-		   AND NOT EXISTS (
-			SELECT 1 FROM listing l
-			 WHERE l.instrument_id = i.id AND l.currency = $3
-			   AND l.mic IS NOT DISTINCT FROM $2 AND l.valid_from = $4::date
-		   )`, holding.ISIN, holding.MIC, currency, from, to)
+		   AND l.mic IS NOT DISTINCT FROM $2
+		   AND ($4::date IS NULL OR l.valid_from < $4::date)
+		   AND (l.valid_to IS NULL OR l.valid_to > $3::date)
+		 ORDER BY l.id`, holding.ISIN, holding.MIC, from, to)
 	if err != nil {
-		var pg *pgconn.PgError
-		if errors.As(err, &pg) && (pg.Code == "23P01" || pg.Code == "23505") {
-			return fmt.Errorf("listing %s: another listing was written for this instrument at the same time", holding.Symbol)
-		}
 		return fmt.Errorf("listing %s: %w", holding.Symbol, err)
 	}
-	if err = tx.Commit(ctx); err != nil {
+	defer rows.Close()
+	type span struct {
+		id   int64
+		from time.Time
+		to   *time.Time
+	}
+	var spans []span
+	for rows.Next() {
+		var row span
+		if err = rows.Scan(&row.id, &row.from, &row.to); err != nil {
+			return fmt.Errorf("listing %s: %w", holding.Symbol, err)
+		}
+		spans = append(spans, row)
+	}
+	if err = rows.Err(); err != nil {
+		return fmt.Errorf("listing %s: %w", holding.Symbol, err)
+	}
+	if len(spans) == 0 {
+		_, err = conn.Exec(ctx, `
+			INSERT INTO listing (instrument_id, market, mic, currency, valid_from, valid_to)
+			SELECT i.id, $2, $3, $4, $5::date, $6::date
+			  FROM instrument i
+			 WHERE i.isin = $1`, holding.ISIN, market, holding.MIC, currency, from, to)
+		if err != nil {
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && (pg.Code == "23P01" || pg.Code == "23505") {
+				return errors.New(usercopy.ListingRace(name, holding.Symbol))
+			}
+			return fmt.Errorf("listing %s: %w", holding.Symbol, err)
+		}
+		return nil
+	}
+	mergedFrom := holding.AsOf.UTC()
+	mergedTo := until
+	open := until == nil
+	for _, row := range spans {
+		if row.from.Before(mergedFrom) {
+			mergedFrom = row.from
+		}
+		if row.to == nil {
+			open = true
+			continue
+		}
+		if mergedTo == nil || row.to.After(*mergedTo) {
+			if !open {
+				end := *row.to
+				mergedTo = &end
+			}
+		}
+	}
+	var mergedToValue any
+	if !open && mergedTo != nil {
+		mergedToValue = mergedTo.UTC().Format("2006-01-02")
+	}
+	keep := spans[0].id
+	for _, row := range spans[1:] {
+		if _, err = conn.Exec(ctx, `UPDATE backtest_pin SET listing_id = $1 WHERE listing_id = $2`, keep, row.id); err != nil {
+			return fmt.Errorf("listing %s: %w", holding.Symbol, err)
+		}
+		if _, err = conn.Exec(ctx, `UPDATE instrument_identifier SET listing_id = $1 WHERE listing_id = $2`, keep, row.id); err != nil {
+			return fmt.Errorf("listing %s: %w", holding.Symbol, err)
+		}
+		if _, err = conn.Exec(ctx, `DELETE FROM listing WHERE id = $1`, row.id); err != nil {
+			return fmt.Errorf("listing %s: %w", holding.Symbol, err)
+		}
+	}
+	if _, err = conn.Exec(ctx, `
+		UPDATE listing
+		   SET valid_from = $2::date, valid_to = $3::date, currency = $4, market = $5
+		 WHERE id = $1`,
+		keep, mergedFrom.UTC().Format("2006-01-02"), mergedToValue, currency, market); err != nil {
 		return fmt.Errorf("listing %s: %w", holding.Symbol, err)
 	}
 	return nil
 }
 
-func pinListing(ctx context.Context, conn *pgxpool.Pool, name, isin, on string, listingID int64) error {
+func pinListing(ctx context.Context, conn dbQuery, backtestID, name, instrumentID, isin, on string, listingID int64) error {
 	_, err := conn.Exec(ctx, `
-		INSERT INTO backtest_pin (backtest_name, isin, as_of, listing_id)
-		VALUES ($1, $2, $3::date, $4)
-		ON CONFLICT (backtest_name, isin, as_of) DO UPDATE SET listing_id = EXCLUDED.listing_id`,
-		name, isin, on, listingID)
+		INSERT INTO backtest_pin (backtest_id, backtest_name, instrument_id, isin, as_of, listing_id)
+		VALUES ($1, $2, $3, $4, $5::date, $6)
+		ON CONFLICT (backtest_id, instrument_id, as_of) DO UPDATE
+		    SET listing_id = EXCLUDED.listing_id, isin = EXCLUDED.isin, backtest_name = EXCLUDED.backtest_name`,
+		backtestID, name, instrumentID, isin, on, listingID)
 	if err != nil {
 		return fmt.Errorf("pin listing %d: %w", listingID, err)
 	}
 	return nil
 }
 
-func chooseListing(ctx context.Context, conn *pgxpool.Pool, name, isin, on string) (securitymaster.Listing, error) {
+func chooseListing(ctx context.Context, conn dbQuery, name, isin, on string) (securitymaster.Listing, error) {
 	rows, err := conn.Query(ctx, `
 		SELECT l.id, l.instrument_id, COALESCE(l.mic, '')
 		  FROM listing l

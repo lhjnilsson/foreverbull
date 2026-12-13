@@ -187,6 +187,98 @@ func (test *BacktestCommandTest) TestVenueMoveIsDatedAndOrderIndependent() {
 	test.Equal(first, test.listingWindows(pep))
 }
 
+func (test *BacktestCommandTest) TestListingWindowsDoNotDependOnOrder() {
+	undo := financepkg.SetIdentityScreen(quietScreen{ticker: "AAPL"})
+	defer undo()
+	restore := financepkg.SetQuoteReader(func(context.Context, string, string, string) (financepkg.Quote, error) {
+		return financepkg.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+	})
+	defer restore()
+	holding := dependency.Asset{Symbol: "AAPL", Name: "Apple", AssetType: "Equity", ISIN: aaplISIN, MIC: "XNYS", Currency: "USD"}
+	early := map[time.Time][]dependency.Asset{
+		test.date("2015-05-31"): {holding},
+		test.date("2015-07-31"): {holding},
+	}
+	middle := map[time.Time][]dependency.Asset{test.date("2018-06-29"): {holding}}
+	late := map[time.Time][]dependency.Asset{
+		test.date("2022-05-31"): {holding},
+		test.date("2022-07-29"): {holding},
+	}
+	test.Require().NoError(test.createETFBacktestNamed("oef-2015", "iShares S&P 100", "OEF", "2015-05-31", "2015-08-31", early))
+	test.Require().NoError(test.createETFBacktestNamed("oef-2018", "iShares S&P 100", "OEF", "2018-06-29", "2018-07-31", middle))
+	test.Require().NoError(test.createETFBacktestNamed("oef-2022", "iShares S&P 100", "OEF", "2022-05-31", "2022-08-31", late))
+	forward := test.listingWindows(aaplISIN)
+	var overlap int
+	test.Require().NoError(test.db.QueryRow(context.Background(), `
+		SELECT count(*) FROM listing a
+		  JOIN listing b ON a.instrument_id = b.instrument_id
+		   AND a.mic IS NOT DISTINCT FROM b.mic AND a.id < b.id
+		   AND daterange(a.valid_from, a.valid_to, '[)') && daterange(b.valid_from, b.valid_to, '[)')`).Scan(&overlap))
+	test.Zero(overlap)
+	test.clearListings()
+	test.Require().NoError(test.createETFBacktestNamed("oef-2022b", "iShares S&P 100", "OEF", "2022-05-31", "2022-08-31", late))
+	test.Require().NoError(test.createETFBacktestNamed("oef-2018b", "iShares S&P 100", "OEF", "2018-06-29", "2018-07-31", middle))
+	test.Require().NoError(test.createETFBacktestNamed("oef-2015b", "iShares S&P 100", "OEF", "2015-05-31", "2015-08-31", early))
+	test.Equal(forward, test.listingWindows(aaplISIN))
+	test.Require().NoError(test.db.QueryRow(context.Background(), `
+		SELECT count(*) FROM listing a
+		  JOIN listing b ON a.instrument_id = b.instrument_id
+		   AND a.mic IS NOT DISTINCT FROM b.mic AND a.id < b.id
+		   AND daterange(a.valid_from, a.valid_to, '[)') && daterange(b.valid_from, b.valid_to, '[)')`).Scan(&overlap))
+	test.Zero(overlap)
+}
+
+func (test *BacktestCommandTest) TestFailedCreateLeavesNoPinsAndDeleteRemovesThem() {
+	undo := financepkg.SetIdentityScreen(quietScreen{ticker: "AAPL"})
+	defer undo()
+	restore := financepkg.SetQuoteReader(func(context.Context, string, string, string) (financepkg.Quote, error) {
+		return financepkg.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+	})
+	defer restore()
+	swedish := dependency.Asset{Symbol: "ERIC", Name: "Ericsson", AssetType: "Equity", ISIN: "SE0000108656", MIC: "XSTO", Currency: "SEK"}
+	err := test.createETFBacktestNamed("left-out", "iShares S&P 100", "OEF", "2022-05-31", "2022-05-31",
+		map[time.Time][]dependency.Asset{test.date("2022-05-31"): {swedish}})
+	test.Require().Error(err)
+	var n int
+	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT count(*) FROM backtest_pin`).Scan(&n))
+	test.Zero(n)
+	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT count(*) FROM backtest WHERE name = 'left-out'`).Scan(&n))
+	test.Zero(n)
+
+	holding := dependency.Asset{Symbol: "AAPL", Name: "Apple", AssetType: "Equity", ISIN: aaplISIN, MIC: "XNYS", Currency: "USD"}
+	window := map[time.Time][]dependency.Asset{test.date("2022-05-31"): {holding}}
+	test.Require().NoError(test.createETFBacktestNamed("pinned", "iShares S&P 100", "OEF", "2022-05-31", "2022-05-31", window))
+	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT count(*) FROM backtest_pin WHERE backtest_name = 'pinned'`).Scan(&n))
+	test.Equal(1, n)
+	test.Require().NoError((&repository.Backtest{Conn: test.db}).Delete(context.Background(), "pinned"))
+	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT count(*) FROM backtest_pin`).Scan(&n))
+	test.Zero(n)
+	test.Require().NoError(test.createETFBacktestNamed("pinned", "iShares S&P 100", "OEF", "2022-06-30", "2022-06-30",
+		map[time.Time][]dependency.Asset{test.date("2022-06-30"): {holding}}))
+	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT count(*) FROM backtest_pin`).Scan(&n))
+	test.Equal(1, n)
+	var on string
+	test.Require().NoError(test.db.QueryRow(context.Background(), `SELECT as_of::text FROM backtest_pin`).Scan(&on))
+	test.Equal("2022-06-30", on)
+
+	var key string
+	test.Require().NoError(test.db.QueryRow(context.Background(), `
+		SELECT conname FROM pg_constraint
+		 WHERE conrelid = 'backtest'::regclass AND contype = 'p'`).Scan(&key))
+	test.Equal("backtest_pkey", key)
+	err = test.createETFBacktestNamed("pinned", "iShares S&P 100", "OEF", "2022-06-30", "2022-06-30",
+		map[time.Time][]dependency.Asset{test.date("2022-06-30"): {holding}})
+	test.Require().ErrorIs(err, repository.ErrBacktestNameTaken)
+}
+
+func (test *BacktestCommandTest) clearListings() {
+	test.T().Helper()
+	_, err := test.db.Exec(context.Background(), `DELETE FROM backtest_pin`)
+	test.Require().NoError(err)
+	_, err = test.db.Exec(context.Background(), `DELETE FROM listing`)
+	test.Require().NoError(err)
+}
+
 func (test *BacktestCommandTest) listingWindows(isin string) []string {
 	test.T().Helper()
 	rows, err := test.db.Query(context.Background(), `

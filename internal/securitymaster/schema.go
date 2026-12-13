@@ -56,11 +56,13 @@ CREATE TABLE IF NOT EXISTS listing (
 
 const pinTable = `
 CREATE TABLE IF NOT EXISTS backtest_pin (
+	backtest_id text NOT NULL,
 	backtest_name text NOT NULL,
+	instrument_id text NOT NULL REFERENCES instrument (id),
 	isin text NOT NULL,
 	as_of date NOT NULL,
 	listing_id bigint NOT NULL REFERENCES listing (id),
-	PRIMARY KEY (backtest_name, isin, as_of)
+	PRIMARY KEY (backtest_id, instrument_id, as_of)
 );
 `
 
@@ -113,6 +115,9 @@ func applySchema(ctx context.Context, conn postgres.Query) error {
 	}
 	if _, err := conn.Exec(ctx, pinTable); err != nil {
 		return fmt.Errorf("backtest_pin: %w", err)
+	}
+	if err := pinBacktestForeignKey(ctx, conn); err != nil {
+		return err
 	}
 	if err := listingExclusion(ctx, conn); err != nil {
 		return err
@@ -292,6 +297,39 @@ func identifierIndex(ctx context.Context, conn postgres.Query) error {
 		WHERE superseded_at IS NULL`)
 	if err != nil {
 		return fmt.Errorf("instrument_identifier index: %w", err)
+	}
+	return nil
+}
+
+// pinBacktestForeignKey ties a pin to the backtest's id. The id is unique
+// with auth off and on, so two owners who could share a name stay apart.
+// A finance database has no backtest table; the key is added once it does.
+// Down drops the pin table with the rest of this schema, pins included.
+func pinBacktestForeignKey(ctx context.Context, conn postgres.Query) error {
+	var ready bool
+	err := conn.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			  FROM information_schema.columns
+			 WHERE table_schema = current_schema()
+			   AND table_name = 'backtest'
+			   AND column_name = 'id'
+		)`).Scan(&ready)
+	if err != nil {
+		return fmt.Errorf("backtest_pin: %w", err)
+	}
+	if !ready {
+		return nil
+	}
+	exists, err := constraintExists(ctx, conn, "backtest_pin", "backtest_pin_backtest_id_fkey")
+	if err != nil || exists {
+		return err
+	}
+	if _, err = conn.Exec(ctx, `
+		ALTER TABLE backtest_pin
+		  ADD CONSTRAINT backtest_pin_backtest_id_fkey
+		  FOREIGN KEY (backtest_id) REFERENCES backtest (id) ON DELETE CASCADE`); err != nil {
+		return fmt.Errorf("backtest_pin: %w", err)
 	}
 	return nil
 }
