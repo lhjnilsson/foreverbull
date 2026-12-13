@@ -4,6 +4,12 @@ Foreverbull is a Go broker with a Python client for developing and backtesting t
 
 The install path is Kubernetes: Kind locally via `fbenv`, Helm on a remote cluster. One chart deploys Postgres, NATS JetStream, Minio, Zipline, the broker, and Grafana.
 
+## Limitations
+
+One market and currency per backtest: today that's the United States (USD). Every stock a fund holds must be listed there, so global and regional ETFs aren't supported.
+
+`Down` on the security master drops identifier, listing, market, and pinned-asset rows. It refuses to run once any instrument id starts with `ins_`. `instrument_identity` is still written and the bundle still reads it. Replacing that table is a later change. A composite FIGI from the US OpenFIGI lookup is not stored when the instrument has a listing outside that market: the composite on that lookup is the US OTC line, not the home listing.
+
 ## Requirements
 
 - [Docker](https://docs.docker.com/get-docker/) (Kind node runtime; Testcontainers for tests)
@@ -256,7 +262,7 @@ The generated project README shows `fbull backtest create` and `fbull backtest r
 
 ### Service registration
 
-Registering a service image starts that image and reads the algorithm it reports. Foreverbull stores the algorithm and marks the service READY only when every limit below holds. The check stops at the first limit that does not hold: the function count, then each function in order (its name, its parameter count, then each parameter's name, type, and default), then the namespace count, each namespace name, the file path, and the encoded size. The service is marked ERROR with a sentence that names that limit, nothing is stored, and the image that was started is stopped.
+Registering a service image starts that image and reads the algorithm it reports. foreverbull stores the algorithm and marks the service READY only when every limit below holds. The check stops at the first limit that doesn't hold: the function count, then each function in order (its name, its parameter count, then each parameter's name, type, and default), then the namespace count, each namespace name, the file path, and the encoded size. The service is marked ERROR with a sentence that names that limit, nothing is stored, and the image that was started is stopped.
 
 - 256 functions
 - 256 characters in a function name
@@ -267,7 +273,7 @@ Registering a service image starts that image and reads the algorithm it reports
 - 256 namespaces
 - 256 characters in a namespace name
 - 4096 characters in the algorithm file's path
-- 256 KB for the encoded algorithm (262144 bytes is allowed; one more byte is not)
+- 256 KB for the encoded algorithm (262144 bytes is allowed; one more byte isn't)
 
 A length is characters. The encoded size is the algorithm as it would be stored.
 
