@@ -20,9 +20,14 @@ type PeriodSymbol struct {
 type Report struct {
 	UnmatchedISINs    []string
 	AmbiguousISINs    []string
+	InvalidISINs      []string
+	DuplicateFIGIs    []string
+	FailedISINs       []string
+	CompositeOmitted  []string
 	NullPeriodSymbols []PeriodSymbol
 	UndatedISINs      []string
 	Elapsed           time.Duration
+	failed            []isinFailure
 }
 
 // Text is the stable report. Empty sections are omitted. Names are sorted.
@@ -32,6 +37,18 @@ func (r Report) Text() string {
 		lines = append(lines, line)
 	}
 	if line := joinLine("ambiguous ISINs", r.AmbiguousISINs); line != "" {
+		lines = append(lines, line)
+	}
+	if line := joinLine("invalid ISINs", r.InvalidISINs); line != "" {
+		lines = append(lines, line)
+	}
+	if line := joinLine("duplicate FIGIs", r.DuplicateFIGIs); line != "" {
+		lines = append(lines, line)
+	}
+	if line := joinLine("unmapped ISINs", r.FailedISINs); line != "" {
+		lines = append(lines, line)
+	}
+	if line := failureLine(r.failed); line != "" {
 		lines = append(lines, line)
 	}
 	if line := periodLine(r.NullPeriodSymbols); line != "" {
@@ -66,6 +83,18 @@ func capList(sorted []string) string {
 		return head + " and 1 more"
 	}
 	return fmt.Sprintf("%s and %d more", head, extra)
+}
+
+func failureLine(failed []isinFailure) string {
+	if len(failed) == 0 {
+		return ""
+	}
+	sort.Slice(failed, func(i, j int) bool { return failed[i].isin < failed[j].isin })
+	parts := make([]string, len(failed))
+	for i, item := range failed {
+		parts[i] = item.isin + " (" + item.err.Error() + ")"
+	}
+	return "openfigi did not answer for " + capList(parts)
 }
 
 func periodLine(rows []PeriodSymbol) string {

@@ -119,6 +119,25 @@ func (c *Client) HasKey() bool {
 	return c != nil && c.key != ""
 }
 
+// MapISINMarkets posts one ID_ISIN lookup with no exchCode filter, so the
+// answer can name a listing outside the US.
+func (c *Client) MapISINMarkets(ctx context.Context, isin string) ([]Row, error) {
+	results, err := c.Map(ctx, []Job{{IDType: "ID_ISIN", IDValue: isin}})
+	if err != nil {
+		return nil, err
+	}
+	if len(results) != 1 {
+		return nil, errors.New("openfigi mapping returned no result")
+	}
+	if results[0].Error != "" {
+		return nil, fmt.Errorf("api.openfigi.com: %s", results[0].Error)
+	}
+	if strings.Contains(results[0].Warning, "No identifier found") {
+		return nil, ErrNoMatch
+	}
+	return results[0].Data, nil
+}
+
 // BatchSize is 100 with a key and 10 without one.
 func (c *Client) BatchSize() int {
 	if c.HasKey() {
@@ -283,12 +302,12 @@ func encodeJobs(jobs []Job) ([]byte, error) {
 	type body struct {
 		IDType          string `json:"idType"`
 		IDValue         string `json:"idValue"`
-		ExchCode        string `json:"exchCode"`
+		ExchCode        string `json:"exchCode,omitempty"`
 		IncludeUnlisted bool   `json:"includeUnlistedEquities,omitempty"`
 	}
 	out := make([]body, len(jobs))
 	for i, job := range jobs {
-		if job.ExchCode != "US" {
+		if job.ExchCode != "" && job.ExchCode != "US" {
 			return nil, fmt.Errorf("openfigi exchCode %q is not US", job.ExchCode)
 		}
 		if job.IDType != "TICKER" && job.IDType != "ID_ISIN" {

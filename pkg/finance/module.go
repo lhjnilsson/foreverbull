@@ -2,12 +2,17 @@ package finance
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/api"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/openfigi"
@@ -29,12 +34,12 @@ type Subscriber stream.Subscriber
 
 var Module = fx.Options( //nolint: gochecknoglobals
 	fx.Provide(
-		func(conn *pgxpool.Pool) (supplier.Marketdata, error) {
+		func(conn *pgxpool.Pool) (supplier.Marketdata, securitymaster.ISINMapper, error) {
 			// Search, GetAsset, and GetIndex stay on Yahoo. Bar download picks the backtest provider.
 			// Equities are accepted only after OpenFIGI resolves one US share class.
 			marketData, err := marketdata.NewYahooClient()
 			if err != nil {
-				return nil, fmt.Errorf("failed to create Yahoo client: %w", err)
+				return nil, nil, fmt.Errorf("failed to create Yahoo client: %w", err)
 			}
 			key := environment.GetOpenFIGIAPIKey()
 			interval := time.Minute / 25
@@ -46,16 +51,18 @@ var Module = fx.Options( //nolint: gochecknoglobals
 				Pace:   rate.NewLimiter(rate.Every(interval), 1),
 			})
 			if err != nil {
-				return nil, fmt.Errorf("failed to create OpenFIGI client: %w", err)
+				return nil, nil, fmt.Errorf("failed to create OpenFIGI client: %w", err)
 			}
 			resolver := openfigi.NewResolver(client, openfigi.PG{Conn: conn})
+			securitymaster.SetExchangePlacer(exchangePlacer{client: client, conn: conn})
+			securitymaster.SetMapper(figiMapper{resolver: resolver, conn: conn, batch: client.BatchSize()})
 			yahoo, ok := marketData.(*marketdata.YahooClient)
 			if !ok {
-				return nil, fmt.Errorf("yahoo client is %T", marketData)
+				return nil, nil, fmt.Errorf("yahoo client is %T", marketData)
 			}
 			yahoo.UseOpenFIGI(resolver)
 			SetIdentityScreen(openfigi.NewScreen(resolver, yahooQuotes{client: yahoo}))
-			return marketData, nil
+			return marketData, figiMapper{resolver: resolver, conn: conn, batch: client.BatchSize()}, nil
 		},
 		func(conn *pgxpool.Pool) (supplier.Registry, error) {
 			reg, err := trading.NewRegistry(
@@ -93,8 +100,46 @@ var Module = fx.Options( //nolint: gochecknoglobals
 			servicePb.RegisterTradingServicerServer(s, tradingServer)
 			return nil
 		},
-		func(conn *pgxpool.Pool) error {
-			return repository.CreateTables(context.Background(), conn)
+		func(lc fx.Lifecycle, conn *pgxpool.Pool, mapper securitymaster.ISINMapper, shutdown fx.Shutdowner) error {
+			if mapper == nil {
+				return errors.New("isin mapper is missing")
+			}
+			if err := repository.CreateTables(context.Background(), conn); err != nil {
+				return err
+			}
+			var cancel context.CancelFunc
+			var pass sync.WaitGroup
+			lc.Append(fx.Hook{
+				OnStart: func(context.Context) error {
+					// After gRPC is listening. The pass must not hold the
+					// 120s startup probe. A bad key asks fx to stop; it does
+					// not call os.Exit from this goroutine.
+					exitProcess = func(int) {
+						go func() { _ = shutdown.Shutdown() }()
+					}
+					ctx, cancelCtx := context.WithCancel(context.Background())
+					cancel = cancelCtx
+					pass.Add(1)
+					go func() {
+						defer pass.Done()
+						defer func() {
+							if rec := recover(); rec != nil {
+								log.Printf("security master: %v", rec)
+							}
+						}()
+						runSecurityMaster(ctx, conn, mapper)
+					}()
+					return nil
+				},
+				OnStop: func(context.Context) error {
+					if cancel != nil {
+						cancel()
+					}
+					pass.Wait()
+					return nil
+				},
+			})
+			return nil
 		},
 		func(lc fx.Lifecycle, sub Subscriber) error {
 			lc.Append(fx.Hook{
@@ -117,6 +162,136 @@ var Module = fx.Options( //nolint: gochecknoglobals
 		},
 	),
 )
+
+// passDeadline bounds one startup mapping. A later start retries what is left.
+const passDeadline = 15 * time.Minute
+
+// exitProcess stops the broker on a bad OpenFIGI key. The process start
+// points it at fx.Shutdowner. Tests replace it.
+var exitProcess = func(int) {}
+
+func runSecurityMaster(ctx context.Context, conn *pgxpool.Pool, mapper securitymaster.ISINMapper) {
+	ctx, cancel := context.WithTimeout(ctx, passDeadline)
+	defer cancel()
+	report, err := securitymaster.MapISINs(ctx, conn, mapper)
+	if text := report.Text(); text != "" {
+		log.Printf("security master: %s", text)
+	}
+	if errors.Is(err, securitymaster.ErrKeyRejected) {
+		log.Printf("security master: %s", err)
+		exitProcess(1)
+	}
+	if err != nil {
+		log.Printf("security master: %s", err)
+	}
+}
+
+// exchangePlacer asks OpenFIGI, with no exchCode filter, where an ISIN is listed.
+type exchangePlacer struct {
+	client *openfigi.Client
+	conn   *pgxpool.Pool
+}
+
+func (p exchangePlacer) Place(ctx context.Context, isin string) (securitymaster.ExchangePlace, error) {
+	rows, err := p.client.MapISINMarkets(ctx, isin)
+	if errors.Is(err, openfigi.ErrNoMatch) {
+		return securitymaster.ExchangePlace{}, securitymaster.ErrUnmatched
+	}
+	if errors.Is(err, openfigi.ErrUnreachable) || errors.Is(err, openfigi.ErrRateLimited) {
+		return securitymaster.ExchangePlace{}, securitymaster.ErrUnreachable
+	}
+	if err != nil {
+		return securitymaster.ExchangePlace{}, err
+	}
+	codes := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.ExchCode != "" {
+			codes = append(codes, row.ExchCode)
+		}
+	}
+	if len(codes) == 0 {
+		return securitymaster.ExchangePlace{}, securitymaster.ErrNoExchange
+	}
+	var query postgres.Query
+	if p.conn != nil {
+		query = p.conn
+	}
+	return securitymaster.PlaceExchCodes(ctx, query, codes)
+}
+
+// figiMapper is the migration's ISIN to share-class FIGI pass.
+type figiMapper struct {
+	resolver *openfigi.Resolver
+	conn     *pgxpool.Pool
+	batch    int
+}
+
+func (m figiMapper) MapBatch(ctx context.Context, isins []string) ([]securitymaster.BatchHit, error) {
+	size := m.batch
+	if size < 1 {
+		size = 10
+	}
+	var out []securitymaster.BatchHit
+	for start := 0; start < len(isins); start += size {
+		end := start + size
+		if end > len(isins) {
+			end = len(isins)
+		}
+		got := m.resolver.ResolveISINs(ctx, isins[start:end])
+		stop := false
+		for i, one := range got {
+			hit, err := m.hit(ctx, isins[start+i], one.ID, one.Err)
+			out = append(out, securitymaster.BatchHit{ISIN: isins[start+i], Hit: hit, Err: err})
+			if err != nil && !errors.Is(err, securitymaster.ErrUnmatched) && !errors.Is(err, securitymaster.ErrAmbiguous) && !errors.Is(err, securitymaster.ErrKeyRejected) {
+				stop = true
+			}
+			if errors.Is(err, securitymaster.ErrKeyRejected) {
+				return out, err
+			}
+		}
+		if stop {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m figiMapper) MapISIN(ctx context.Context, isin string) (securitymaster.ISINHit, error) {
+	got := m.resolver.ResolveISINs(ctx, []string{isin})
+	if len(got) != 1 {
+		return securitymaster.ISINHit{}, errors.New("openfigi lookup returned no result")
+	}
+	return m.hit(ctx, isin, got[0].ID, got[0].Err)
+}
+
+func (m figiMapper) hit(ctx context.Context, isin string, id openfigi.Identity, err error) (securitymaster.ISINHit, error) {
+	if errors.Is(err, openfigi.ErrNoMatch) {
+		return securitymaster.ISINHit{}, securitymaster.ErrUnmatched
+	}
+	if errors.Is(err, openfigi.ErrAmbiguous) {
+		return securitymaster.ISINHit{}, securitymaster.ErrAmbiguous
+	}
+	if errors.Is(err, openfigi.ErrKeyRejected) {
+		return securitymaster.ISINHit{}, securitymaster.ErrKeyRejected
+	}
+	if err != nil {
+		return securitymaster.ISINHit{}, err
+	}
+	key := openfigi.RequestKey(openfigi.Job{IDType: "ID_ISIN", IDValue: isin, ExchCode: "US"})
+	var obsID int64
+	err = m.conn.QueryRow(ctx, `
+		SELECT id FROM resolver_observation
+		 WHERE resolver = $1 AND request_key = $2 AND status = 'ok'
+		 ORDER BY fetched_at DESC LIMIT 1`, openfigi.ResolverName, key).Scan(&obsID)
+	if err != nil {
+		return securitymaster.ISINHit{}, fmt.Errorf("%s: observation: %w", isin, err)
+	}
+	return securitymaster.ISINHit{
+		ShareClassFIGI: id.ShareClassFIGI,
+		CompositeFIGI:  id.CompositeFIGI,
+		ObservationID:  &obsID,
+	}, nil
+}
 
 // symbolDirectory reads instrument and asset_symbol. Ticker is not identity.
 // Zero or several ISINs are returned to the wrapper; they are not dropped.
