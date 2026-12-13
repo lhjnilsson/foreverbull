@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 )
@@ -43,7 +42,7 @@ func (r *Resolver) linkFileTicker(ctx context.Context, isin, fileTicker, company
 	// currency has to be the ticker's currency, USD.
 	prefix := securitymaster.CountryPrefix(isin)
 	if (prefix != "US" && prefix != "IE") || !strings.EqualFold(strings.TrimSpace(currency), "USD") || !pricesAgreeAll(points) {
-		return Identity{}, false, r.recordLink(ctx, isin, fileTicker, Identity{}, "", "", false)
+		return Identity{}, false, r.recordLink(ctx, isin, fileTicker, Identity{}, "", "", nil, false)
 	}
 	if cached, decided, err := r.cachedLink(ctx, isin); err != nil || decided {
 		return cached, cached.Ticker != "", err
@@ -55,26 +54,39 @@ func (r *Resolver) linkFileTicker(ctx context.Context, isin, fileTicker, company
 		}
 		return Identity{}, false, nil
 	}
-	id, err := r.ResolveTicker(ctx, fileTicker)
+	// ResolveTicker keeps one identity. Several TICKER+US rows have to
+	// reach the share-class rule, which accepts exactly one non-empty
+	// class and refuses any other count.
+	tickerRows, err := r.tickerRows(ctx, fileTicker)
 	if err != nil {
 		if networkFailure(err) {
 			return Identity{}, false, err
 		}
 		return Identity{}, false, nil
 	}
-	ok, reason, venueClass := linkRows(rows, id, company)
-	if !ok {
-		if err = r.recordLink(ctx, isin, fileTicker, Identity{}, "", "", false); err != nil {
+	id, classOK := oneTickerClass(tickerRows)
+	if !classOK {
+		if err = r.recordLink(ctx, isin, fileTicker, Identity{}, "", "", nil, false); err != nil {
 			return Identity{}, false, err
 		}
 		return Identity{}, false, nil
 	}
-	if err = r.recordLink(ctx, isin, id.Ticker, id, venueClass, reason, true); err != nil {
+	ok, reason, venueClass, blanks := linkRows(rows, id, company)
+	if !ok {
+		if err = r.recordLink(ctx, isin, fileTicker, Identity{}, "", "", nil, false); err != nil {
+			return Identity{}, false, err
+		}
+		return Identity{}, false, nil
+	}
+	if err = r.recordLink(ctx, isin, id.Ticker, id, venueClass, reason, blanks, true); err != nil {
 		return Identity{}, false, err
 	}
-	r.log.info().Str("isin", isin).Str("ticker", id.Ticker).Str("reason", reason).
-		Str("venueShareClass", venueClass).Str("tickerShareClass", id.ShareClassFIGI).
-		Msg("name link")
+	ev := r.log.info().Str("isin", isin).Str("ticker", id.Ticker).Str("reason", reason).
+		Str("venueShareClass", venueClass).Str("tickerShareClass", id.ShareClassFIGI)
+	if reason == "share_class" {
+		ev = ev.Int("ignored_blanks", len(blanks)).Strs("ignored_blank_figis", blanks)
+	}
+	ev.Msg("name link")
 	return id, true, nil
 }
 
@@ -86,42 +98,46 @@ func sameShareClass(left, right string) bool {
 	return left != "" && left == right
 }
 
-func linkRows(rows []Row, id Identity, company string) (bool, string, string) {
-	if len(rows) == 0 || id.Ticker == "" || !linkEquity(id.SecurityType2) {
-		return false, "", ""
+func linkRows(rows []Row, id Identity, company string) (bool, string, string, []string) {
+	if len(rows) == 0 || id.Ticker == "" || !linkEquity(id.SecurityType2) || strings.TrimSpace(id.ShareClassFIGI) == "" {
+		return false, "", "", nil
 	}
 	classes := map[string]struct{}{}
 	var matched bool
+	var blanks []string
 	for _, row := range rows {
 		if row.MarketSector != "Equity" || !linkEquity(row.SecurityType2) {
-			return false, "", ""
+			return false, "", "", nil
 		}
+		// Only this ISIN answer may ignore a row with no share class.
+		// The ticker answer is checked above and must already have one.
 		if strings.TrimSpace(row.ShareClassFIGI) == "" {
-			return false, "", ""
+			blanks = append(blanks, row.FIGI)
+			continue
 		}
 		classes[row.ShareClassFIGI] = struct{}{}
 		if NamesLink(row.Name, id.Name) {
 			matched = true
 		}
 	}
+	// Every remaining row is one class. No remaining row is no match.
 	if len(classes) != 1 {
-		return false, "", ""
+		return false, "", "", nil
 	}
 	var venueClass string
 	for value := range classes {
 		venueClass = value
 	}
-	// The same non-empty share class is the link. Names are not required.
 	if sameShareClass(venueClass, id.ShareClassFIGI) {
-		return true, "share_class", venueClass
+		return true, "share_class", venueClass, blanks
 	}
-	if id.ShareClassFIGI == "" || !matched {
-		return false, "", ""
+	if !matched {
+		return false, "", "", nil
 	}
 	if strings.TrimSpace(company) != "" && !NamesLink(company, id.Name) {
-		return false, "", ""
+		return false, "", "", nil
 	}
-	return true, "name", venueClass
+	return true, "name", venueClass, nil
 }
 
 func pricesAgreeAll(points []linkPrice) bool {
@@ -148,16 +164,17 @@ func pricesAgree(unitPrice, close float64) bool {
 }
 
 type storedLink struct {
-	Ticker               string `json:"ticker"`
-	Name                 string `json:"name"`
-	ShareClassFIGI       string `json:"shareClass"`
-	CompositeFIGI        string `json:"composite"`
-	SecurityType         string `json:"securityType"`
-	SecurityType2        string `json:"securityType2"`
-	Reason               string `json:"reason,omitempty"`
-	VenueShareClassFIGI  string `json:"venueShareClass,omitempty"`
-	TickerShareClassFIGI string `json:"tickerShareClass,omitempty"`
-	Refused              bool   `json:"refused"`
+	Ticker               string   `json:"ticker"`
+	Name                 string   `json:"name"`
+	ShareClassFIGI       string   `json:"shareClass"`
+	CompositeFIGI        string   `json:"composite"`
+	SecurityType         string   `json:"securityType"`
+	SecurityType2        string   `json:"securityType2"`
+	Reason               string   `json:"reason,omitempty"`
+	VenueShareClassFIGI  string   `json:"venueShareClass,omitempty"`
+	TickerShareClassFIGI string   `json:"tickerShareClass,omitempty"`
+	IgnoredBlankFIGIs    []string `json:"ignored_blank_figis,omitempty"`
+	Refused              bool     `json:"refused"`
 }
 
 func (r *Resolver) cachedLink(ctx context.Context, isin string) (Identity, bool, error) {
@@ -181,7 +198,7 @@ func (r *Resolver) cachedLink(ctx context.Context, isin string) (Identity, bool,
 	}, true, nil
 }
 
-func (r *Resolver) recordLink(ctx context.Context, isin, ticker string, id Identity, venueClass, reason string, linked bool) error {
+func (r *Resolver) recordLink(ctx context.Context, isin, ticker string, id Identity, venueClass, reason string, blanks []string, linked bool) error {
 	if r.store == nil {
 		return nil
 	}
@@ -190,7 +207,7 @@ func (r *Resolver) recordLink(ctx context.Context, isin, ticker string, id Ident
 		CompositeFIGI: id.CompositeFIGI, SecurityType: id.SecurityType,
 		SecurityType2: id.SecurityType2, Reason: reason,
 		VenueShareClassFIGI: venueClass, TickerShareClassFIGI: id.ShareClassFIGI,
-		Refused: !linked,
+		IgnoredBlankFIGIs: blanks, Refused: !linked,
 	}
 	body, err := json.Marshal(row)
 	if err != nil {
@@ -208,7 +225,7 @@ func (r *Resolver) recordLink(ctx context.Context, isin, ticker string, id Ident
 		Request:    body,
 		Status:     status,
 		Response:   body,
-		FetchedAt:  time.Now(),
+		FetchedAt:  r.clock().UTC(),
 	})
 }
 
@@ -221,9 +238,59 @@ func (r *Resolver) LinkedTicker(ctx context.Context, isin string) (string, bool,
 	return id.Ticker, true, nil
 }
 
-// isinVenueRows reads ID_ISIN with no exchCode filter, through the same
-// store path as a ticker lookup. The share-class FIGI on an ISIN+US
-// identity is not this answer and is not expired.
+// tickerRows is every row of the TICKER+US answer. The lookup is the
+// same store path as resolveMany: 24 hours, then a refresh, and on a
+// 429 or an outage a stored body of any age. A 429 with no stored body
+// is returned and nothing is written.
+func (r *Resolver) tickerRows(ctx context.Context, ticker string) ([]Row, error) {
+	ticker = figiTicker(ticker)
+	if ticker == "" {
+		return nil, errors.New("openfigi ticker is empty")
+	}
+	if r == nil || r.client == nil {
+		return nil, errors.New("openfigi client is not configured")
+	}
+	got := r.resolveJobs(ctx, []Job{{IDType: "TICKER", IDValue: ticker, ExchCode: "US"}}, true)
+	if len(got) != 1 {
+		return nil, errors.New("openfigi ticker lookup returned no result")
+	}
+	return linkRowsFrom(got[0], false)
+}
+
+// oneTickerClass accepts the rows when they name exactly one non-empty
+// share class. A blank class is not a class. Two classes are a refusal.
+func oneTickerClass(rows []Row) (Identity, bool) {
+	var class string
+	var chosen Row
+	var have bool
+	for _, row := range rows {
+		share := strings.TrimSpace(row.ShareClassFIGI)
+		if share == "" {
+			continue
+		}
+		if class == "" {
+			class = share
+		} else if share != class {
+			return Identity{}, false
+		}
+		if !have || (chosen.Ticker == "" && row.Ticker != "") {
+			chosen = row
+			have = true
+		}
+	}
+	if !have || chosen.Ticker == "" || chosen.Name == "" {
+		return Identity{}, false
+	}
+	return Identity{
+		ShareClassFIGI: class,
+		CompositeFIGI:  chosen.CompositeFIGI,
+		Ticker:         chosen.Ticker,
+		Name:           chosen.Name,
+		SecurityType:   chosen.SecurityType,
+		SecurityType2:  chosen.SecurityType2,
+	}, true
+}
+
 func (r *Resolver) isinVenueRows(ctx context.Context, isin string) ([]Row, error) {
 	isin = normalizeISIN(isin)
 	if isin == "" {
