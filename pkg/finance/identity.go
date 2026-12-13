@@ -8,8 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/mapping"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/openfigi"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/ticker"
+	"github.com/rs/zerolog/log"
 )
 
 // IdentityScreen is the create-time FIGI check. The process sets it before
@@ -19,6 +22,7 @@ type IdentityScreen interface {
 	ScreenHoldings(ctx context.Context, backtest string, lines []usercopy.HoldingLine) error
 	ScreenTicker(ctx context.Context, backtest, symbol string, windowStart time.Time, role usercopy.Role) error
 	ScreenTickers(ctx context.Context, backtest string, symbols []string, windowStart time.Time, role usercopy.Role) error
+	CurrentTicker(ctx context.Context, isin string) (string, error)
 }
 
 var (
@@ -36,6 +40,53 @@ func SetIdentityScreen(screen IdentityScreen) func() {
 		screenMu.Lock()
 		currentScreen = previous
 		screenMu.Unlock()
+	}
+}
+
+// ValidTicker is the symbol shape a download will ask a provider for.
+func ValidTicker(symbol string) bool {
+	return ticker.Valid(symbol)
+}
+
+// ListingTicker is the current ticker create may ask Yahoo about. A lookup
+// error, an empty ticker, or a ticker outside the symbol pattern is one of
+// the identity sentences. The provider's text stays in the log. symbol is
+// the file ticker, and the sentence clips it.
+func ListingTicker(name, symbol, current string, err error) (string, error) {
+	if err != nil {
+		log.Error().Err(err).Str("backtest", name).Str("symbol", symbol).
+			Msg("current ticker lookup failed")
+		return "", errors.New(listingIdentitySentence(name, symbol, err))
+	}
+	// OpenFIGI writes one share class with a slash (BRK/B). Only that
+	// shape becomes the dash form Yahoo is asked for (BRK-B). Any other
+	// slash is not a ticker.
+	yahoo, ok := mapping.YahooFromOpenFIGI(current)
+	if !ok || !ticker.Valid(yahoo) {
+		log.Warn().Str("backtest", name).Str("symbol", symbol).
+			Str("provider_symbol", ticker.Logged(current)).
+			Msg("openfigi returned a ticker outside the symbol pattern")
+		return "", errors.New(usercopy.NoIdentity(name, symbol, usercopy.RoleHolding, symbol, ""))
+	}
+	return yahoo, nil
+}
+
+func listingIdentitySentence(name, symbol string, err error) string {
+	switch {
+	case errors.Is(err, openfigi.ErrRateLimited):
+		return usercopy.IdentityRateLimited(name, symbol)
+	case errors.Is(err, openfigi.ErrKeyRejected):
+		return usercopy.IdentityKeyRejected(name, symbol)
+	case errors.Is(err, openfigi.ErrRejected):
+		return usercopy.IdentityRequestRejected(name, symbol)
+	case errors.Is(err, openfigi.ErrUnreachable):
+		return usercopy.IdentityUnreachable(name, symbol)
+	case errors.Is(err, openfigi.ErrAmbiguous):
+		return usercopy.AmbiguousIdentity(name, symbol, usercopy.RoleHolding, symbol, "")
+	case errors.Is(err, openfigi.ErrNoMatch):
+		return usercopy.NoIdentity(name, symbol, usercopy.RoleHolding, symbol, "")
+	default:
+		return usercopy.IdentityRequestRejected(name, symbol)
 	}
 }
 

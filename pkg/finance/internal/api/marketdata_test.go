@@ -520,27 +520,24 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataUsesLaterTickerWhenAskedH
 	suite.Require().NoError(err)
 	_, err = suite.pgx.Exec(ctx, `
 		INSERT INTO asset_symbol (isin, symbol, from_date, to_date)
-		VALUES ($1, 'FB', '2019-01-01'::date, NULL)`, metaISIN)
+		VALUES ($1, 'FB', '2015-01-01'::date, NULL)`, metaISIN)
 	suite.Require().NoError(err)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "ProShares Buffer ETF"}, nil)
 	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).
-		Return(nil, yahooNotFound("FB"))
 	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return([]*pb.OHLC{
 		{
-			Timestamp: timestamppb.New(mustTime("2019-06-03")),
+			Timestamp: timestamppb.New(mustTime("2015-06-03")),
 			Open:      10, High: 11, Low: 9, Close: 10.5, Volume: 1000,
 		},
-	}, nil)
+	}, nil).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
 		{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
 	}, nil)
 
 	req := &servicePb.DownloadHistoricalDataRequest{
 		Symbols:   []string{"FB"},
-		StartDate: &internal_pb.Date{Year: 2019, Month: 1, Day: 1},
-		EndDate:   &internal_pb.Date{Year: 2020, Month: 12, Day: 31},
+		StartDate: &internal_pb.Date{Year: 2015, Month: 1, Day: 1},
+		EndDate:   &internal_pb.Date{Year: 2026, Month: 6, Day: 30},
 		Provider:  "yahoo",
 	}
 	rsp, err := suite.client.DownloadHistoricalData(context.Background(), req)
@@ -567,6 +564,12 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataUsesLaterTickerWhenAskedH
 		`SELECT count(*) FROM ohlc WHERE provider='yahoo' AND symbol='FB'`).Scan(&fbBars))
 	suite.Equal(1, metaBars, "bars must be stored under META")
 	suite.Zero(fbBars, "Yahoo serves no FB bars")
+	var fbAsset int
+	suite.Require().NoError(suite.pgx.QueryRow(ctx,
+		`SELECT count(*) FROM asset WHERE symbol = 'FB'`).Scan(&fbAsset))
+	suite.Zero(fbAsset, "FB must not be stored as the ProShares ETF")
+	suite.marketdata.AssertNotCalled(suite.T(), "GetAsset", mock.Anything, "FB")
+	suite.marketdata.AssertNotCalled(suite.T(), "GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything)
 
 	aliases, err := instruments.ListAliases(ctx, metaISIN)
 	suite.Require().NoError(err)
@@ -580,9 +583,58 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataUsesLaterTickerWhenAskedH
 	suite.Nil(to)
 }
 
-// Yahoo answers that it does not know FB. asset_symbol already gives FB to
-// Meta on the download dates, so the download continues to META instead of
-// the unknown-symbol sentence.
+// The holding joined after the request started, and the ticker has since
+// changed (UTX to RTX). The bars are stored under RTX and mapped to the
+// instrument. The symbol does not fail because the alias begins later.
+func (suite *MarketdataTest) TestDownloadMapsBarsWhenTheAliasStartsAfterTheRequest() {
+	ctx := context.Background()
+	const rtxISIN = "US75513E1010"
+	instruments := repository.Instruments{Conn: suite.pgx}
+	_, err := instruments.Store(ctx, rtxISIN, "RTX Corp")
+	suite.Require().NoError(err)
+	_, err = suite.pgx.Exec(ctx, `
+		INSERT INTO asset_symbol (isin, symbol, from_date, to_date)
+		VALUES ($1, 'UTX', '2018-01-01'::date, NULL)`, rtxISIN)
+	suite.Require().NoError(err)
+
+	suite.marketdata.On("SearchAsset", mock.Anything, rtxISIN).Return([]*pb.Asset{
+		{Symbol: "RTX", Name: "RTX Corporation", ISIN: rtxISIN},
+	}, nil)
+	suite.marketdata.On("GetAsset", mock.Anything, "RTX").Return(&pb.Asset{
+		Symbol: "RTX", Name: "RTX Corporation", ISIN: rtxISIN,
+	}, nil)
+	suite.marketdata.On("GetOHLC", mock.Anything, "RTX", mock.Anything, mock.Anything).Return([]*pb.OHLC{
+		{
+			Timestamp: timestamppb.New(mustTime("2018-06-03")),
+			Open:      10, High: 11, Low: 9, Close: 10.5, Volume: 1000,
+		},
+	}, nil)
+
+	rsp, err := suite.client.DownloadHistoricalData(ctx, &servicePb.DownloadHistoricalDataRequest{
+		Symbols:   []string{"UTX"},
+		StartDate: &internal_pb.Date{Year: 2015, Month: 1, Day: 1},
+		EndDate:   &internal_pb.Date{Year: 2026, Month: 6, Day: 30},
+		Provider:  "yahoo",
+	})
+	suite.Require().NoError(err)
+	msgs := suite.recvAll(rsp)
+	suite.Require().Len(msgs, 1)
+	suite.Equal("UTX", msgs[0].GetSymbol())
+	suite.Equal(servicePb.DownloadHistoricalDataResponse_STATUS_OK, msgs[0].GetStatus(), msgs[0].GetError())
+
+	var mapped string
+	var instrument string
+	suite.Require().NoError(suite.pgx.QueryRow(ctx, `
+		SELECT symbol, instrument_id FROM provider_symbol WHERE instrument_id = $1`, rtxISIN).Scan(&mapped, &instrument))
+	suite.Equal("RTX", mapped)
+	suite.Equal(rtxISIN, instrument)
+	suite.marketdata.AssertNotCalled(suite.T(), "GetAsset", mock.Anything, "UTX")
+}
+
+// The current-ticker search does not adopt a ticker, and Yahoo then answers
+// that it does not know FB. asset_symbol already gives FB to Meta on the
+// download dates, so the download continues to META instead of the
+// unknown-symbol sentence.
 func (suite *MarketdataTest) TestDownloadUnknownSymbolWithAKnownAliasResolvesThroughMETA() {
 	ctx := context.Background()
 	instruments := repository.Instruments{Conn: suite.pgx}
@@ -594,7 +646,8 @@ func (suite *MarketdataTest) TestDownloadUnknownSymbolWithAKnownAliasResolvesThr
 		($1, 'META', '2022-06-09'::date, NULL)`, metaISIN)
 	suite.Require().NoError(err)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(nil, yahooUnknown{text: "Quote not found for symbol: FB"})
+	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{}, nil).Once()
+	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(nil, yahooUnknown{text: "Quote not found for symbol: FB"}).Once()
 	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{
 		Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN,
 	}, nil)
@@ -770,15 +823,14 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataDoesNotWriteAssetSymbolFr
 	}
 }
 
-// metaHasBars mocks Yahoo with no bars under FB and one bar under META,
-// which a search by the ISIN finds.
+// metaHasBars mocks Yahoo with one bar under META, which a search by the
+// ISIN finds. The file ticker FB is not asked.
 func (suite *MarketdataTest) metaHasBars() {
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
 	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return([]*pb.OHLC{
 		{Timestamp: timestamppb.New(mustTime("2019-06-03")), Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 1000},
-	}, nil)
+	}, nil).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
 		{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
 	}, nil)
@@ -794,9 +846,9 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataFailsWhenNoTickerHasBars(
 		VALUES ($1, 'FB', '2019-01-01'::date, NULL)`, metaISIN)
 	suite.Require().NoError(err)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
+	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).
-		Return(nil, yahooNotFound("FB"))
+		Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).
 		Return(nil, yahooNotFound("META")).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
@@ -909,9 +961,9 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataReportsLaterTickerGetOHLC
 	ctx := context.Background()
 	suite.fbRenamedToMeta(ctx)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
-	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return(nil, yahooURLError("META"))
+	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil)
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
+	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return(nil, yahooURLError("META")).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
 		{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
 	}, nil)
@@ -922,7 +974,6 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataReportsLaterTickerGetOHLC
 	suite.requireOnlyText(msg, "FB", downloadFailedText("FB"))
 	_, err = rsp.Recv()
 	suite.Require().ErrorIs(err, io.EOF)
-	suite.marketdata.AssertNotCalled(suite.T(), "GetAsset", "META")
 	suite.requireNothingStoredForMeta(ctx)
 }
 
@@ -934,7 +985,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataIgnoresSearchHitWithoutIS
 	suite.fbRenamedToMeta(ctx)
 
 	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "FBETF", mock.Anything, mock.Anything).Return([]*pb.OHLC{
 		{Timestamp: timestamppb.New(mustTime("2019-06-03")), Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 1000},
 	}, nil).Maybe()
@@ -986,8 +1037,8 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataReportsLaterTickerCancele
 	ctx := context.Background()
 	suite.fbRenamedToMeta(ctx)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
+	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil)
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).
 		Return(nil, fmt.Errorf("fail to get OHLC data for symbol META: %w", context.Canceled))
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
@@ -1038,8 +1089,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataReportsSearchFailureWhenN
 	ctx := context.Background()
 	suite.fbRenamedToMeta(ctx)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return(nil, errors.New("fail to search asset: 503 Service Unavailable"))
 
 	rsp := suite.downloadFB(ctx)
@@ -1064,8 +1114,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataFailsOnSearchErrorEvenWhe
 		       ($1, 'META', '2022-06-09'::date, NULL)`, metaISIN)
 	suite.Require().NoError(err)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return(nil, errors.New("fail to search asset: 503 Service Unavailable"))
 
 	msg, err := suite.downloadFB(ctx).Recv()
@@ -1085,12 +1134,11 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataReportsLaterTickerGetAsse
 	ctx := context.Background()
 	suite.fbRenamedToMeta(ctx)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
 	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(nil, yahooURLError("META"))
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return([]*pb.OHLC{
 		{Timestamp: timestamppb.New(mustTime("2019-06-03")), Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 1000},
-	}, nil)
+	}, nil).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
 		{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
 	}, nil)
@@ -1117,12 +1165,11 @@ END $$ LANGUAGE plpgsql;
 CREATE TRIGGER fail_meta_asset BEFORE INSERT ON asset FOR EACH ROW EXECUTE FUNCTION fail_meta_asset();`)
 	suite.Require().NoError(err)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
 	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return([]*pb.OHLC{
 		{Timestamp: timestamppb.New(mustTime("2019-06-03")), Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 1000},
-	}, nil)
+	}, nil).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
 		{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
 	}, nil)
@@ -1149,12 +1196,11 @@ END $$ LANGUAGE plpgsql;
 CREATE TRIGGER fail_meta_alias BEFORE INSERT ON provider_symbol FOR EACH ROW EXECUTE FUNCTION fail_meta_alias();`)
 	suite.Require().NoError(err)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
 	suite.marketdata.On("GetAsset", mock.Anything, "META").Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB"))
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return(nil, yahooNotFound("FB")).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return([]*pb.OHLC{
 		{Timestamp: timestamppb.New(mustTime("2019-06-03")), Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 1000},
-	}, nil)
+	}, nil).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
 		{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
 	}, nil)
@@ -1319,8 +1365,8 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataRefusesInvalidProviderSym
 	suite.Zero(assets, "a refused provider ticker must not be stored")
 }
 
-// A later-ticker candidate from the search outside the pattern is never
-// fetched or stored; with no other candidate the symbol has no price data.
+// The current ticker from the search is outside the pattern. The download
+// does not ask Yahoo for FB instead. The symbol fails, and nothing is stored.
 func (suite *MarketdataTest) TestDownloadHistoricalDataSkipsInvalidLaterTicker() {
 	ctx := context.Background()
 	const badTicker = "META\nX"
@@ -1332,12 +1378,6 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataSkipsInvalidLaterTicker()
 		VALUES ($1, 'FB', '2019-01-01'::date, NULL)`, metaISIN)
 	suite.Require().NoError(err)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
-	suite.marketdata.On("GetAsset", mock.Anything, badTicker).Return(&pb.Asset{Symbol: badTicker, Name: "Meta"}, nil).Maybe()
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return([]*pb.OHLC{}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, badTicker, mock.Anything, mock.Anything).Return([]*pb.OHLC{
-		{Timestamp: timestamppb.New(mustTime("2019-06-03")), Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 1000},
-	}, nil).Maybe()
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
 		{Symbol: badTicker, Name: "Meta Platforms, Inc.", ISIN: metaISIN},
 	}, nil)
@@ -1353,13 +1393,18 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataSkipsInvalidLaterTicker()
 	msgs := suite.recvAll(rsp)
 	suite.Require().Len(msgs, 1)
 	suite.Equal(servicePb.DownloadHistoricalDataResponse_STATUS_ERROR, msgs[0].GetStatus())
-	suite.Equal("no price data for FB", msgs[0].GetError())
-	suite.marketdata.AssertNotCalled(suite.T(), "GetOHLC", badTicker, mock.Anything, mock.Anything)
+	suite.Equal("couldn't download prices for FB. Try again in a few minutes, or use another provider with --provider.", msgs[0].GetError())
+	suite.NotContains(msgs[0].GetError(), "META")
+	suite.marketdata.AssertNotCalled(suite.T(), "GetAsset", mock.Anything, "FB")
+	suite.marketdata.AssertNotCalled(suite.T(), "GetAsset", mock.Anything, badTicker)
+	suite.marketdata.AssertNotCalled(suite.T(), "GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything)
+	suite.marketdata.AssertNotCalled(suite.T(), "GetOHLC", mock.Anything, badTicker, mock.Anything, mock.Anything)
 
-	var bars int
-	suite.Require().NoError(suite.pgx.QueryRow(ctx,
-		`SELECT count(*) FROM ohlc WHERE symbol = $1`, badTicker).Scan(&bars))
+	var bars, assets int
+	suite.Require().NoError(suite.pgx.QueryRow(ctx, `SELECT count(*) FROM ohlc`).Scan(&bars))
+	suite.Require().NoError(suite.pgx.QueryRow(ctx, `SELECT count(*) FROM asset`).Scan(&assets))
 	suite.Zero(bars)
+	suite.Zero(assets)
 }
 
 // A DB error while looking for a later ticker is not "no price data": the
@@ -1371,8 +1416,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataReportsLaterTickerDBError
 	_, err := suite.pgx.Exec(ctx, `DROP TABLE asset_symbol`)
 	suite.Require().NoError(err)
 
-	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Facebook"}, nil)
-	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return([]*pb.OHLC{}, nil)
+	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).Return([]*pb.OHLC{}, nil).Maybe()
 
 	rsp, err := suite.client.DownloadHistoricalData(ctx, &servicePb.DownloadHistoricalDataRequest{
 		Symbols:   []string{"FB"},
@@ -1385,7 +1429,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataReportsLaterTickerDBError
 	msgs := suite.recvAll(rsp)
 	suite.Require().Len(msgs, 1)
 	suite.Equal(servicePb.DownloadHistoricalDataResponse_STATUS_ERROR, msgs[0].GetStatus())
-	suite.Equal("couldn't download prices for FB. Try again in a few minutes, or use another provider with --provider.", msgs[0].GetError())
+	suite.Equal("couldn't read ticker history for FB", msgs[0].GetError())
 	suite.NotContains(msgs[0].GetError(), "asset_symbol")
 }
 
@@ -1552,13 +1596,14 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataFailsWhenTheRetryTimesOut
 
 	suite.marketdata.On("GetAsset", mock.Anything, "FB").Return(&pb.Asset{Symbol: "FB", Name: "Meta Platforms, Inc."}, nil)
 	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).
-		Return(nil, yahooNotFound("FB")).Once()
+		Return(nil, yahooNotFound("FB")).Maybe().Once()
 	suite.marketdata.On("GetOHLC", mock.Anything, "FB", mock.Anything, mock.Anything).
 		Return(nil, fmt.Errorf("fail to get OHLC data for symbol FB: %w", context.DeadlineExceeded)).Once()
-	// The later-ticker lookup would ask for these; it must not run.
+	// The current ticker is still FB, so the retry stays on FB. A later
+	// ticker is not looked up after the retry times out.
 	suite.marketdata.On("SearchAsset", mock.Anything, metaISIN).Return([]*pb.Asset{
-		{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
-	}, nil).Maybe()
+		{Symbol: "FB", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
+	}, nil)
 	suite.marketdata.On("GetAsset", mock.Anything, "META").
 		Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil).Maybe()
 	suite.marketdata.On("GetOHLC", mock.Anything, "META", mock.Anything, mock.Anything).Return([]*pb.OHLC{
@@ -1583,7 +1628,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataFailsWhenTheRetryTimesOut
 	suite.Equal("couldn't download prices for FB. Try again in a few minutes, "+
 		"or use another provider with --provider.", msgs[0].GetError())
 
-	suite.marketdata.AssertNotCalled(suite.T(), "SearchAsset", mock.Anything)
+	suite.marketdata.AssertNumberOfCalls(suite.T(), "SearchAsset", 1)
 	suite.marketdata.AssertNotCalled(suite.T(), "GetAsset", "META")
 	suite.marketdata.AssertNotCalled(suite.T(), "GetOHLC", "META", mock.Anything, mock.Anything)
 	suite.marketdata.AssertNumberOfCalls(suite.T(), "GetOHLC", 2)
@@ -1645,7 +1690,7 @@ func (suite *MarketdataTest) downloadEndsBeforeTheRetry(downloadCtx context.Cont
 		Return(nil, yahooNotFound("FB")).Once()
 	// The later-ticker lookup would ask for these; it must not run.
 	suite.marketdata.On("SearchAsset", mock.Anything, mock.Anything).Return([]*pb.Asset{
-		{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
+		{Symbol: "FB", Name: "Meta Platforms, Inc.", ISIN: metaISIN},
 	}, nil).Maybe()
 	suite.marketdata.On("GetAsset", mock.Anything, "META").
 		Return(&pb.Asset{Symbol: "META", Name: "Meta Platforms, Inc.", ISIN: metaISIN}, nil).Maybe()
@@ -1685,7 +1730,7 @@ func (suite *MarketdataTest) downloadEndsBeforeTheRetry(downloadCtx context.Cont
 	// worker may still be on the symbol. Give it past the retry pause.
 	time.Sleep(ohlcRetryWait)
 
-	suite.marketdata.AssertNotCalled(suite.T(), "SearchAsset", mock.Anything)
+	suite.marketdata.AssertNumberOfCalls(suite.T(), "SearchAsset", 1)
 	suite.marketdata.AssertNotCalled(suite.T(), "GetAsset", "META")
 	suite.marketdata.AssertNotCalled(suite.T(), "GetOHLC", "META", mock.Anything, mock.Anything)
 	suite.marketdata.AssertNumberOfCalls(suite.T(), "GetOHLC", 1)
