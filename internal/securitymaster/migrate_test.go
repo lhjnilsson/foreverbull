@@ -3,12 +3,14 @@ package securitymaster
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/resolverobservation"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
 )
 
@@ -41,7 +43,8 @@ func TestMigrateUpDownUpKeepsMembersAndAliases(t *testing.T) {
 		"invalid ISINs: US0000000001, US0000000003\n" +
 		"period symbols with no covering alias: demo NOPE 2021-01-04/2021-06-30\n" +
 		"ISINs with no alias date: US0000000001, US0000000002, US0000000003"
-	require.Equal(t, wantReport, report.Text())
+	require.Contains(t, report.Text(), "elapsed: ")
+	require.Equal(t, wantReport, withoutElapsed(report.Text()))
 	t.Logf("migration report:\n%s", report.Text())
 
 	require.Equal(t, before, dumpLegacy(t, ctx, pool))
@@ -58,7 +61,8 @@ func TestMigrateUpDownUpKeepsMembersAndAliases(t *testing.T) {
 	idents := dumpIdentifiers(t, ctx, pool)
 	again, err := migrateAndMap(ctx, pool, mapper)
 	require.NoError(t, err)
-	require.Equal(t, wantReport, again.Text())
+	require.Contains(t, again.Text(), "elapsed: ")
+	require.Equal(t, wantReport, withoutElapsed(again.Text()))
 	require.Equal(t, idents, dumpIdentifiers(t, ctx, pool))
 	require.Equal(t, before, dumpLegacy(t, ctx, pool))
 
@@ -75,7 +79,8 @@ func TestMigrateUpDownUpKeepsMembersAndAliases(t *testing.T) {
 
 	restored, err := migrateAndMap(ctx, pool, mapper)
 	require.NoError(t, err)
-	require.Equal(t, wantReport, restored.Text())
+	require.Contains(t, restored.Text(), "elapsed: ")
+	require.Equal(t, wantReport, withoutElapsed(restored.Text()))
 	require.Equal(t, before, dumpLegacy(t, ctx, pool))
 	require.Equal(t, "US0378331005", periodInstrument(t, ctx, pool, "AAPL"))
 	require.Empty(t, periodInstrument(t, ctx, pool, "NOPE"))
@@ -173,7 +178,7 @@ func TestMapISINsNamesEveryCauseAndDoesNotGuess(t *testing.T) {
 	require.Equal(t, []string{"US0378331005"}, report.UnmatchedISINs)
 	require.Equal(t, []string{"US30303M1027"}, report.AmbiguousISINs)
 	require.Equal(t, []string{"US5949181045", "US88160R1014"}, report.FailedISINs)
-	require.Contains(t, report.Text(), "US5949181045 (dial tcp: connection refused)")
+	require.Contains(t, withoutElapsed(report.Text()), "US5949181045 (dial tcp: connection refused)")
 	var figi int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM instrument_identifier WHERE scheme IN ('figi_share_class', 'figi_composite')`).Scan(&figi))
 	require.Zero(t, figi)
@@ -192,6 +197,18 @@ func (s scriptedMapper) MapISIN(_ context.Context, isin string) (ISINHit, error)
 		return ISINHit{}, ErrUnmatched
 	}
 	return hit, nil
+}
+
+func withoutElapsed(text string) string {
+	lines := strings.Split(text, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(line, "elapsed: ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }
 
 func execScript(ctx context.Context, pool *pgxpool.Pool, sql string) error {
@@ -274,7 +291,7 @@ func tableExistsTest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tabl
 	return exists
 }
 
-const legacySchema = `
+const legacyTables = `
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 CREATE TABLE instrument (
 	id text PRIMARY KEY,
@@ -327,6 +344,8 @@ CREATE TABLE universe_member (
 );
 `
 
+var legacySchema = legacyTables + resolverobservation.Table + resolverobservation.Index
+
 const legacyRows = `
 INSERT INTO instrument (id, isin, name) VALUES
 	('US0378331005', 'US0378331005', 'Apple'),
@@ -343,4 +362,7 @@ INSERT INTO backtest_period_asset (backtest_name, start_date, end_date, symbol) 
 	('demo', '2021-01-04', '2021-06-30', 'NOPE');
 INSERT INTO universe_member (backtest_name, isin, from_date) VALUES
 	('demo', 'US0378331005', '2020-01-02');
+INSERT INTO resolver_observation (resolver, request_key, request, status, response, fetched_at) VALUES
+	('openfigi:v3/mapping', 'TICKER|AAPL|US', '{"idType":"TICKER","idValue":"AAPL","exchCode":"US"}', 'ok', '{"data":[{"ticker":"AAPL"}]}', '2020-01-02 00:00:00+00'),
+	('yahoo:chart', 'AAPL', '{"symbol":"AAPL"}', 'ok', '{"name":"Apple"}', '2020-06-01 00:00:00+00');
 `
