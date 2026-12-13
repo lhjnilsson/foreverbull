@@ -193,11 +193,14 @@ func (r *Resolver) newestAny(ctx context.Context, key string) (Observation, bool
 
 // resolved is one job's identity or the error that names why it failed.
 // Cause is the network error a stored row replaced. It is nil when the
-// identity came from the network or from a fresh row.
+// identity came from the network or from a fresh row. Result is the
+// stored or fetched body, including every row, so a link can apply its
+// own rule instead of uniqueUS.
 type resolved struct {
-	ID    Identity
-	Err   error
-	Cause error
+	ID     Identity
+	Err    error
+	Cause  error
+	Result Result
 }
 
 // ResolveISINs is a cache-first lookup of many ISINs. Misses go out in
@@ -225,6 +228,14 @@ func isinJobs(isins []string, unlisted bool) []Job {
 }
 
 func (r *Resolver) resolveMany(ctx context.Context, jobs []Job) []resolved {
+	return r.resolveJobs(ctx, jobs, false)
+}
+
+// resolveJobs is the store path for one OpenFIGI batch. keepRows is the
+// link's TICKER and unfiltered ISIN lookups: a stored body with rows is
+// used at any age when the source answers 429 or cannot be reached.
+// The identity lookup does not do that for an ambiguous body.
+func (r *Resolver) resolveJobs(ctx context.Context, jobs []Job, keepRows bool) []resolved {
 	out := make([]resolved, len(jobs))
 	missAt := make([]int, 0, len(jobs))
 	missJobs := make([]Job, 0, len(jobs))
@@ -248,17 +259,27 @@ func (r *Resolver) resolveMany(ctx context.Context, jobs []Job) []resolved {
 		}
 		// A newer no_match is not hidden by an older ok, even inside the TTL.
 		if hasNewest && r.fresh(newest.FetchedAt) && (newest.Status == "no_match" || newest.Status == "ambiguous") {
+			result, resErr := resultFromObservation(newest)
+			if resErr != nil {
+				out[i].Err = resErr
+				continue
+			}
 			if newest.Status == "no_match" {
-				out[i] = resolved{Err: ErrNoMatch}
+				out[i] = resolved{Result: result, Err: ErrNoMatch}
 			} else {
-				out[i] = resolved{Err: ErrAmbiguous}
+				out[i] = resolved{Result: result, Err: ErrAmbiguous}
 			}
 			continue
 		}
 		freshOK := ok && r.fresh(obs.FetchedAt) && (!hasNewest || !newest.FetchedAt.After(obs.FetchedAt))
 		if freshOK {
 			id, idErr := identityFromObservation(obs)
-			out[i] = resolved{ID: id, Err: idErr}
+			result, resErr := resultFromObservation(obs)
+			if resErr != nil {
+				out[i].Err = resErr
+				continue
+			}
+			out[i] = resolved{ID: id, Result: result, Err: idErr}
 			continue
 		}
 		// Skip error rows. The newest other row is the stale answer, so a
@@ -303,10 +324,26 @@ func (r *Resolver) resolveMany(ctx context.Context, jobs []Job) []resolved {
 			row := stale[i]
 			if row.Status == "no_match" {
 				// A delisted holding stays delisted while the source is down.
-				out[i] = resolved{Err: ErrNoMatch, Cause: cause}
+				result, resErr := resultFromObservation(row)
+				if resErr != nil {
+					out[i].Err = resErr
+					continue
+				}
+				out[i] = resolved{Result: result, Err: ErrNoMatch, Cause: cause}
 				continue
 			}
 			if row.Status != "ok" {
+				// An ambiguous body still has the rows a link needs.
+				// The identity lookup keeps the network error.
+				if !keepRows {
+					continue
+				}
+				result, resErr := resultFromObservation(row)
+				if resErr != nil || len(result.Data) == 0 {
+					continue
+				}
+				r.logStored(jobs[i], cause)
+				out[i] = resolved{Result: result, Cause: cause}
 				continue
 			}
 			id, idErr := identityFromObservation(row)
@@ -314,8 +351,13 @@ func (r *Resolver) resolveMany(ctx context.Context, jobs []Job) []resolved {
 				out[i].Err = idErr
 				continue
 			}
+			result, resErr := resultFromObservation(row)
+			if resErr != nil {
+				out[i].Err = resErr
+				continue
+			}
 			r.logStored(jobs[i], cause)
-			out[i] = resolved{ID: id, Cause: cause}
+			out[i] = resolved{ID: id, Result: result, Cause: cause}
 		}
 	}
 	return out
@@ -362,8 +404,19 @@ func (r *Resolver) finishBatch(ctx context.Context, jobs []Job, at []int, out []
 			out[i].Err = writeErr
 			continue
 		}
-		out[i] = resolved{ID: id, Err: idErr}
+		out[i] = resolved{ID: id, Result: results[n], Err: idErr}
 	}
+}
+
+func resultFromObservation(obs Observation) (Result, error) {
+	if len(obs.Response) == 0 {
+		return Result{}, nil
+	}
+	var result Result
+	if err := json.Unmarshal(obs.Response, &result); err != nil {
+		return Result{}, fmt.Errorf("stored observation for %s couldn't be read", obs.RequestKey)
+	}
+	return result, nil
 }
 
 func (r *Resolver) insert(ctx context.Context, job Job, status string, response json.RawMessage) error {
