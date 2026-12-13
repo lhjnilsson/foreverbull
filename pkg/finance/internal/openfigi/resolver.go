@@ -247,17 +247,31 @@ func (r *Resolver) resolveMany(ctx context.Context, jobs []Job) []resolved {
 			continue
 		}
 		// A newer no_match is not hidden by an older ok, even inside the TTL.
+		if hasNewest && r.fresh(newest.FetchedAt) && (newest.Status == "no_match" || newest.Status == "ambiguous") {
+			if newest.Status == "no_match" {
+				out[i] = resolved{Err: ErrNoMatch}
+			} else {
+				out[i] = resolved{Err: ErrAmbiguous}
+			}
+			continue
+		}
 		freshOK := ok && r.fresh(obs.FetchedAt) && (!hasNewest || !newest.FetchedAt.After(obs.FetchedAt))
 		if freshOK {
 			id, idErr := identityFromObservation(obs)
 			out[i] = resolved{ID: id, Err: idErr}
 			continue
 		}
-		if hasNewest {
+		// Skip error rows. The newest other row is the stale answer, so a
+		// no_match from yesterday is not hidden by an ok row from last quarter.
+		switch {
+		case hasNewest && newest.Status != "error" && newest.Status != "ok":
 			stale[i] = newest
 			haveStale[i] = true
-		} else if ok {
+		case ok:
 			stale[i] = obs
+			haveStale[i] = true
+		case hasNewest && newest.Status == "ok":
+			stale[i] = newest
 			haveStale[i] = true
 		}
 		missAt = append(missAt, i)
