@@ -82,6 +82,54 @@ def test_pickle_orders_drop_only_the_id():
     assert "dt" in message
 
 
+def test_run_transactions_keep_the_stored_instrument_id():
+    present = pd.DataFrame(
+        {
+            "transactions": [
+                [
+                    {
+                        "amount": 10,
+                        "dt": "2021-01-05T00:00:00",
+                        "price": 1.25,
+                        "order_id": "a",
+                        "sid": 1,
+                        "symbol": "AAPL",
+                        "instrument_id": "ins_aapl",
+                    }
+                ]
+            ]
+        }
+    )
+    assert bundle._transactions(present) == [
+        {
+            "amount": 10,
+            "dt": "2021-01-05",
+            "price": 1.25,
+            "order_id": "a",
+            "sid": 1,
+            "symbol": "AAPL",
+            "instrument_id": "ins_aapl",
+        }
+    ]
+    missing = pd.DataFrame(
+        {
+            "transactions": [
+                [
+                    {
+                        "amount": 10,
+                        "dt": "2021-01-05T00:00:00",
+                        "price": 1.25,
+                        "order_id": "a",
+                        "sid": 1,
+                        "symbol": "AAPL",
+                    }
+                ]
+            ]
+        }
+    )
+    assert bundle._transactions(missing)[0]["instrument_id"] == ""
+
+
 def test_pickle_transactions_drop_only_the_order_id():
     left = {
         "amount": 10,

@@ -70,6 +70,22 @@ message PlaceOrdersAndContinueResponse {
   repeated string universe_drop_closes = 1;
 }
 
+// ResultManifestWindow is one half-open ticker window, [valid_from, valid_to).
+// An empty valid_to means the window is still open.
+message ResultManifestWindow {
+  string symbol = 1;
+  string valid_from = 2;
+  string valid_to = 3;
+}
+
+// ResultManifestSid is one bundle sid from the execution's stored manifest.
+message ResultManifestSid {
+  int32 sid = 1;
+  string instrument_id = 2;
+  int64 listing_id = 3;
+  repeated ResultManifestWindow tickers = 4;
+}
+
 message GetResultRequest {
   message Upload {
     string bucket = 1;
@@ -77,6 +93,9 @@ message GetResultRequest {
   }
   string execution = 1;
   optional Upload upload = 2;
+  // The broker sends the manifest it stored for this execution. Zipline
+  // stamps the result from these rows and does not read Postgres.
+  repeated ResultManifestSid manifest = 3;
 }
 
 message GetResultResponse {

@@ -373,6 +373,7 @@ class TestIngestRefusalReachesTheBrokerAsWritten:
         rename = pd.DataFrame(
             {
                 "isin": ["US30303M1027", "US30303M1027"],
+                "instrument_id": ["US30303M1027", "US30303M1027"],
                 "symbol": ["FB", "META"],
                 "from_date": [date(2012, 5, 18), date(2022, 6, 9)],
                 "to_date": [date(2022, 6, 9), None],

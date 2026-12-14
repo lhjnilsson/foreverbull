@@ -95,6 +95,7 @@ def test_stooq_fixture_keeps_fb_before_and_meta_from_the_rename():
     aliases = pd.DataFrame(
         {
             "isin": [META, META],
+            "instrument_id": [META, META],
             "symbol": ["FB", "META"],
             "from_date": [date(2012, 5, 18), date(2022, 6, 9)],
             "to_date": [date(2022, 6, 9), None],
@@ -179,6 +180,7 @@ def test_two_companies_can_own_fb_on_either_side_of_the_rename(tmp_path):
     aliases = pd.DataFrame(
         {
             "isin": [META, META, OTHER, OTHER],
+            "instrument_id": [META, META, OTHER, OTHER],
             "symbol": ["FB", "META", "OLD", "FB"],
             "from_date": [date(2012, 5, 18), date(2022, 6, 9), date(2012, 5, 18), date(2022, 6, 9)],
             "to_date": [date(2022, 6, 9), None, date(2022, 6, 9), None],
@@ -217,6 +219,7 @@ def test_ingest_fails_when_another_instrument_holds_the_ticker():
     aliases = pd.DataFrame(
         {
             "isin": [META, OTHER],
+            "instrument_id": [META, OTHER],
             "symbol": ["FB", "FB"],
             "from_date": [date(2012, 5, 18), date(2022, 6, 1)],
             "to_date": [date(2022, 6, 9), date(2022, 6, 10)],

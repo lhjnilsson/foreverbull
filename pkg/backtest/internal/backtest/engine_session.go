@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -57,6 +58,9 @@ type ZipelineSession struct {
 	leftOut    *leftOut
 	drops      *universeDrops
 	events     []repository.SymbolEvent
+	// manifests reads the execution's stored manifest. Nil opens the
+	// broker database. Tests set it so GetResult does not dial Postgres.
+	manifests func(ctx context.Context, executionID string) (repository.Manifest, bool, error)
 }
 
 // RunFailure is the error that stopped the run, or nil when the run finished.
@@ -508,16 +512,80 @@ func memberSymbolsAt(ctx context.Context, lookup MemberSymbols, backtestName str
 }
 
 func (z *ZipelineSession) GetResult(ctx context.Context, executionId string) (*servicePb.GetResultResponse, error) {
+	manifest, err := z.loadManifest(ctx, executionId)
+	if err != nil {
+		return nil, err
+	}
 	req := servicePb.GetResultRequest{
 		Execution: executionId,
 		Upload: &servicePb.GetResultRequest_Upload{
 			Bucket: string(storage.ResultsBucket),
 			Object: executionId,
 		},
+		Manifest: resultManifest(manifest),
 	}
 	rsp, err := z.client.GetResult(ctx, &req)
 	if err != nil {
 		return nil, fmt.Errorf("error getting result: %w", err)
 	}
 	return rsp, nil
+}
+
+// loadManifest reads the manifest the broker stored for this execution.
+// A missing row is an error and names the execution. The database error
+// stays on the chain. The URL is not part of the text.
+func (z *ZipelineSession) loadManifest(ctx context.Context, executionID string) (repository.Manifest, error) {
+	manifest, found, err := z.readManifest(ctx, executionID)
+	if err != nil {
+		return repository.Manifest{}, &engine.ResultUnread{Err: fmt.Errorf("execution %s: the manifest could not be read: %w", executionID, err)}
+	}
+	if !found || len(manifest.Sids) == 0 {
+		return repository.Manifest{}, &engine.ResultUnread{Err: fmt.Errorf("execution %s has no manifest, so its result was not stored", executionID)}
+	}
+	return manifest, nil
+}
+
+func (z *ZipelineSession) readManifest(ctx context.Context, executionID string) (repository.Manifest, bool, error) {
+	if z.manifests != nil {
+		return z.manifests(ctx, executionID)
+	}
+	if strings.TrimSpace(environment.GetPostgresURL()) == "" {
+		return repository.Manifest{}, false, errors.New("POSTGRES_URL is not set")
+	}
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	if err != nil {
+		return repository.Manifest{}, false, err
+	}
+	defer pool.Close()
+	return repository.LoadManifest(ctx, pool, executionID)
+}
+
+// resultManifest is the ticker windows Zipline stamps onto the result.
+// Provider windows stay in Postgres. Zipline does not read them.
+func resultManifest(manifest repository.Manifest) []*servicePb.ResultManifestSid {
+	out := make([]*servicePb.ResultManifestSid, 0, len(manifest.Sids))
+	for _, sid := range manifest.Sids {
+		var tickers []*servicePb.ResultManifestWindow
+		for _, window := range sid.Windows {
+			if window.Kind != "ticker" {
+				continue
+			}
+			to := ""
+			if window.To != nil {
+				to = window.To.UTC().Format("2006-01-02")
+			}
+			tickers = append(tickers, &servicePb.ResultManifestWindow{
+				Symbol:    window.Symbol,
+				ValidFrom: window.From.UTC().Format("2006-01-02"),
+				ValidTo:   to,
+			})
+		}
+		out = append(out, &servicePb.ResultManifestSid{
+			Sid:          int32(sid.SID),
+			InstrumentId: sid.InstrumentID,
+			ListingId:    sid.ListingID,
+			Tickers:      tickers,
+		})
+	}
+	return out
 }

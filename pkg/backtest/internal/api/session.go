@@ -291,6 +291,10 @@ const engineResultErrorTag = "engine result error: "
 // read. Only the engine's own failure is the fixed report sentence; a lost
 // connection, a cancel or a deadline is returned as it was.
 func getResultError(executionID string, err error) error {
+	var unread *engine.ResultUnread
+	if errors.As(err, &unread) {
+		return resultUnreadableError(executionID, err)
+	}
 	if engine, ok := engineStatus(err); ok && engine.Code() == codes.Internal &&
 		strings.HasPrefix(engine.Message(), engineResultErrorTag) {
 		return resultUnreadableError(executionID, err)

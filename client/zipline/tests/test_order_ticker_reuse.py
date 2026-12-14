@@ -109,6 +109,7 @@ def reuse_bundle(tmp_path, monkeypatch):
     aliases = pd.DataFrame(
         {
             "isin": [ISIN_A, ISIN_A, ISIN_B, ISIN_B],
+            "instrument_id": [ISIN_A, ISIN_A, ISIN_B, ISIN_B],
             "symbol": ["X", "Y", "Z", "X"],
             "from_date": [date(2021, 7, 1), REUSE, date(2021, 7, 1), REUSE],
             "to_date": [REUSE, None, REUSE, None],

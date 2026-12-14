@@ -292,51 +292,65 @@ def group_symbols_by_instrument(
     symbols: Iterable[str],
     aliases: pd.DataFrame | None,
 ) -> list[InstrumentGroup]:
-    """Collapse ticker aliases of one ISIN into one sid. Unknown symbols stay solo."""
+    """Collapse ticker aliases of one instrument_id into one sid.
+
+    Unknown symbols stay solo. A frame of aliases without instrument_id
+    is refused: membership is not grouped by ISIN.
+    """
     wanted = list(dict.fromkeys(symbol for symbol in symbols if symbol))
     if aliases is None or aliases.empty:
         return [InstrumentGroup(aliases=(AliasSpec(symbol=symbol),)) for symbol in wanted]
 
-    by_isin: dict[str, list[AliasSpec]] = {}
+    by_key: dict[str, list[AliasSpec]] = {}
     drops: dict[str, list[date | None]] = {}
-    symbol_isin: dict[str, str] = {}
+    symbol_key: dict[str, str] = {}
     # itertuples is typed as a plain tuple; the names are the query columns.
-    # A row is one ticker of an ISIN in one membership interval, so a member
-    # that was dropped and re-added lists each ticker once per interval.
+    # A row is one ticker of an instrument in one membership interval, so a
+    # member that was dropped and re-added lists each ticker once per interval.
+    if "instrument_id" not in aliases.columns:
+        raise ValueError("alias rows have no instrument_id")
     for row in cast(Iterable[Any], aliases.itertuples(index=False)):
-        isin = str(row.isin)
+        key = _group_key(row)
         symbol = str(row.symbol)
         from_date = _as_date(getattr(row, "from_date", None))
         to_date = _as_date(getattr(row, "to_date", None))
         alias = AliasSpec(symbol=symbol, from_date=from_date, to_date=to_date, exchange=_row_text(row, "exchange"))
-        if alias not in by_isin.setdefault(isin, []):
-            by_isin[isin].append(alias)
-        drops.setdefault(isin, []).append(_as_date(getattr(row, "member_to", None)))
-        symbol_isin[symbol] = isin
+        if alias not in by_key.setdefault(key, []):
+            by_key[key].append(alias)
+        drops.setdefault(key, []).append(_as_date(getattr(row, "member_to", None)))
+        # A ticker can move from one instrument to another. The last row
+        # selects which group a bare symbol joins. Both groups keep the alias.
+        symbol_key[symbol] = key
 
     groups: list[InstrumentGroup] = []
-    seen_isins: set[str] = set()
+    seen: set[str] = set()
     for symbol in wanted:
-        isin = symbol_isin.get(symbol)
-        if isin is None:
+        key = symbol_key.get(symbol)
+        if key is None:
             groups.append(InstrumentGroup(aliases=(AliasSpec(symbol=symbol),)))
             continue
-        if isin in seen_isins:
+        if key in seen:
             continue
-        seen_isins.add(isin)
-        instrument_id = isin
-        if "instrument_id" in aliases.columns:
-            ids = aliases.loc[aliases["isin"].astype(str) == isin, "instrument_id"]
-            if len(ids):
-                instrument_id = str(ids.iloc[0])
+        seen.add(key)
         groups.append(
             InstrumentGroup(
-                aliases=tuple(by_isin[isin]),
-                member_to=final_drop(drops[isin]),
-                instrument_id=instrument_id,
+                aliases=tuple(by_key[key]),
+                member_to=final_drop(drops[key]),
+                instrument_id=key,
             )
         )
     return groups
+
+
+def _group_key(row) -> str:
+    """The instrument a membership row belongs to."""
+    raw = getattr(row, "instrument_id", None)
+    if _missing_date(raw):
+        raise ValueError(f"{row.symbol} has no instrument_id")
+    text = str(raw).strip()
+    if text == "" or text == "None":
+        raise ValueError(f"{row.symbol} has no instrument_id")
+    return text
 
 
 def final_drop(drops: list[date | None]) -> date | None:

@@ -10,6 +10,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/socket"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
+	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
 	"github.com/lhjnilsson/foreverbull/pkg/service/worker"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
@@ -70,6 +71,27 @@ func TestResultUnreadableErrorHidesTheEngineText(t *testing.T) {
 		"This is a problem in foreverbull, not in your algo. "+
 		"Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.", st.Message())
 	require.NotContains(t, st.Message(), "metric")
+}
+
+func TestGetResultMapsAMissingManifestToTheReportSentence(t *testing.T) {
+	logs := captureRunLog(t)
+	raw := errors.New("POSTGRES_URL is not set")
+	err := getResultError("exec-1", &engine.ResultUnread{Err: fmt.Errorf("execution exec-1: the manifest could not be read: %w", raw)})
+	st, ok := status.FromError(err)
+	require.True(t, ok)
+	require.Equal(t, codes.FailedPrecondition, st.Code())
+	require.Equal(t, resultUnreadable, st.Message())
+	require.NotContains(t, st.Message(), "POSTGRES_URL")
+	require.Contains(t, logs.String(), "POSTGRES_URL is not set")
+
+	err = getResultError("exec-1", status.Error(codes.Internal,
+		engineResultErrorTag+"execution exec-1: the result request has no manifest, so the result was not stored"))
+	st, ok = status.FromError(err)
+	require.True(t, ok)
+	require.Equal(t, codes.FailedPrecondition, st.Code())
+	require.Equal(t, resultUnreadable, st.Message())
+	require.NotContains(t, st.Message(), "no manifest")
+	require.Contains(t, logs.String(), "no manifest")
 }
 
 // A stop Zipline names is passed on as written. Every other stop is classified,

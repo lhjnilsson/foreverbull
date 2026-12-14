@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from protobuf.wkt.google.protobuf.timestamp_pb import Timestamp
 
 
-_AssetFields: TypeAlias = Literal["symbol", "name", "ISIN"]
+_AssetFields: TypeAlias = Literal["symbol", "name", "ISIN", "instrument_id", "symbol_on_day"]
 
 class Asset(Message[_AssetFields]):
     """
@@ -38,9 +38,23 @@ class Asset(Message[_AssetFields]):
             ```proto
             string ISIN = 3;
             ```
+        instrument_id:
+            instrument_id is the security-master id. Empty on a message stored
+            before it existed. symbol stays the bundle ticker.
+
+            ```proto
+            string instrument_id = 4;
+            ```
+        symbol_on_day:
+            symbol_on_day is the ticker on the session, which can differ from
+            symbol after a rename.
+
+            ```proto
+            string symbol_on_day = 5;
+            ```
     """
 
-    __slots__ = ("symbol", "name", "ISIN")
+    __slots__ = ("symbol", "name", "ISIN", "instrument_id", "symbol_on_day")
 
     if TYPE_CHECKING:
 
@@ -50,12 +64,16 @@ class Asset(Message[_AssetFields]):
             symbol: str = "",
             name: str = "",
             ISIN: str = "",
+            instrument_id: str = "",
+            symbol_on_day: str = "",
         ) -> None:
             pass
 
         symbol: str
         name: str
         ISIN: str
+        instrument_id: str
+        symbol_on_day: str
 
 _OHLCFields: TypeAlias = Literal["symbol", "timestamp", "open", "high", "low", "close", "volume"]
 
@@ -121,7 +139,7 @@ class OHLC(Message[_OHLCFields]):
         close: float
         volume: int
 
-_PositionFields: TypeAlias = Literal["symbol", "amount", "cost_basis", "last_sale_price", "last_sale_date", "isin"]
+_PositionFields: TypeAlias = Literal["symbol", "amount", "cost_basis", "last_sale_price", "last_sale_date", "isin", "instrument_id", "symbol_on_day"]
 
 class Position(Message[_PositionFields]):
     """
@@ -154,9 +172,17 @@ class Position(Message[_PositionFields]):
             ```proto
             string isin = 6;
             ```
+        instrument_id:
+            ```proto
+            string instrument_id = 7;
+            ```
+        symbol_on_day:
+            ```proto
+            string symbol_on_day = 8;
+            ```
     """
 
-    __slots__ = ("symbol", "amount", "cost_basis", "last_sale_price", "last_sale_date", "isin")
+    __slots__ = ("symbol", "amount", "cost_basis", "last_sale_price", "last_sale_date", "isin", "instrument_id", "symbol_on_day")
 
     if TYPE_CHECKING:
 
@@ -169,6 +195,8 @@ class Position(Message[_PositionFields]):
             last_sale_price: float = 0,
             last_sale_date: Timestamp | None = None,
             isin: str = "",
+            instrument_id: str = "",
+            symbol_on_day: str = "",
         ) -> None:
             pass
 
@@ -178,6 +206,8 @@ class Position(Message[_PositionFields]):
         last_sale_price: float
         last_sale_date: Timestamp | None
         isin: str
+        instrument_id: str
+        symbol_on_day: str
 
 _PortfolioFields: TypeAlias = Literal["timestamp", "cash_flow", "starting_cash", "portfolio_value", "pnl", "returns", "cash", "positions_value", "positions_exposure", "positions"]
 
@@ -261,7 +291,7 @@ class Portfolio(Message[_PortfolioFields]):
         positions_exposure: float
         positions: list[Position]
 
-_OrderFields: TypeAlias = Literal["symbol", "amount", "type", "time_in_force", "intent", "isin", "limit_price", "status", "filled_amount", "average_price", "reject_reason", "broker_order_id"]
+_OrderFields: TypeAlias = Literal["symbol", "amount", "type", "time_in_force", "intent", "isin", "limit_price", "status", "filled_amount", "average_price", "reject_reason", "broker_order_id", "instrument_id", "symbol_on_day"]
 
 class Order(Message[_OrderFields]):
     """
@@ -318,9 +348,17 @@ class Order(Message[_OrderFields]):
             ```proto
             string broker_order_id = 12;
             ```
+        instrument_id:
+            ```proto
+            string instrument_id = 13;
+            ```
+        symbol_on_day:
+            ```proto
+            string symbol_on_day = 14;
+            ```
     """
 
-    __slots__ = ("symbol", "amount", "type", "time_in_force", "intent", "isin", "limit_price", "status", "filled_amount", "average_price", "reject_reason", "broker_order_id")
+    __slots__ = ("symbol", "amount", "type", "time_in_force", "intent", "isin", "limit_price", "status", "filled_amount", "average_price", "reject_reason", "broker_order_id", "instrument_id", "symbol_on_day")
 
     if TYPE_CHECKING:
 
@@ -339,6 +377,8 @@ class Order(Message[_OrderFields]):
             average_price: float = 0,
             reject_reason: str = "",
             broker_order_id: str = "",
+            instrument_id: str = "",
+            symbol_on_day: str = "",
         ) -> None:
             pass
 
@@ -354,6 +394,8 @@ class Order(Message[_OrderFields]):
         average_price: float
         reject_reason: str
         broker_order_id: str
+        instrument_id: str
+        symbol_on_day: str
 
 class OrderType(Enum):
     """
@@ -472,7 +514,7 @@ class OrderStatus(Enum):
 
 
 _DESC = file_desc(
-    b'\n\'foreverbull/finance/v1/marketdata.proto\x12\x16foreverbull.finance.v1\x1a\x1fgoogle/protobuf/timestamp.proto"G\n\x05Asset\x12\x16\n\x06symbol\x18\x01 \x01(\tR\x06symbol\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n\x04ISIN\x18\x03 \x01(\tR\x04ISIN"\xc0\x01\n\x04OHLC\x12\x16\n\x06symbol\x18\x01 \x01(\tR\x06symbol\x128\n\ttimestamp\x18\x02 \x01(\x0b2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x12\n\x04open\x18\x03 \x01(\x01R\x04open\x12\x12\n\x04high\x18\x04 \x01(\x01R\x04high\x12\x10\n\x03low\x18\x05 \x01(\x01R\x03low\x12\x14\n\x05close\x18\x06 \x01(\x01R\x05close\x12\x16\n\x06volume\x18\x07 \x01(\x04R\x06volume"\xd7\x01\n\x08Position\x12\x16\n\x06symbol\x18\x01 \x01(\tR\x06symbol\x12\x16\n\x06amount\x18\x02 \x01(\x05R\x06amount\x12\x1d\n\ncost_basis\x18\x03 \x01(\x01R\tcostBasis\x12&\n\x0flast_sale_price\x18\x04 \x01(\x01R\rlastSalePrice\x12@\n\x0elast_sale_date\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0clastSaleDate\x12\x12\n\x04isin\x18\x06 \x01(\tR\x04isin"\x88\x03\n\tPortfolio\x128\n\ttimestamp\x18\x01 \x01(\x0b2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x1b\n\tcash_flow\x18\x02 \x01(\x01R\x08cashFlow\x12#\n\rstarting_cash\x18\x03 \x01(\x01R\x0cstartingCash\x12\'\n\x0fportfolio_value\x18\x04 \x01(\x01R\x0eportfolioValue\x12\x10\n\x03pnl\x18\x05 \x01(\x01R\x03pnl\x12\x18\n\x07returns\x18\x06 \x01(\x01R\x07returns\x12\x12\n\x04cash\x18\x07 \x01(\x01R\x04cash\x12\'\n\x0fpositions_value\x18\x08 \x01(\x01R\x0epositionsValue\x12-\n\x12positions_exposure\x18\t \x01(\x01R\x11positionsExposure\x12>\n\tpositions\x18\n \x03(\x0b2 .foreverbull.finance.v1.PositionR\tpositions"\x80\x04\n\x05Order\x12\x16\n\x06symbol\x18\x01 \x01(\tR\x06symbol\x12\x16\n\x06amount\x18\x02 \x01(\x05R\x06amount\x125\n\x04type\x18\x03 \x01(\x0e2!.foreverbull.finance.v1.OrderTypeR\x04type\x12G\n\rtime_in_force\x18\x04 \x01(\x0e2#.foreverbull.finance.v1.TimeInForceR\x0btimeInForce\x12>\n\x06intent\x18\x05 \x01(\x0e2&.foreverbull.finance.v1.PositionIntentR\x06intent\x12\x12\n\x04isin\x18\x06 \x01(\tR\x04isin\x12\x1f\n\x0blimit_price\x18\x07 \x01(\x01R\nlimitPrice\x12;\n\x06status\x18\x08 \x01(\x0e2#.foreverbull.finance.v1.OrderStatusR\x06status\x12#\n\rfilled_amount\x18\t \x01(\x05R\x0cfilledAmount\x12#\n\raverage_price\x18\n \x01(\x01R\x0caveragePrice\x12#\n\rreject_reason\x18\x0b \x01(\tR\x0crejectReason\x12&\n\x0fbroker_order_id\x18\x0c \x01(\tR\rbrokerOrderId*T\n\tOrderType\x12\x1a\n\x16ORDER_TYPE_UNSPECIFIED\x10\x00\x12\x15\n\x11ORDER_TYPE_MARKET\x10\x01\x12\x14\n\x10ORDER_TYPE_LIMIT\x10\x02*C\n\x0bTimeInForce\x12\x1d\n\x19TIME_IN_FORCE_UNSPECIFIED\x10\x00\x12\x15\n\x11TIME_IN_FORCE_DAY\x10\x01*\xb9\x01\n\x0ePositionIntent\x12\x1f\n\x1bPOSITION_INTENT_UNSPECIFIED\x10\x00\x12\x1f\n\x1bPOSITION_INTENT_BUY_TO_OPEN\x10\x01\x12!\n\x1dPOSITION_INTENT_SELL_TO_CLOSE\x10\x02\x12 \n\x1cPOSITION_INTENT_BUY_TO_CLOSE\x10\x03\x12 \n\x1cPOSITION_INTENT_SELL_TO_OPEN\x10\x04*\x9d\x01\n\x0bOrderStatus\x12\x1c\n\x18ORDER_STATUS_UNSPECIFIED\x10\x00\x12\x19\n\x15ORDER_STATUS_ACCEPTED\x10\x01\x12\x19\n\x15ORDER_STATUS_REJECTED\x10\x02\x12\x17\n\x13ORDER_STATUS_FILLED\x10\x03\x12!\n\x1dORDER_STATUS_PARTIALLY_FILLED\x10\x04B2Z0github.com/lhjnilsson/foreverbull/pkg/pb/financeb\x06proto3',
+    b'\n\'foreverbull/finance/v1/marketdata.proto\x12\x16foreverbull.finance.v1\x1a\x1fgoogle/protobuf/timestamp.proto"\x90\x01\n\x05Asset\x12\x16\n\x06symbol\x18\x01 \x01(\tR\x06symbol\x12\x12\n\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n\x04ISIN\x18\x03 \x01(\tR\x04ISIN\x12#\n\rinstrument_id\x18\x04 \x01(\tR\x0cinstrumentId\x12"\n\rsymbol_on_day\x18\x05 \x01(\tR\x0bsymbolOnDay"\xc0\x01\n\x04OHLC\x12\x16\n\x06symbol\x18\x01 \x01(\tR\x06symbol\x128\n\ttimestamp\x18\x02 \x01(\x0b2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x12\n\x04open\x18\x03 \x01(\x01R\x04open\x12\x12\n\x04high\x18\x04 \x01(\x01R\x04high\x12\x10\n\x03low\x18\x05 \x01(\x01R\x03low\x12\x14\n\x05close\x18\x06 \x01(\x01R\x05close\x12\x16\n\x06volume\x18\x07 \x01(\x04R\x06volume"\xa0\x02\n\x08Position\x12\x16\n\x06symbol\x18\x01 \x01(\tR\x06symbol\x12\x16\n\x06amount\x18\x02 \x01(\x05R\x06amount\x12\x1d\n\ncost_basis\x18\x03 \x01(\x01R\tcostBasis\x12&\n\x0flast_sale_price\x18\x04 \x01(\x01R\rlastSalePrice\x12@\n\x0elast_sale_date\x18\x05 \x01(\x0b2\x1a.google.protobuf.TimestampR\x0clastSaleDate\x12\x12\n\x04isin\x18\x06 \x01(\tR\x04isin\x12#\n\rinstrument_id\x18\x07 \x01(\tR\x0cinstrumentId\x12"\n\rsymbol_on_day\x18\x08 \x01(\tR\x0bsymbolOnDay"\x88\x03\n\tPortfolio\x128\n\ttimestamp\x18\x01 \x01(\x0b2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x1b\n\tcash_flow\x18\x02 \x01(\x01R\x08cashFlow\x12#\n\rstarting_cash\x18\x03 \x01(\x01R\x0cstartingCash\x12\'\n\x0fportfolio_value\x18\x04 \x01(\x01R\x0eportfolioValue\x12\x10\n\x03pnl\x18\x05 \x01(\x01R\x03pnl\x12\x18\n\x07returns\x18\x06 \x01(\x01R\x07returns\x12\x12\n\x04cash\x18\x07 \x01(\x01R\x04cash\x12\'\n\x0fpositions_value\x18\x08 \x01(\x01R\x0epositionsValue\x12-\n\x12positions_exposure\x18\t \x01(\x01R\x11positionsExposure\x12>\n\tpositions\x18\n \x03(\x0b2 .foreverbull.finance.v1.PositionR\tpositions"\xc9\x04\n\x05Order\x12\x16\n\x06symbol\x18\x01 \x01(\tR\x06symbol\x12\x16\n\x06amount\x18\x02 \x01(\x05R\x06amount\x125\n\x04type\x18\x03 \x01(\x0e2!.foreverbull.finance.v1.OrderTypeR\x04type\x12G\n\rtime_in_force\x18\x04 \x01(\x0e2#.foreverbull.finance.v1.TimeInForceR\x0btimeInForce\x12>\n\x06intent\x18\x05 \x01(\x0e2&.foreverbull.finance.v1.PositionIntentR\x06intent\x12\x12\n\x04isin\x18\x06 \x01(\tR\x04isin\x12\x1f\n\x0blimit_price\x18\x07 \x01(\x01R\nlimitPrice\x12;\n\x06status\x18\x08 \x01(\x0e2#.foreverbull.finance.v1.OrderStatusR\x06status\x12#\n\rfilled_amount\x18\t \x01(\x05R\x0cfilledAmount\x12#\n\raverage_price\x18\n \x01(\x01R\x0caveragePrice\x12#\n\rreject_reason\x18\x0b \x01(\tR\x0crejectReason\x12&\n\x0fbroker_order_id\x18\x0c \x01(\tR\rbrokerOrderId\x12#\n\rinstrument_id\x18\r \x01(\tR\x0cinstrumentId\x12"\n\rsymbol_on_day\x18\x0e \x01(\tR\x0bsymbolOnDay*T\n\tOrderType\x12\x1a\n\x16ORDER_TYPE_UNSPECIFIED\x10\x00\x12\x15\n\x11ORDER_TYPE_MARKET\x10\x01\x12\x14\n\x10ORDER_TYPE_LIMIT\x10\x02*C\n\x0bTimeInForce\x12\x1d\n\x19TIME_IN_FORCE_UNSPECIFIED\x10\x00\x12\x15\n\x11TIME_IN_FORCE_DAY\x10\x01*\xb9\x01\n\x0ePositionIntent\x12\x1f\n\x1bPOSITION_INTENT_UNSPECIFIED\x10\x00\x12\x1f\n\x1bPOSITION_INTENT_BUY_TO_OPEN\x10\x01\x12!\n\x1dPOSITION_INTENT_SELL_TO_CLOSE\x10\x02\x12 \n\x1cPOSITION_INTENT_BUY_TO_CLOSE\x10\x03\x12 \n\x1cPOSITION_INTENT_SELL_TO_OPEN\x10\x04*\x9d\x01\n\x0bOrderStatus\x12\x1c\n\x18ORDER_STATUS_UNSPECIFIED\x10\x00\x12\x19\n\x15ORDER_STATUS_ACCEPTED\x10\x01\x12\x19\n\x15ORDER_STATUS_REJECTED\x10\x02\x12\x17\n\x13ORDER_STATUS_FILLED\x10\x03\x12!\n\x1dORDER_STATUS_PARTIALLY_FILLED\x10\x04B2Z0github.com/lhjnilsson/foreverbull/pkg/pb/financeb\x06proto3',
     [
         timestamp_pb.desc(),
     ],
