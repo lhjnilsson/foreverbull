@@ -1,0 +1,18 @@
+{
+  "description": "Sid order is the sorted symbol list, and the first symbol of an instrument keeps the sid. FB and META are one instrument. SPY is the benchmark and is not in the asset list.",
+  "assets": ["META", "AAPL", "FB", "BRK-B"],
+  "benchmark": "SPY",
+  "instruments": {
+    "AAPL": "ins_aapl",
+    "BRK-B": "ins_brk",
+    "FB": "ins_meta",
+    "META": "ins_meta",
+    "SPY": "ins_spy"
+  },
+  "sids": {
+    "0": "ins_aapl",
+    "1": "ins_brk",
+    "2": "ins_meta",
+    "3": "ins_spy"
+  }
+}

@@ -235,5 +235,11 @@ func createRunTables(ctx context.Context, conn *pgxpool.Pool) error {
 	if err := MigrateExecutionProvider(ctx, conn); err != nil {
 		return err
 	}
-	return MigrateExecutionPeriod(ctx, conn)
+	if err := MigrateExecutionPeriod(ctx, conn); err != nil {
+		return err
+	}
+	if err := securitymaster.PointProviderSymbols(ctx, conn); err != nil {
+		return err
+	}
+	return BackfillManifests(ctx, conn)
 }

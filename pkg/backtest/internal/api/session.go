@@ -151,6 +151,13 @@ func (s *grpcSessionServer) CreateExecution(ctx context.Context, req *servicePb.
 	execution, err := executions.Create(ctx, &e, executionFunctionsFromAlgorithm(req.GetAlgorithm()))
 	if err != nil {
 		log.Error().Err(err).Msg("error creating execution")
+		var missing *repository.NoRecordError
+		if errors.As(err, &missing) && len(missing.Symbols) > 0 {
+			return nil, status.Error(codes.FailedPrecondition, usercopy.NoSecurityRecord(missing.Backtest, missing.Symbols))
+		}
+		if errors.As(err, &missing) {
+			return nil, status.Error(codes.FailedPrecondition, usercopy.RunManifestFailed(stored.GetName()))
+		}
 		return nil, fmt.Errorf("error creating execution: %w", err)
 	}
 

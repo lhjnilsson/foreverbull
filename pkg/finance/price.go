@@ -4,8 +4,30 @@ import (
 	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/mapping"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 )
+
+// FormatProviderSymbol is the ticker provider is asked for. ticker is the
+// stored dash form of a share class, or a plain ticker. An empty mic is
+// the US composite. A joined ticker is not split.
+func FormatProviderSymbol(provider, ticker, mic string) (string, error) {
+	return mapping.FormatProvider(provider, ticker, mic)
+}
+
+// ProviderSpelling is the symbol provider is asked for. hints are the
+// instrument's ticker identifiers and provider_symbol values. A hint is
+// used only when it is the same folded ticker. mic is the listing MIC;
+// an empty MIC is the US composite.
+func ProviderSpelling(provider, symbol, mic string, hints []string) (string, error) {
+	return mapping.Spell(provider, symbol, mic, hints)
+}
+
+// CanonicalTicker is the one stored spelling of ticker. A separated share
+// class is the dash form. A joined ticker is unchanged.
+func CanonicalTicker(ticker string) string {
+	return mapping.CanonicalTicker(ticker)
+}
 
 // ValidatePriceSource checks a backtest price source before download.
 // yahoo and stooq only check the name. alpaca resolves a profile from the

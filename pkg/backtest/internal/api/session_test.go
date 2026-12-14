@@ -197,8 +197,63 @@ func (s *SessionTest) TestCreateExecutionRefusesALondonListing() {
 	s.Zero(executions)
 }
 
+func testISIN(symbol string) string {
+	switch symbol {
+	case "AAPL":
+		return "US0378331005"
+	case "SPY":
+		return "US78462F1030"
+	case "VOD.L":
+		return "GB00BH4HKS39"
+	default:
+		return "US0000000001"
+	}
+}
+
+func (s *SessionTest) seedSymbol(symbol, isin, name string) {
+	s.T().Helper()
+	ctx := context.Background()
+	_, err := s.conn.Exec(ctx, `
+		INSERT INTO instrument (id, isin, name) VALUES ($1, $1, $2)
+		ON CONFLICT (id) DO NOTHING`, isin, name)
+	s.Require().NoError(err)
+	_, err = s.conn.Exec(ctx, `
+		INSERT INTO listing (instrument_id, market, currency, valid_from)
+		SELECT $1, 'US', 'USD', '2010-01-01'
+		 WHERE NOT EXISTS (SELECT 1 FROM listing WHERE instrument_id = $1)`, isin)
+	s.Require().NoError(err)
+	_, err = s.conn.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		SELECT $1, 'ticker', 'US', $2, '2010-01-01', 'migration', '2010-01-02'
+		 WHERE NOT EXISTS (
+			SELECT 1 FROM instrument_identifier
+			 WHERE instrument_id = $1 AND scheme = 'ticker' AND superseded_at IS NULL)`, isin, symbol)
+	s.Require().NoError(err)
+	// A stored spelling is the one the manifest keeps. An exchange suffix
+	// such as VOD.L is not rewritten into a US provider code.
+	if !strings.Contains(symbol, ".") {
+		return
+	}
+	_, err = s.conn.Exec(ctx, `
+		INSERT INTO provider_symbol (instrument_id, listing_id, provider, symbol, from_date, evidence)
+		SELECT l.instrument_id, l.id, p.provider, $2, '2010-01-01', 'migration'
+		  FROM listing l
+		 CROSS JOIN (VALUES ('yahoo'), ('stooq'), ('alpaca'), ('openfigi')) AS p(provider)
+		 WHERE l.instrument_id = $1
+		   AND NOT EXISTS (
+			SELECT 1 FROM provider_symbol s
+			 WHERE s.instrument_id = l.instrument_id AND s.provider = p.provider
+			   AND s.from_date = '2010-01-01')`, isin, symbol)
+	s.Require().NoError(err)
+}
+
 func (s *SessionTest) legacySession(name string, assets ...string) (servicePb.SessionServicerClient, *backtest.Session) {
 	s.T().Helper()
+	s.seedSymbol("SPY", testISIN("SPY"), "SPDR S&P 500")
+	for _, symbol := range assets {
+		s.seedSymbol(symbol, testISIN(symbol), symbol)
+	}
 	items := make([]*backtest.Backtest_Period_Asset, len(assets))
 	for i, symbol := range assets {
 		items[i] = &backtest.Backtest_Period_Asset{Symbol: symbol, Enabled: true}
