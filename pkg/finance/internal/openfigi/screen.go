@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 	"github.com/rs/zerolog/log"
@@ -36,7 +37,8 @@ type Charts interface {
 }
 
 // Screen is the create-time check. A disagreement is the sentence the
-// user sees. Nothing else is stored by the screen; the observation is.
+// user sees. An accepted file ticker is stored, with its listing date,
+// so a later run can name the instrument. The observation is stored too.
 type Screen struct {
 	resolver *Resolver
 	charts   Charts
@@ -490,13 +492,27 @@ func (s *Screen) agree(ctx context.Context, backtest, yahooSymbol, fileSymbol, i
 		}
 		return errors.New(usercopy.NameDisagreement(backtest, yahooSymbol, chart.Name, id.Name, role, fileSymbol, id.Ticker))
 	}
-	if window == nil {
-		return nil
-	}
-	if !ListedOnOrBefore(chart.ListedOn, *window) {
+	if window != nil && !ListedOnOrBefore(chart.ListedOn, *window) {
 		return errors.New(usercopy.ListedAfterWindow(backtest, yahooSymbol, dateOnly(chart.ListedOn).Format(time.DateOnly), dateOnly(*window).Format(time.DateOnly)))
 	}
+	s.noteFileTicker(ctx, fileSymbol, isin, id, chart.ListedOn)
 	return nil
+}
+
+// noteFileTicker remembers a file ticker the screen accepted. Holdings
+// already have an instrument from their ISIN. The create transaction
+// writes the remembered tickers only after every symbol is accepted.
+func (s *Screen) noteFileTicker(ctx context.Context, fileSymbol, isin string, id Identity, listed time.Time) {
+	if strings.TrimSpace(isin) != "" || s == nil {
+		return
+	}
+	securitymaster.NoteAccepted(ctx, securitymaster.ScreenedTicker{
+		Symbol:         fileSymbol,
+		Name:           id.Name,
+		ShareClassFIGI: id.ShareClassFIGI,
+		CompositeFIGI:  id.CompositeFIGI,
+		ListedOn:       listed,
+	})
 }
 
 func (s *Screen) readChart(ctx context.Context, symbol string) (ChartMeta, error) {

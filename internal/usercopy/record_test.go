@@ -42,3 +42,12 @@ func TestRunManifestFailed(t *testing.T) {
 	require.NotContains(t, RunManifestFailed("demo"), "MIC")
 	require.NotContains(t, RunManifestFailed("demo"), "provider symbol")
 }
+
+func TestScreenedSentences(t *testing.T) {
+	require.Equal(t,
+		"Couldn't create backtest 'demo': foreverbull already has AAPL recorded as a different stock. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		ScreenedConflict("demo", "AAPL"))
+	require.Equal(t,
+		"Couldn't create backtest 'demo': foreverbull couldn't save its record of AAPL. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		ScreenedStore("demo", "AAPL"))
+}
