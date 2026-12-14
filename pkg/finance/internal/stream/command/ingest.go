@@ -211,8 +211,14 @@ func invalidProviderTickerError(provider, symbol string) error {
 func ingestSymbol(ctx context.Context, ohlc *repository.OHLC, bars supplier.Marketdata,
 	provider, symbol string, start time.Time, end *time.Time,
 ) error {
-	err := ohlc.SyncSource(ctx, provider, symbol, start, end, func(from time.Time, to *time.Time) ([]*pb.OHLC, error) {
-		return getOHLC(ctx, bars, symbol, from, to)
+	// Bars stay under the folded name. The provider is asked for the
+	// spelling of that name, not the folded form.
+	asked, err := marketdata.Spell(provider, symbol)
+	if err != nil {
+		return err
+	}
+	err = ohlc.SyncSource(ctx, provider, asked, start, end, func(from time.Time, to *time.Time) ([]*pb.OHLC, error) {
+		return getOHLC(ctx, bars, asked, from, to)
 	}, bars)
 	return logStoreError(err, "store bars")
 }

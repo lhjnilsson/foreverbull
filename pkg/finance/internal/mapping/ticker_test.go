@@ -76,33 +76,22 @@ func TestLaterCandidatesFollowAliasesThenSearch(t *testing.T) {
 	require.Empty(t, LaterCandidates("US30303M1027", "FB", []string{"FB"}, nil))
 }
 
-func TestJoinedTickerComesFromTheISINListing(t *testing.T) {
+func TestJoinedTickerIsNotSplit(t *testing.T) {
 	t.Parallel()
-	classes := NewClasses()
-	// No company list: BRKB is unchanged until a listing or a provider
-	// symbol for that ISIN is the separated spelling.
-	require.Equal(t, "BRKB", FormatYahoo(classes, "BRKB"))
-	require.Equal(t, "BRKB", FormatAlpaca(classes, "BRKB"))
+	require.Equal(t, "BRKB", FormatYahoo("BRKB"))
+	require.Equal(t, "BRKB", FormatAlpaca("BRKB"))
+	require.Equal(t, "BFB", FormatYahoo("BFB"))
+	require.Equal(t, "META", FormatYahoo("META"))
 
-	classes.LearnIfJoined("BRKB", []string{"AAPL", "BRK-B"})
-	classes.LearnIfJoined("BFB", []string{"BF.B"})
-	classes.LearnIfJoined("META", []string{"META"})
-	classes.LearnIfJoined("NVDA", []string{"NVDA"})
-	classes.LearnIfJoined("PARA", []string{"PARA"})
-
-	require.Equal(t, "BRK-B", FormatYahoo(classes, "BRKB"))
-	require.Equal(t, "BRK.B", FormatAlpaca(classes, "brkb"))
-	require.Equal(t, "BF-B", FormatYahoo(classes, "BFB"))
-	require.Equal(t, "META", FormatYahoo(classes, "META"))
-	require.Equal(t, "NVDA", FormatYahoo(classes, "NVDA"))
-	require.Equal(t, "PARA", FormatYahoo(classes, "PARA"))
-
-	code, canonical, err := FormatStooq(classes, "BRKB", "us")
+	code, canonical, err := FormatStooq("BRKB", "us")
 	require.NoError(t, err)
-	require.Equal(t, "brk-b.us", code)
+	require.Equal(t, "brkb.us", code)
 	require.Equal(t, "BRKB", canonical)
 
-	// Every spelling is one stored name, so the bars are one row.
+	require.Equal(t, "BRK-B", FormatYahoo("BRK.B"))
+	require.Equal(t, "BRK.B", FormatAlpaca("BRK-B"))
+
+	// Separated spellings store as the folded name. A joined ticker is that name.
 	require.Equal(t, "BRKB", Stored("BRK.B"))
 	require.Equal(t, "BRKB", Stored("BRK-B"))
 	require.Equal(t, "BRKB", Stored("BRK/B"))

@@ -149,8 +149,8 @@ func (test *BacktestCommandTest) TestDownloadFinancialDataRefusesOverTheSymbolCa
 
 // A stored universe can hold a share class under several spellings (ETF
 // holdings keep their own names). The count in the sentence is the stored
-// one: the benchmark, 10,000 assets and BRK.B, BRK-B and BRKB are 10,002
-// symbols, not 10,004.
+// one folded name: the benchmark, 10,000 assets, and BRKB (from BRK.B,
+// BRK-B and BRKB) are 10,002 symbols, not 10,004.
 func (test *BacktestCommandTest) TestDownloadFinancialDataOverCapCountsShareClassSpellingsOnce() {
 	assets := capAssets(finance.MaxDownloadSymbols)
 	for _, spelling := range []string{"BRK.B", "BRK-B", "BRKB"} {

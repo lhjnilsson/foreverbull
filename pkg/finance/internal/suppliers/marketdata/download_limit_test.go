@@ -16,6 +16,7 @@ func TestDownloadSymbolCountCountsRepeatsOnce(t *testing.T) {
 // is not a share class.
 func TestDownloadSymbolCountCountsShareClassSpellingsOnce(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, 1, DownloadSymbolCount([]string{"BRK.B", "BRK-B", "BRKB"}))
+	require.Equal(t, 1, DownloadSymbolCount([]string{"BRK.B", "BRK-B", "BRK/B"}))
+	require.Equal(t, 1, DownloadSymbolCount([]string{"BRK.B", "BRKB"}))
 	require.Equal(t, 3, DownloadSymbolCount([]string{"BRK.B", "AAPL", "BRKB", "VOD.L"}))
 }

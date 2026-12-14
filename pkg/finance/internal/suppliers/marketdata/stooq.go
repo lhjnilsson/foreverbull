@@ -127,8 +127,6 @@ type StooqClient struct {
 	exchange string
 	// now replaces the clock, so tests can fix today's session.
 	now func() time.Time
-	// classes is shared with Yahoo when the broker built this client.
-	classes *mapping.Classes
 }
 
 // StooqOption configures a StooqClient.
@@ -318,11 +316,23 @@ func (c *StooqClient) resolveSymbol(symbol string) (code, canonical string, err 
 	if mapped, ok := c.toStooq[upper]; ok {
 		return mapped, upper, nil
 	}
-	code, canonical, err = mapping.FormatStooq(c.classes, symbol, c.exchange)
+	// The file map missed. The formatter is the only spelling. A class
+	// taught earlier is not consulted, and a joined ticker is not split.
+	code, err = mapping.FormatProvider("stooq", symbol, "")
 	if err != nil {
 		return "", "", stooqMapErr(err)
 	}
-	return code, canonical, nil
+	return code, stooqCanonical(symbol), nil
+}
+
+// stooqCanonical is the name stored on a bar. A US code (xyz.us) keeps the
+// root. Anything else, including a share class, keeps the asked ticker.
+func stooqCanonical(symbol string) string {
+	upper := strings.ToUpper(symbol)
+	if i := strings.LastIndexByte(upper, '.'); i > 0 && upper[i+1:] == "US" {
+		return upper[:i]
+	}
+	return upper
 }
 
 // stooqMapErr turns a mapping-layer refusal into the sentence this client shows.

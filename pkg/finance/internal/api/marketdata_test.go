@@ -276,7 +276,7 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataStoresNothingWhenABarIsRe
 // symbol with its days, under the asked symbol, after one retry. Nothing is
 // stored and no later ticker is tried: the ticker has bars, with a gap.
 func (suite *MarketdataTest) TestDownloadHistoricalDataFailsOnAMissingPriceInside() {
-	suite.marketdata.On("GetAsset", mock.Anything, "BRKB").Return(&pb.Asset{Symbol: "BRK-B", Name: "Berkshire Hathaway"}, nil)
+	suite.marketdata.On("GetAsset", mock.Anything, "BRK-B").Return(&pb.Asset{Symbol: "BRK-B", Name: "Berkshire Hathaway"}, nil)
 	suite.marketdata.On("GetOHLC", mock.Anything, "BRK-B", mock.Anything, mock.Anything).Return(nil, &marketdata.MissingPriceError{
 		Provider: "yahoo", Symbol: "BRK-B", Days: []time.Time{mustTime("2024-02-14"), mustTime("2024-02-20")},
 	}).Twice()
@@ -1495,7 +1495,35 @@ func (suite *MarketdataTest) TestGetOHLCReadsStoredBars() {
 	suite.InDelta(102, rsp.Bars[1].Close, 0.0001)
 }
 
-// GetOHLC for BRK.B reads the bars stored as BRKB.
+// An ISIN-backed holding stored as BRKB is asked of Yahoo as BRK-B.
+// A request for BRKB would be Yahoo's recorded not-found.
+func (suite *MarketdataTest) TestDownloadOfAnIsinBackedBRKBHoldingRequestsBRKDashB() {
+	ctx := context.Background()
+	const isin = "US0846707026"
+	_, err := suite.pgx.Exec(ctx, `INSERT INTO instrument (id, isin, name) VALUES ($1, $1, 'Berkshire Hathaway')`, isin)
+	suite.Require().NoError(err)
+	_, err = suite.pgx.Exec(ctx, `
+		INSERT INTO asset_symbol (isin, symbol, from_date)
+		VALUES ($1, 'BRKB', '2010-01-01')`, isin)
+	suite.Require().NoError(err)
+	suite.marketdata.On("SearchAsset", mock.Anything, isin).Return([]*pb.Asset{{
+		Symbol: "BRK/B", Name: "Berkshire Hathaway Inc.", ISIN: isin,
+	}}, nil)
+	suite.marketdata.On("GetAsset", mock.Anything, "BRK-B").Return(&pb.Asset{
+		Symbol: "BRK-B", Name: "Berkshire Hathaway Inc.", ISIN: isin,
+	}, nil)
+	suite.marketdata.On("GetOHLC", mock.Anything, "BRKB", mock.Anything, mock.Anything).
+		Return(nil, yahooNotFound("BRKB")).Maybe()
+	suite.marketdata.On("GetOHLC", mock.Anything, "BRK-B", mock.Anything, mock.Anything).Return(oneBar(), nil)
+
+	msg := suite.downloadOne(ctx, "BRKB")
+	suite.Equal(servicePb.DownloadHistoricalDataResponse_STATUS_OK, msg.GetStatus(), msg.GetError())
+	suite.Equal([]string{"BRKB"}, suite.barSymbols(ctx))
+	suite.marketdata.AssertCalled(suite.T(), "GetOHLC", mock.Anything, "BRK-B", mock.Anything, mock.Anything)
+	suite.marketdata.AssertNotCalled(suite.T(), "GetOHLC", mock.Anything, "BRKB", mock.Anything, mock.Anything)
+}
+
+// GetOHLC for BRK.B reads the legacy bars stored as BRKB.
 func (suite *MarketdataTest) TestGetOHLCReadsShareClassUnderStoredName() {
 	ctx := context.Background()
 	assetRepo := repository.Asset{Conn: suite.pgx}

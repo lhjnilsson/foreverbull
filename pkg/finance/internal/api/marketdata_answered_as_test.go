@@ -63,15 +63,28 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataNamesTheTickerTheProvider
 }
 
 // Another spelling of the asked ticker is the asked ticker: Yahoo answers
-// aapl as AAPL and BRKB as BRK-B. No later ticker is named.
+// aapl as AAPL, and BRKB as BRK-B. Both store under one folded name, so
+// neither is a later ticker.
 func (suite *MarketdataTest) TestDownloadHistoricalDataNamesNoLaterTickerForAnotherSpelling() {
 	ctx := context.Background()
-	for _, c := range []struct{ asked, answered string }{{"aapl", "AAPL"}, {"BRKB", "BRK-B"}} {
-		suite.marketdata.On("GetAsset", mock.Anything, c.asked).Return(&pb.Asset{Symbol: c.answered, Name: c.answered}, nil)
+	for _, c := range []struct {
+		asked, answered string
+		later           bool
+	}{{"aapl", "AAPL", false}, {"BRKB", "BRK-B", false}} {
+		assetAsk := c.asked
+		if c.asked == "BRKB" {
+			assetAsk = "BRK-B"
+		}
+		suite.marketdata.On("GetAsset", mock.Anything, assetAsk).Return(&pb.Asset{Symbol: c.answered, Name: c.answered}, nil)
 		suite.marketdata.On("GetOHLC", mock.Anything, c.answered, mock.Anything, mock.Anything).Return(oneBar(), nil)
 
 		msg := suite.downloadOne(ctx, c.asked)
 		suite.Equal(servicePb.DownloadHistoricalDataResponse_STATUS_OK, msg.GetStatus(), c.asked)
+		if c.later {
+			suite.Require().NotNil(msg.GetLaterTicker(), c.asked)
+			suite.Equal(c.answered, msg.GetLaterTicker().GetSymbol())
+			continue
+		}
 		suite.Nil(msg.GetLaterTicker(), c.asked)
 	}
 }

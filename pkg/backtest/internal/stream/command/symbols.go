@@ -8,22 +8,12 @@ import (
 )
 
 // storeShareClassesOnce renames every spelling of a listed share class in a
-// universe file to its stored name (BRK.B, BRK-B and BRKB are BRKB; VOD.L
-// stays VOD.L), for the benchmark
+// universe file to its stored name (BRK.B, BRK-B and BRK/B are BRKB;
+// a joined BRKB stays BRKB; VOD.L stays VOD.L), for the benchmark
 // and each period's assets. Two spellings of one class in the same period
 // are one asset; if they disagree on enabled the file is refused rather
 // than guessed.
 func storeShareClassesOnce(item *backtest.Backtest) error {
-	originals := make([]string, 0, 1)
-	originals = append(originals, item.GetBenchmark())
-	for _, period := range item.GetPeriods() {
-		for _, asset := range period.GetAssets() {
-			originals = append(originals, asset.GetSymbol())
-		}
-	}
-	// Learn BRK.B before it is stored as BRKB. The provider is then asked
-	// for BRK-B, not BRKB.
-	finance.LearnShareClasses(originals...)
 	item.Benchmark = finance.StoredSymbol(item.GetBenchmark())
 	for _, period := range item.GetPeriods() {
 		assets := make([]*backtest.Backtest_Period_Asset, 0, len(period.GetAssets()))

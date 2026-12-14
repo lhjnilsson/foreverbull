@@ -5,49 +5,38 @@ import (
 )
 
 // parseShareClass reports a separated share class (BRK.B, BRK-B). A joined
-// iShares ticker is not one until a Classes has learned it. An exchange
-// suffix such as VOD.L is not one.
+// ticker is not one. An exchange suffix such as VOD.L is not one.
 func parseShareClass(symbol string) bool {
 	_, _, ok := mapping.ParseShareClass(symbol)
 	return ok
 }
 
-// StoredSymbol is the one name a share class is stored under. BRK.B, BRK-B,
-// BRK/B and BRK B all store as BRKB, which is also the joined iShares
-// ticker, so the spellings are one row. Any other symbol, including an
-// exchange suffix such as VOD.L, is returned exactly as typed.
+// Spell is the symbol provider is asked for. A folded name in the
+// evidence list is formatted. A joined name outside that list is asked
+// as stored.
+func Spell(provider, symbol string) (string, error) {
+	return mapping.Spell(provider, symbol, "", nil)
+}
+
+// StoredSymbol is the folded form of a separated share class. BRK.B,
+// BRK-B, BRK/B and BRK B all store as BRKB. A joined iShares ticker such
+// as BRKB is that name already and is not split. Any other symbol,
+// including an exchange suffix such as VOD.L, is returned as typed.
+// A provider is asked for the spelling on the instrument's ticker or
+// provider_symbol window, not this folded name.
 func StoredSymbol(symbol string) string {
 	return mapping.Stored(symbol)
 }
 
 // yahooSymbol is the ticker Yahoo knows a separated share class by.
-// A joined iShares ticker is unchanged until Classes has learned it.
+// A joined ticker is not split.
 func yahooSymbol(symbol string) string {
 	return mapping.Yahoo(symbol)
 }
 
-// LearnShareClasses teaches joined tickers from separated spellings such as
-// BRK.B. The broker's price clients read the same set.
-func LearnShareClasses(symbols ...string) {
-	mapping.Process().Learn(symbols...)
-}
-
-// LearnJoinedShareClass teaches asked when a provider symbol for its ISIN
-// is the separated spelling of that same ticker.
-func LearnJoinedShareClass(asked string, hits ...string) {
-	mapping.Process().LearnIfJoined(asked, hits)
-}
-
-// JoinedShareClass reports an iShares-style ticker that might be a share
-// class written without a separator.
-func JoinedShareClass(symbol string) bool {
-	return mapping.MightBeJoinedClass(symbol)
-}
-
-// YahooSymbol is the ticker Yahoo is asked for, including a joined ticker
-// the process has learned.
+// YahooSymbol is the ticker Yahoo is asked for. A joined ticker is not split.
 func YahooSymbol(symbol string) string {
-	return mapping.FormatYahoo(mapping.Process(), symbol)
+	return mapping.Yahoo(symbol)
 }
 
 // alpacaSymbol is the ticker Alpaca knows the symbol by.

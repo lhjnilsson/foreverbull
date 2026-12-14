@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
 	financepb "github.com/lhjnilsson/foreverbull/pkg/pb/finance"
 )
@@ -174,6 +175,9 @@ func (db *OHLC) SyncWithDividends(ctx context.Context, provider, symbol string, 
 func (db *OHLC) sync(ctx context.Context, provider, symbol string, start time.Time, end *time.Time,
 	fetch FetchBars, fetchDividends FetchDividends, then func(context.Context, pgx.Tx) error,
 ) error {
+	// Rows are stored under the folded name. The fetch closure keeps the
+	// provider spelling the caller closed over.
+	symbol = marketdata.StoredSymbol(symbol)
 	begin, ok := db.Conn.(txBeginner)
 	if !ok {
 		return &StoreError{Symbol: symbol, Err: ErrNoTransaction}

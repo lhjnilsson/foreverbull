@@ -125,7 +125,11 @@ func (a *AlpacaBars) corporateActions(ctx context.Context, symbol string, start,
 		base = alpacaDataURL
 	}
 	query := url.Values{}
-	query.Set("symbols", a.alpacaTicker(symbol))
+	ticker, err := a.alpacaTicker(symbol)
+	if err != nil {
+		return alpacaActions{}, err
+	}
+	query.Set("symbols", ticker)
 	query.Set("types", strings.Join(alpacaCorporateActionTypes, ","))
 	query.Set("start", start.Format(time.DateOnly))
 	query.Set("end", today.Format(time.DateOnly))

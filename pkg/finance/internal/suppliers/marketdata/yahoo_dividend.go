@@ -76,7 +76,11 @@ func (y *YahooClient) GetDividends(ctx context.Context, symbol string, start tim
 	if end != nil {
 		until = inclusiveFetchEnd(*end)
 	}
-	resp, err := y.doRequest(ctx, chartURL+url.PathEscape(y.yahooTicker(symbol)),
+	ticker, err := y.yahooTicker(symbol)
+	if err != nil {
+		return nil, fmt.Errorf("yahoo dividends for %s: %w", asked, err)
+	}
+	resp, err := y.doRequest(ctx, chartURL+url.PathEscape(ticker),
 		fmt.Sprintf("period1=%d", start.Unix()), fmt.Sprintf("period2=%d", until.Unix()),
 		"interval=1d", "events=div")
 	if err != nil {

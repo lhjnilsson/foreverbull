@@ -9,7 +9,6 @@ import (
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
-	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/mapping"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/trading"
 )
 
@@ -500,7 +499,6 @@ func alpacaQuote(ctx context.Context, profile, symbol string) (Quote, error) {
 	if err != nil {
 		return Quote{}, err
 	}
-	client.UseShareClasses(mapping.Process())
 	exchange, currency, err := client.Listing(ctx, symbol)
 	if err != nil {
 		return Quote{}, err
