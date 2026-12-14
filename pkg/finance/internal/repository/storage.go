@@ -183,5 +183,8 @@ func migrateFinanceSchema(ctx context.Context, conn *pgxpool.Pool) error {
 	if err != nil {
 		return err
 	}
-	return BackfillProviderSymbols(ctx, conn)
+	if err := BackfillProviderSymbols(ctx, conn); err != nil {
+		return err
+	}
+	return securitymaster.PointProviderSymbols(ctx, conn)
 }

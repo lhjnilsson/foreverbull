@@ -52,6 +52,9 @@ func migrateIn(ctx context.Context, conn postgres.Query) (Report, error) {
 	if err := backfill(ctx, conn, &report); err != nil {
 		return report, err
 	}
+	if err := pointProviderSymbols(ctx, conn); err != nil {
+		return report, err
+	}
 	return report, nil
 }
 
@@ -100,6 +103,12 @@ func inTx(ctx context.Context, conn postgres.Query, fn func(context.Context, pos
 // Drop removes the new tables so a test can rebuild the database.
 // It does not restore the previous keys; Down does that.
 func Drop(ctx context.Context, conn postgres.Query) error {
+	if err := DropManifest(ctx, conn); err != nil {
+		return err
+	}
+	if err := dropListingPointer(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.Exec(ctx, `ALTER TABLE IF EXISTS backtest DROP CONSTRAINT IF EXISTS backtest_market_fkey`); err != nil {
 		return err
 	}

@@ -356,7 +356,13 @@ func (test *ExecutionTest) TestCreateCopiesBacktestProvider() {
 
 func (test *ExecutionTest) TestMigrateExecutionProviderUpgradesOldTable() {
 	ctx := context.Background()
-	_, err := test.conn.Exec(ctx, `DROP TABLE IF EXISTS backtest_execution_period`)
+	_, err := test.conn.Exec(ctx, `DROP TABLE IF EXISTS execution_manifest_window`)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `DROP TABLE IF EXISTS execution_manifest_sid`)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `DROP TABLE IF EXISTS execution_manifest`)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `DROP TABLE IF EXISTS backtest_execution_period`)
 	test.Require().NoError(err)
 	_, err = test.conn.Exec(ctx, `DROP TABLE IF EXISTS backtest_execution`)
 	test.Require().NoError(err)

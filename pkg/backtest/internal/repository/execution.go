@@ -236,8 +236,28 @@ type Execution struct {
 }
 
 func (db *Execution) Create(ctx context.Context, execution *backtest.Execution, functions []*backtest.ExecutionFunction) (*backtest.Execution, error) {
-	var executionID string
+	begin, ok := db.Conn.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	})
+	if !ok {
+		return db.create(ctx, db.Conn, execution, functions)
+	}
+	var created *backtest.Execution
+	err := pgx.BeginFunc(ctx, begin, func(tx pgx.Tx) error {
+		var err error
+		created, err = db.create(ctx, tx, execution, functions)
+		if err != nil {
+			return err
+		}
+		return EnsureRunManifest(ctx, tx, created.GetId())
+	})
+	if err != nil {
+		return nil, err
+	}
+	return created, nil
+}
 
+func (db *Execution) create(ctx context.Context, conn postgres.Query, execution *backtest.Execution, functions []*backtest.ExecutionFunction) (*backtest.Execution, error) {
 	// nil functions leaves the column null so a row matches runs stored before arguments existed.
 	// A non-nil slice, including empty, is what CreateExecution persists.
 	var arguments []byte
@@ -255,7 +275,8 @@ func (db *Execution) Create(ctx context.Context, execution *backtest.Execution, 
 	if authOn() {
 		join = "JOIN backtest b ON b.id = s.backtest_id"
 	}
-	err := db.Conn.QueryRow(ctx,
+	var executionID string
+	err := conn.QueryRow(ctx,
 		`INSERT INTO backtest_execution (session, start_date, end_date, function_arguments, provider)
 		VALUES ($1, $2, $3, $4, (
 			SELECT b.provider
@@ -272,7 +293,7 @@ func (db *Execution) Create(ctx context.Context, execution *backtest.Execution, 
 		return nil, fmt.Errorf("failed to create execution: %w", err)
 	}
 
-	return db.Get(ctx, executionID)
+	return (&Execution{Conn: conn}).Get(ctx, executionID)
 }
 
 // GetFunctions returns the worker arguments stored at create time.

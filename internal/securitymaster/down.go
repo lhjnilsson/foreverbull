@@ -23,6 +23,12 @@ func downIn(ctx context.Context, conn postgres.Query) error {
 	if err := refuseOpaqueIDs(ctx, conn); err != nil {
 		return err
 	}
+	if err := DropManifest(ctx, conn); err != nil {
+		return err
+	}
+	if err := RestoreProviderSymbols(ctx, conn); err != nil {
+		return err
+	}
 	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS isin_map_status`); err != nil {
 		return fmt.Errorf("down isin_map_status: %w", err)
 	}

@@ -1,0 +1,44 @@
+package usercopy
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestNoSecurityRecordNamesTheTickerAndTheRecreateStep(t *testing.T) {
+	require.Equal(t,
+		"Couldn't start backtest 'demo': foreverbull has no record of AAPL, so it can't tell which stock the backtest means. The backtest didn't run. Delete it with `fbull backtest delete demo`, then run `fbull backtest create` again.",
+		NoSecurityRecord("demo", []string{"AAPL"}))
+	require.Equal(t,
+		"Couldn't start backtest 'demo': foreverbull has no record of AAPL, so it can't tell which stock the backtest means.\n"+
+			"Couldn't start backtest 'demo': foreverbull has no record of MSFT, so it can't tell which stock the backtest means.\n"+
+			"The backtest didn't run. Delete it with `fbull backtest delete demo`, then run `fbull backtest create` again.",
+		NoSecurityRecord("demo", []string{"AAPL", "MSFT"}))
+	require.NotContains(t, NoSecurityRecord("demo", []string{"AAPL", "MSFT"}), "instrument")
+	require.NotContains(t, NoSecurityRecord("demo", []string{"AAPL", "MSFT"}), "MIC")
+}
+
+func TestNoSecurityRecordCapsTheList(t *testing.T) {
+	symbols := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"}
+	lines := make([]string, 0, 10)
+	for _, symbol := range symbols[:10] {
+		lines = append(lines, "Couldn't start backtest 'demo': foreverbull has no record of "+symbol+
+			", so it can't tell which stock the backtest means.")
+	}
+	lines = append(lines, MoreCauses(1))
+	lines = append(lines, "The backtest didn't run. Delete it with `fbull backtest delete demo`, then run `fbull backtest create` again.")
+	got := NoSecurityRecord("demo", symbols)
+	require.Equal(t, strings.Join(lines, "\n"), got)
+	require.NotContains(t, got, "no record of K")
+}
+
+func TestRunManifestFailed(t *testing.T) {
+	require.Equal(t,
+		"Couldn't start backtest 'demo': foreverbull couldn't read which stocks it holds. The backtest didn't run. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		RunManifestFailed("demo"))
+	require.NotContains(t, RunManifestFailed("demo"), "instrument")
+	require.NotContains(t, RunManifestFailed("demo"), "MIC")
+	require.NotContains(t, RunManifestFailed("demo"), "provider symbol")
+}

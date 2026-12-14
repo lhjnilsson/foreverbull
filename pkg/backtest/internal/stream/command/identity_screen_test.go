@@ -217,6 +217,39 @@ func (test *BacktestCommandTest) TestShareClassesAreScreenedAsWritten() {
 	test.ElementsMatch([]string{"BRKB", "BFB"}, got)
 }
 
+// The identity screen accepts the file tickers and stores them from their
+// listing dates. Creating the execution then writes a run manifest. A
+// symbol the screen never accepted still has no instrument.
+func (test *BacktestCommandTest) TestAScreenedFileBacktestGetsARunManifest() {
+	charts := map[string][]byte{
+		"AAPL": readFixture("yahoo/aapl.json"),
+		"MSFT": readFixture("yahoo/msft.json"),
+		"SPY":  readFixture("yahoo/spy.json"),
+	}
+	mappings := map[string]json.RawMessage{
+		"AAPL": openFIGIFixture(test.T(), "aapl.json"),
+		"MSFT": openFIGIFixture(test.T(), "msft.json"),
+		"SPY":  openFIGIFixture(test.T(), "spy.json"),
+	}
+	test.useRecordedIdentity(charts, mappings)
+	test.Require().NoError(test.createFileBacktest("demo-run", "SPY", "2021-01-04", "2021-03-31", "AAPL", "MSFT"))
+
+	ctx := context.Background()
+	session, err := (&repository.Session{Conn: test.db}).Create(ctx, "demo-run")
+	test.Require().NoError(err)
+	execution, err := (&repository.Execution{Conn: test.db}).Create(ctx, &backtest.Execution{
+		Session:   session.GetId(),
+		StartDate: &pb.Date{Year: 2021, Month: 1, Day: 4},
+		EndDate:   &pb.Date{Year: 2021, Month: 3, Day: 31},
+	}, nil)
+	test.Require().NoError(err)
+	manifest, found, err := repository.LoadManifest(ctx, test.db, execution.GetId())
+	test.Require().NoError(err)
+	test.True(found)
+	test.Equal("run", manifest.Source)
+	test.Len(manifest.Sids, 3)
+}
+
 func (test *BacktestCommandTest) TestCreateFromETFResolvesTheRecorded2015File() {
 	body, err := os.ReadFile("../dependency/testdata/oef_20151231.json")
 	test.Require().NoError(err)

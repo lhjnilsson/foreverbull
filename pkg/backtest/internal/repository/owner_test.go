@@ -215,10 +215,36 @@ func seedBacktests(t *testing.T, pool *pgxpool.Pool) {
 		INSERT INTO instrument (id, isin, name) VALUES ('inst-1', 'US0378331005', 'Apple')`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
+		INSERT INTO listing (instrument_id, market, currency, valid_from)
+		VALUES ('inst-1', 'US', 'USD', '2010-01-01')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		VALUES ('inst-1', 'ticker', 'US', 'AAPL', '2010-01-01', 'migration', '2010-01-02')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
 		INSERT INTO universe_member (backtest_name, isin, from_date) VALUES
 			('spy', 'US0378331005', '2020-01-01'),
 			('qqq', 'US0378331005', '2020-01-01')`)
 	require.NoError(t, err)
+	for _, row := range []struct{ isin, symbol, name string }{
+		{"US78462F1030", "SPY", "SPDR S&P 500"},
+		{"US5949181045", "MSFT", "Microsoft"},
+		{"US46090E1038", "QQQ", "Invesco QQQ"},
+	} {
+		_, err = pool.Exec(ctx, `INSERT INTO instrument (id, isin, name) VALUES ($1, $1, $2)`, row.isin, row.name)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `
+			INSERT INTO listing (instrument_id, market, currency, valid_from)
+			VALUES ($1, 'US', 'USD', '2010-01-01')`, row.isin)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `
+			INSERT INTO instrument_identifier (
+				instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+			VALUES ($1, 'ticker', 'US', $2, '2010-01-01', 'migration', '2010-01-02')`, row.isin, row.symbol)
+		require.NoError(t, err)
+	}
 	_, err = pool.Exec(ctx, `INSERT INTO strategy (name) VALUES ('mean-rev')`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
