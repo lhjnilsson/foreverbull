@@ -194,6 +194,71 @@ func rehearsalOrphans(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	}
 }
 
+func TestRehearsalRoundTripWithManifestIsSchemaOnly(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	resetSecurityDB(t, ctx, pool)
+	require.NoError(t, execScript(ctx, pool, legacySchema))
+	require.NoError(t, execScript(ctx, pool, legacyRows))
+	require.NoError(t, execScript(ctx, pool, `
+		CREATE TABLE provider_symbol (
+			instrument_id text NOT NULL REFERENCES instrument (id),
+			provider text NOT NULL,
+			symbol text NOT NULL,
+			from_date date NOT NULL,
+			to_date date,
+			evidence text NOT NULL,
+			PRIMARY KEY (instrument_id, provider, from_date),
+			CONSTRAINT provider_symbol_provider_check CHECK (provider IN ('yahoo', 'stooq', 'alpaca')),
+			CONSTRAINT provider_symbol_evidence_check CHECK (evidence IN ('download', 'snapshot', 'migration'))
+		);
+		CREATE TABLE backtest_execution (
+			id text PRIMARY KEY,
+			provider text NOT NULL,
+			start_date date NOT NULL
+		);
+		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, evidence)
+		VALUES ('US0378331005', 'yahoo', 'AAPL', '2020-01-02', 'download');
+		INSERT INTO backtest_execution (id, provider, start_date) VALUES ('exec-1', 'yahoo', '2024-01-02');
+	`))
+	beforeSchema := schemaSnapshot(t, ctx, pool)
+	beforeSymbols := mustText(t, ctx, pool, `SELECT provider || '|' || symbol || '|' || evidence FROM provider_symbol ORDER BY 1`)
+
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+	require.NoError(t, EnsureManifestSchema(ctx, pool))
+	var listing int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM listing WHERE instrument_id = 'US0378331005' ORDER BY id LIMIT 1`).Scan(&listing))
+	_, err = pool.Exec(ctx, `
+		INSERT INTO execution_manifest (execution_id, recorded_at, manifest_source)
+		VALUES ('exec-1', '2024-01-02', 'run')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO execution_manifest_sid (execution_id, sid, instrument_id, listing_id)
+		VALUES ('exec-1', 0, 'US0378331005', $1)`, listing)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO provider_symbol (instrument_id, provider, symbol, from_date, evidence, listing_id)
+		VALUES ('US0378331005', 'openfigi', 'AAPL', '2020-01-02', 'broker', $1)`, listing)
+	require.NoError(t, err)
+
+	require.NoError(t, Down(ctx, pool))
+	require.Equal(t, beforeSchema, schemaSnapshot(t, ctx, pool))
+	require.Equal(t, beforeSymbols, mustText(t, ctx, pool, `SELECT provider || '|' || symbol || '|' || evidence FROM provider_symbol ORDER BY 1`))
+	require.False(t, tableExistsTest(t, ctx, pool, "execution_manifest"))
+
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO instrument (id, isin, name) VALUES ('ins_opaque', 'US0000000099', 'Opaque')`)
+	require.NoError(t, err)
+	err = Down(ctx, pool)
+	require.ErrorContains(t, err, "down refused")
+	require.True(t, tableExistsTest(t, ctx, pool, "listing"))
+}
+
 func TestRehearsalRoundTripWithPinsIsSchemaOnly(t *testing.T) {
 	ctx := context.Background()
 	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
