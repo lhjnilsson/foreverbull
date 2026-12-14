@@ -187,6 +187,78 @@ func (test *BacktestCommandTest) TestCreateFromFileFailsOnAListingDateAndStoresN
 	test.requireNothingStored("fb-2015")
 }
 
+func (test *BacktestCommandTest) TestRefusedFileCreateStoresNoInstrumentForAcceptedTickers() {
+	ctx := context.Background()
+	counts := func(table string) int {
+		var n int
+		test.Require().NoError(test.db.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n))
+		return n
+	}
+	before := map[string]int{
+		"instrument":            counts("instrument"),
+		"instrument_identifier": counts("instrument_identifier"),
+		"listing":               counts("listing"),
+	}
+	test.useRecordedIdentity(map[string][]byte{
+		"AAPL": readFixture("yahoo/aapl.json"),
+		"FB":   readFixture("yahoo/fb.json"),
+	}, map[string]json.RawMessage{
+		"AAPL": openFIGIFixture(test.T(), "aapl.json"),
+		"FB":   openFIGIFixture(test.T(), "fb.json"),
+	})
+	err := test.createFileBacktest("mixed-file", "AAPL", "2015-01-02", "2015-12-31", "FB")
+	test.Require().Error(err)
+	for table, n := range before {
+		test.Equal(n, counts(table), table)
+	}
+}
+
+func (test *BacktestCommandTest) TestFileBRKDotBOnALegacyDatabaseHasOneOpenTickerWindow() {
+	ctx := context.TODO()
+	_, err := test.db.Exec(ctx, `
+		INSERT INTO instrument (id, name, kind, created_at, created_by)
+		VALUES ('ins_brk', 'Berkshire', 'equity', now(), 'migration')`)
+	test.Require().NoError(err)
+	_, err = test.db.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		VALUES
+			('ins_brk', 'ticker', 'US', 'BRKB', '1980-01-01', 'migration', now()),
+			('ins_brk', 'figi_share_class', '', 'BBG001S90346', '1980-01-01', 'migration', now()),
+			('ins_brk', 'figi_composite', '', 'BBG000DWG505', '1980-01-01', 'migration', now())`)
+	test.Require().NoError(err)
+	_, err = test.db.Exec(ctx, `
+		INSERT INTO listing (instrument_id, market, currency, valid_from)
+		VALUES ('ins_brk', 'US', 'USD', '1980-01-01')`)
+	test.Require().NoError(err)
+
+	test.useRecordedIdentity(map[string][]byte{
+		"BRK.B": readFixture("yahoo/brk_b_handbuilt.json"),
+		"BRK-B": readFixture("yahoo/brk_b_handbuilt.json"),
+		"SPY":   readFixture("yahoo/spy.json"),
+	}, map[string]json.RawMessage{
+		"BRK/B": openFIGIFixture(test.T(), "brk_b.json"),
+		"SPY":   openFIGIFixture(test.T(), "spy.json"),
+	})
+	test.Require().NoError(test.createFileBacktest("legacy-brk", "SPY", "2024-01-02", "2024-03-28", "BRK.B"))
+
+	var values []string
+	rows, err := test.db.Query(ctx, `
+		SELECT value FROM instrument_identifier
+		 WHERE scheme = 'ticker' AND namespace = 'US' AND superseded_at IS NULL
+		   AND value IN ('BRKB', 'BRK-B', 'BRK.B')
+		 ORDER BY value`)
+	test.Require().NoError(err)
+	defer rows.Close()
+	for rows.Next() {
+		var value string
+		test.Require().NoError(rows.Scan(&value))
+		values = append(values, value)
+	}
+	test.Require().NoError(rows.Err())
+	test.Equal([]string{"BRKB"}, values)
+}
+
 func (test *BacktestCommandTest) TestShareClassesAreScreenedAsWritten() {
 	// The chart bodies are the hand-built files named in testdata/yahoo/README.md.
 	charts := map[string][]byte{

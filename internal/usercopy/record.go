@@ -40,3 +40,16 @@ func RunManifestFailed(name string) string {
 	return fmt.Sprintf("Couldn't start backtest '%s': foreverbull couldn't read which stocks it holds. The backtest didn't run. %s",
 		name, ReportIt)
 }
+
+// ScreenedConflict is a file ticker the screen accepted whose FIGI already
+// belongs to another instrument.
+func ScreenedConflict(name, symbol string) string {
+	return fmt.Sprintf("Couldn't create backtest '%s': foreverbull already has %s recorded as a different stock. The backtest wasn't saved. %s",
+		name, clipName(symbol), ReportIt)
+}
+
+// ScreenedStore is a file ticker the screen accepted that could not be saved.
+func ScreenedStore(name, symbol string) string {
+	return fmt.Sprintf("Couldn't create backtest '%s': foreverbull couldn't save its record of %s. The backtest wasn't saved. %s",
+		name, clipName(symbol), ReportIt)
+}

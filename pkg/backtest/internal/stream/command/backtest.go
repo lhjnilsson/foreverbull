@@ -96,6 +96,7 @@ func CreateBacktestFromBacktest(ctx context.Context, msg stream.Message) error {
 	if err := refuseCreateMarkets(ctx, b.GetName(), b.GetProvider(), b.GetProfile(), benchmark, members, true, false); err != nil {
 		return err
 	}
+	ctx = securitymaster.WithAccepted(ctx)
 	if err := screenTickers(ctx, b.GetName(), originalMembers, screenStart, usercopy.RoleFile); err != nil {
 		return err
 	}
@@ -104,8 +105,25 @@ func CreateBacktestFromBacktest(ctx context.Context, msg stream.Message) error {
 			return err
 		}
 	}
+	accepted := securitymaster.TakeAccepted(ctx)
+	createCtx := repository.WithCreateMessage(ctx, command.CreateMessageID)
+	createCtx = repository.WithAfterCreate(createCtx, func(ctx context.Context, tx pgx.Tx, id string) error {
+		if err := securitymaster.RecordScreenedTickers(ctx, tx, accepted); err != nil {
+			log.Error().Err(err).Str("backtest", b.GetName()).Msg("accepted file tickers were not stored")
+			var conflict *securitymaster.ConflictError
+			if errors.As(err, &conflict) {
+				return plainSentence(usercopy.ScreenedConflict(b.GetName(), conflict.Symbol))
+			}
+			symbol := "the backtest"
+			if len(accepted) > 0 {
+				symbol = accepted[0].Symbol
+			}
+			return plainSentence(usercopy.ScreenedStore(b.GetName(), symbol))
+		}
+		return nil
+	})
 	backtests := repository.Backtest{Conn: db}
-	if err = createStoredBacktest(repository.WithCreateMessage(ctx, command.CreateMessageID), backtests, command.OwnerID, &b); err != nil {
+	if err = createStoredBacktest(createCtx, backtests, command.OwnerID, &b); err != nil {
 		if errors.Is(err, repository.ErrProviderMissing) {
 			return err
 		}
@@ -113,6 +131,9 @@ func CreateBacktestFromBacktest(ctx context.Context, msg stream.Message) error {
 			return plainSentence(err.Error())
 		}
 		if errors.Is(err, repository.ErrBacktestNameTaken) {
+			return err
+		}
+		if strings.Contains(err.Error(), "The backtest wasn't saved.") {
 			return err
 		}
 		return fmt.Errorf("error creating backtest: %w", err)
