@@ -77,6 +77,7 @@ def test_group_keeps_the_listing_exchange():
     aliases = pd.DataFrame(
         {
             "isin": [AAPL_ISIN, AAPL_ISIN],
+            "instrument_id": [AAPL_ISIN, AAPL_ISIN],
             "symbol": ["AAPL", "AAPL"],
             "from_date": [date(2020, 1, 1), date(2021, 1, 1)],
             "to_date": [date(2021, 1, 1), None],
@@ -140,6 +141,7 @@ def test_bundle_uses_a_stored_listing_exchange():
     aliases = pd.DataFrame(
         {
             "isin": [AAPL_ISIN],
+            "instrument_id": [AAPL_ISIN],
             "symbol": ["AAPL"],
             "from_date": [date(2023, 1, 3)],
             "to_date": [None],

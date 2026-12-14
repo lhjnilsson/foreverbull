@@ -73,6 +73,7 @@ class YahooOHLC:
 ALIASES = pd.DataFrame(
     {
         "isin": [META_ISIN, META_ISIN],
+        "instrument_id": [META_ISIN, META_ISIN],
         "symbol": ["FB", "META"],
         "from_date": [date(2021, 7, 1), RENAME],
         "to_date": [RENAME, None],
@@ -257,6 +258,7 @@ def _pre_rename_backtest() -> backtest_pb.Backtest:
 PRE_RENAME_ALIASES = pd.DataFrame(
     {
         "isin": [META_ISIN, META_ISIN],
+        "instrument_id": [META_ISIN, META_ISIN],
         "symbol": ["FB", "META"],
         "from_date": [date(2021, 7, 1), date(2021, 10, 30)],
         "to_date": [date(2021, 10, 30), None],

@@ -22,6 +22,7 @@ from framework.cluster import restart_zipline
 from framework.cluster import session_ids
 from framework.cluster import zipline_bundle
 from framework.demo_checks import check_cash
+from framework.demo_checks import check_fill_instruments
 from framework.demo_checks import check_fills
 from framework.demo_checks import check_metrics
 from framework.demo_checks import check_returns
@@ -293,6 +294,12 @@ def demo_metrics_match(demo_record):
 def demo_sessions_match(demo_record):
     """The stored dates are the XNYS sessions, and the first session has no fill."""
     check_sessions(demo_record)
+
+
+@then("the demo run's stored fills carry instrument ids")
+def demo_fills_carry_instrument_ids(demo_record):
+    """Each stored fill has the instrument the manifest stamped."""
+    check_fill_instruments(demo_record)
 
 
 @then("the demo run's fills come on the next session at the close with slippage")

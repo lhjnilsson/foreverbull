@@ -91,6 +91,7 @@ def _aliases(xyz_intervals: list[tuple[date, date | None]]) -> pd.DataFrame:
     return pd.DataFrame(
         {
             "isin": [isin for isin, _, _ in rows],
+            "instrument_id": [isin for isin, _, _ in rows],
             "symbol": [symbol for _, symbol, _ in rows],
             "from_date": [date(2022, 12, 31)] * len(rows),
             "to_date": [None] * len(rows),

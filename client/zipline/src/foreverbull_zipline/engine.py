@@ -26,6 +26,7 @@ from zipline.utils.calendar_utils import get_calendar
 
 from foreverbull.broker.storage import Storage
 from foreverbull.broker.utils import describe_exception
+from foreverbull.exceptions import ResultError
 from foreverbull.pb import pb_utils
 from foreverbull.pb.foreverbull import common_pb
 from foreverbull.pb.foreverbull.backtest.service.v1 import engine_pb as engine_service_pb
@@ -34,6 +35,8 @@ from foreverbull.pb.foreverbull.finance.v1 import marketdata_pb
 from foreverbull_zipline.data_bundles.bundle_alignment import ensure_session_aligned_bundle
 from foreverbull_zipline.data_bundles.dividends import read_foreign_dividends
 from foreverbull_zipline.errors import PlainSentence
+from foreverbull_zipline.result_frame import manifest_from_request
+from foreverbull_zipline.result_frame import stamp_stored_result
 from foreverbull_zipline.result_frame import write_result_parquet
 from foreverbull_zipline.returns import UNPAID_DIVIDEND_LINE
 from foreverbull_zipline.returns import BenchmarkReturns
@@ -586,6 +589,11 @@ class Engine(multiprocessing.Process):
     def _get_execution_result(self, data: bytes) -> bytes:
         req = engine_service_pb.GetResultRequest()
         merge_from_binary(req, data)
+        # Checked before any period is built. A missing manifest stores
+        # nothing, including the period rows this response would carry.
+        manifest = None
+        if req.upload is not None:
+            manifest = manifest_from_request(list(req.manifest), req.execution or "")
         assert self.result is not None, "no result"
         assert type(self.result) is pd.DataFrame, "result is not a dataframe"
         assert self._benchmark is not None, "no benchmark"
@@ -650,12 +658,16 @@ class Engine(multiprocessing.Process):
             )
         upload = req.upload
         if upload is not None:
+            if manifest is None:
+                raise ResultError(
+                    f"execution {req.execution or ''}: the result request has no manifest, so the result was not stored"
+                )
             storage = Storage.from_environment()
             # Parquet only. These bytes are loaded in the user's process, and a pickle would run code there.
             descriptor, path = tempfile.mkstemp(prefix="foreverbull-result-", suffix=".parquet")
             os.close(descriptor)
             try:
-                write_result_parquet(self.result, path)
+                write_result_parquet(stamp_stored_result(self.result, req.execution or "", manifest), path)
                 storage.upload_object(upload.bucket, upload.object, path)
             finally:
                 os.remove(path)

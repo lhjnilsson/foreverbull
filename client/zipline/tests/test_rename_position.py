@@ -102,6 +102,7 @@ def rename_bundle(tmp_path, monkeypatch):
     aliases = pd.DataFrame(
         {
             "isin": [META_ISIN, META_ISIN],
+            "instrument_id": [META_ISIN, META_ISIN],
             "symbol": ["FB", "META"],
             "from_date": [date(2021, 7, 1), date(2021, 10, 31)],
             "to_date": [date(2021, 10, 31), None],

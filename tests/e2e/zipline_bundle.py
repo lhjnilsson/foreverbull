@@ -48,15 +48,16 @@ from zipline.utils.paths import data_path
 # import must not depend on the working directory kubectl exec starts in.
 sys.path.insert(0, "/app")
 
-from foreverbull.broker.storage import Storage
-from foreverbull.exceptions import ResultError
-from foreverbull.exceptions import StoredResultFormatError
 from foreverbull_zipline.data_bundles.bundle_alignment import BUNDLE_VERSION_MARKER
 from foreverbull_zipline.data_bundles.bundle_alignment import bundle_dates_misaligned
 from foreverbull_zipline.data_bundles.bundle_alignment import bundle_version
 from foreverbull_zipline.data_bundles.bundle_alignment import latest_ingest_dir
 from foreverbull_zipline.database import get_engine
 from foreverbull_zipline.result_frame import frame_from_parquet
+
+from foreverbull.broker.storage import Storage
+from foreverbull.exceptions import ResultError
+from foreverbull.exceptions import StoredResultFormatError
 
 
 # The stored order status is the enum's int. The checks want the name.
@@ -197,6 +198,20 @@ def _record_symbol(item: dict) -> str:
     if not isinstance(symbol, str) or not symbol:
         sys.exit(f"result symbol is {type(symbol).__name__}, want a str")
     return symbol
+
+
+def _record_instrument(item: dict) -> str:
+    """The stored instrument id, or empty when the result has none.
+
+    An empty value stays on the row so the fill check can fail it. The
+    reader does not stop the other demo checks.
+    """
+    if not isinstance(item, dict) or "instrument_id" not in item:
+        return ""
+    value = item["instrument_id"]
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
 
 
 def _cell_list(value) -> list:
@@ -351,6 +366,7 @@ def _transactions(frame: pd.DataFrame) -> list[dict]:
                     "order_id": str(_get(item, "order_id")),
                     "sid": _record_sid(item),
                     "symbol": _record_symbol(item),
+                    "instrument_id": _record_instrument(item),
                 }
             )
     return rows

@@ -87,6 +87,7 @@ def _ingester(
     aliases = pd.DataFrame(
         {
             "isin": ["US0378331005", "US9999999999"],
+            "instrument_id": ["US0378331005", "US9999999999"],
             "symbol": ["AAPL", "XYZ"],
             "from_date": [date(2022, 12, 31), date(2022, 12, 31)],
             "to_date": [None, None],

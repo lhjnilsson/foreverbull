@@ -584,6 +584,19 @@ def _sign(amount: int) -> int:
     return 0
 
 
+def check_fill_instruments(record: dict) -> None:
+    """Every stored fill names an instrument. A missing id fails the check.
+
+    Fills are the pod's transactions, the same list the fill checks use.
+    """
+    fills = record["pod"]["transactions"]
+    if not fills:
+        raise AssertionError("the demo run stored no fills")
+    missing = [fill for fill in fills if not str(fill.get("instrument_id") or "").strip()]
+    if missing:
+        raise AssertionError(f"{len(missing)} fills have no instrument id")
+
+
 def check_fills(record: dict) -> None:
     """Fills land on the next session at the bundle close plus slippage.
 

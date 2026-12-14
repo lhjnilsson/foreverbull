@@ -10,6 +10,12 @@ message Asset {
   string symbol = 1;
   string name = 2;
   string ISIN = 3;
+  // instrument_id is the security-master id. Empty on a message stored
+  // before it existed. symbol stays the bundle ticker.
+  string instrument_id = 4;
+  // symbol_on_day is the ticker on the session, which can differ from
+  // symbol after a rename.
+  string symbol_on_day = 5;
 }
 
 message OHLC {
@@ -29,6 +35,8 @@ message Position {
   double last_sale_price = 4;
   google.protobuf.Timestamp last_sale_date = 5;
   string isin = 6;
+  string instrument_id = 7;
+  string symbol_on_day = 8;
 }
 
 message Portfolio {
@@ -85,4 +93,6 @@ message Order {
   double average_price = 10;
   string reject_reason = 11;
   string broker_order_id = 12;
+  string instrument_id = 13;
+  string symbol_on_day = 14;
 }

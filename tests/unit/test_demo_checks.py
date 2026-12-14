@@ -5,6 +5,7 @@ import pytest
 
 from framework.demo_checks import CAPITAL
 from framework.demo_checks import check_cash
+from framework.demo_checks import check_fill_instruments
 from framework.demo_checks import check_fills
 from framework.demo_checks import check_returns
 from framework.demo_checks import metrics_at
@@ -250,3 +251,30 @@ def test_fill_rejects_a_same_session_price(capsys):
     with pytest.raises(AssertionError, match="same-session"):
         check_fills(record)
     assert "universe-drop closes: 1" in capsys.readouterr().out
+
+
+def test_fill_instruments_read_the_pod_transactions():
+    record = _record([_period("2021-01-04")])
+    record["transactions"] = [{"symbol": "AAPL", "instrument_id": "ins_aapl"}]
+    with pytest.raises(AssertionError, match="stored no fills"):
+        check_fill_instruments(record)
+
+
+def test_fill_instruments_reject_a_fill_with_no_id():
+    record = _record(
+        [_period("2021-01-04")],
+        transactions=[
+            {"symbol": "AAPL", "instrument_id": "ins_aapl"},
+            {"symbol": "MSFT", "instrument_id": "  "},
+        ],
+    )
+    with pytest.raises(AssertionError, match="1 fills have no instrument id"):
+        check_fill_instruments(record)
+
+
+def test_fill_instruments_accept_a_stored_id():
+    record = _record(
+        [_period("2021-01-04")],
+        transactions=[{"symbol": "AAPL", "instrument_id": "ins_aapl"}],
+    )
+    check_fill_instruments(record)

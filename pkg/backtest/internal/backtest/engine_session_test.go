@@ -410,6 +410,57 @@ func TestRunBacktestReturnsZiplinesRefusalAsWritten(t *testing.T) {
 	require.Equal(t, sentence, refused.Message())
 }
 
+// GetResult sends the stored manifest. Zipline stamps from these rows
+// and does not open Postgres. A missing manifest is named and the
+// engine is not called.
+func TestGetResultSendsTheStoredManifest(t *testing.T) {
+	t.Parallel()
+
+	to := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC)
+	client := servicePb.NewMockEngineSessionClient(t)
+	client.On("GetResult", mock.Anything, mock.MatchedBy(func(req *servicePb.GetResultRequest) bool {
+		if req.GetExecution() != "exec-1" || len(req.GetManifest()) != 1 {
+			return false
+		}
+		sid := req.GetManifest()[0]
+		if sid.GetSid() != 0 || sid.GetInstrumentId() != "ins_aapl" || sid.GetListingId() != 11 {
+			return false
+		}
+		if len(sid.GetTickers()) != 1 {
+			return false
+		}
+		window := sid.GetTickers()[0]
+		return window.GetSymbol() == "AAPL" && window.GetValidFrom() == "2010-01-04" && window.GetValidTo() == "2024-06-01"
+	})).Return(&servicePb.GetResultResponse{}, nil).Once()
+
+	session := &ZipelineSession{client: client, manifests: func(context.Context, string) (repository.Manifest, bool, error) {
+		return repository.Manifest{Sids: []repository.ManifestSid{{
+			SID: 0, InstrumentID: "ins_aapl", ListingID: 11,
+			Windows: []repository.ManifestWindow{
+				{Kind: "ticker", Symbol: "AAPL", From: time.Date(2010, 1, 4, 0, 0, 0, 0, time.UTC), To: &to},
+				{Kind: "provider", Provider: "yahoo", Symbol: "AAPL", From: time.Date(2010, 1, 4, 0, 0, 0, 0, time.UTC)},
+			},
+		}}}, true, nil
+	}}
+	_, err := session.GetResult(context.Background(), "exec-1")
+	require.NoError(t, err)
+
+	readErr := errors.New("connection refused")
+	session.manifests = func(context.Context, string) (repository.Manifest, bool, error) {
+		return repository.Manifest{}, false, readErr
+	}
+	_, err = session.GetResult(context.Background(), "exec-1")
+	require.ErrorIs(t, err, readErr)
+	require.ErrorContains(t, err, "execution exec-1: the manifest could not be read")
+
+	session.manifests = func(context.Context, string) (repository.Manifest, bool, error) {
+		return repository.Manifest{}, false, nil
+	}
+	_, err = session.GetResult(context.Background(), "exec-1")
+	require.EqualError(t, err, "execution exec-1 has no manifest, so its result was not stored")
+	client.AssertNumberOfCalls(t, "GetResult", 1)
+}
+
 // Any other Zipline failure keeps its wrapping.
 func TestRunBacktestWrapsOtherZiplineFailures(t *testing.T) {
 	t.Parallel()

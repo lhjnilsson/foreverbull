@@ -143,6 +143,7 @@ def test_group_symbols_by_instrument_keeps_rename_on_one_sid():
     aliases = pd.DataFrame(
         {
             "isin": [META_ISIN, META_ISIN, AAPL_ISIN],
+            "instrument_id": [META_ISIN, META_ISIN, AAPL_ISIN],
             "symbol": ["FB", "META", "AAPL"],
             "from_date": [date(2022, 12, 31), date(2023, 1, 31), date(2022, 12, 31)],
             "to_date": [date(2023, 1, 31), None, date(2023, 2, 28)],
@@ -161,6 +162,41 @@ def test_group_symbols_by_instrument_keeps_rename_on_one_sid():
     assert oef.member_to is None
 
 
+def test_group_symbols_by_instrument_id_not_isin():
+    # The same ISIN string on two instruments is two sids. Two tickers of
+    # one instrument stay one sid even when the ISIN column differs.
+    aliases = pd.DataFrame(
+        {
+            "isin": ["US0000000001", "US0000000001", "US0000000002"],
+            "instrument_id": ["ins_meta", "ins_meta", "ins_other"],
+            "symbol": ["FB", "META", "SPOT"],
+            "from_date": [date(2012, 5, 18), date(2022, 6, 9), date(2018, 4, 3)],
+            "to_date": [date(2022, 6, 9), None, None],
+            "member_to": [None, None, None],
+        }
+    )
+    groups = group_symbols_by_instrument(["FB", "META", "SPOT"], aliases)
+    assert [group.instrument_id for group in groups] == ["ins_meta", "ins_other"]
+    assert [alias.symbol for alias in groups[0].aliases] == ["FB", "META"]
+    assert [alias.symbol for alias in groups[1].aliases] == ["SPOT"]
+
+    # Grouping by ISIN would have put FB and META with SPOT's ISIN only if
+    # they shared it. FB and SPOT do not. A second frame where they share
+    # an ISIN and not an instrument id is still two groups.
+    shared = aliases.copy()
+    shared["isin"] = "US0000000001"
+    groups = group_symbols_by_instrument(["FB", "META", "SPOT"], shared)
+    assert len(groups) == 2
+
+    missing = aliases.copy()
+    missing.loc[0, "instrument_id"] = None
+    with pytest.raises(ValueError, match="instrument_id"):
+        group_symbols_by_instrument(["FB"], missing)
+    without = aliases.drop(columns=["instrument_id"])
+    with pytest.raises(ValueError, match="no instrument_id"):
+        group_symbols_by_instrument(["FB"], without)
+
+
 def test_group_symbols_by_instrument_follows_the_final_membership_interval():
     # One row per ticker and membership interval: AAPL dropped on 01-31 and
     # added back on 02-28. The rows come back in either interval order.
@@ -168,6 +204,7 @@ def test_group_symbols_by_instrument_follows_the_final_membership_interval():
         aliases = pd.DataFrame(
             {
                 "isin": [AAPL_ISIN] * len(member_to),
+                "instrument_id": [AAPL_ISIN] * len(member_to),
                 "symbol": ["AAPL"] * len(member_to),
                 "from_date": [date(2022, 12, 31)] * len(member_to),
                 "to_date": [None] * len(member_to),
@@ -203,6 +240,7 @@ def test_an_unparseable_member_to_is_not_an_open_membership():
     aliases = pd.DataFrame(
         {
             "isin": [AAPL_ISIN],
+            "instrument_id": [AAPL_ISIN],
             "symbol": ["AAPL"],
             "from_date": [date(2022, 12, 31)],
             "to_date": [None],
@@ -225,6 +263,7 @@ def test_sql_ingester_one_sid_for_a_ticker_change():
     aliases = pd.DataFrame(
         {
             "isin": [META_ISIN, META_ISIN, AAPL_ISIN],
+            "instrument_id": [META_ISIN, META_ISIN, AAPL_ISIN],
             "symbol": ["FB", "META", "AAPL"],
             "from_date": [date(2022, 12, 31), date(2023, 1, 31), date(2022, 12, 31)],
             "to_date": [date(2023, 1, 31), None, date(2023, 2, 28)],
@@ -369,6 +408,7 @@ def _meta_rename() -> pd.DataFrame:
     return pd.DataFrame(
         {
             "isin": [META_ISIN, META_ISIN],
+            "instrument_id": [META_ISIN, META_ISIN],
             "symbol": ["FB", "META"],
             "from_date": [date(2012, 5, 18), date(2022, 6, 9)],
             "to_date": [date(2022, 6, 9), None],

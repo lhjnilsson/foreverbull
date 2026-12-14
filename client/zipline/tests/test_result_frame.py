@@ -4,8 +4,12 @@ import pandas as pd
 import pytest
 
 from foreverbull_zipline.engine import Engine
+from foreverbull_zipline.result_frame import ExecutionManifest
+from foreverbull_zipline.result_frame import ManifestSid
+from foreverbull_zipline.result_frame import TickerWindow
 from foreverbull_zipline.result_frame import frame_from_parquet
 from foreverbull_zipline.result_frame import result_parquet_bytes
+from foreverbull_zipline.result_frame import stamp_result_identity
 from foreverbull_zipline.returns import BenchmarkReturns
 from protobuf import merge_from_binary
 from zipline.assets import Equity
@@ -15,6 +19,7 @@ from zipline.finance.order import Order
 from zipline.finance.position import Position
 from zipline.finance.transaction import Transaction
 
+from foreverbull.exceptions import ResultError
 from foreverbull.pb.foreverbull.backtest.service.v1 import engine_pb as engine_service_pb
 
 
@@ -175,10 +180,21 @@ def test_upload_writes_parquet_and_does_not_pickle(monkeypatch: pytest.MonkeyPat
 
     monkeypatch.setattr("foreverbull_zipline.engine.Storage", _Storage)
     monkeypatch.setattr(pd.DataFrame, "to_pickle", fail_pickle)
+    # Helm's URL. SQLAlchemy 2 rejects the postgres dialect. The result
+    # path must not open it: the broker sends the manifest.
+    monkeypatch.setenv("DATABASE_URL", "postgres://foreverbull:secret@postgres:5432/foreverbull")
 
     request = engine_service_pb.GetResultRequest(
         execution="exec-1",
         upload=engine_service_pb.GetResultRequest.Upload(bucket="results", object="exec-1"),
+        manifest=[
+            engine_service_pb.ResultManifestSid(
+                sid=4,
+                instrument_id="ins_aapl",
+                listing_id=11,
+                tickers=[engine_service_pb.ResultManifestWindow(symbol="AAPL", valid_from="2010-01-01")],
+            )
+        ],
     )
     payload = engine._get_execution_result(request.to_binary())
     response = engine_service_pb.GetResultResponse()
@@ -197,3 +213,125 @@ def test_upload_writes_parquet_and_does_not_pickle(monkeypatch: pytest.MonkeyPat
     assert type(transaction["sid"]) is int
     assert transaction["amount"] == 3
     assert transaction["dt"] == "2023-01-04T00:00:00"
+    assert transaction["instrument_id"] == "ins_aapl"
+    assert transaction["symbol_on_day"] == "AAPL"
+
+
+def test_a_result_without_a_manifest_is_not_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    uploaded: list[str] = []
+
+    class _Storage:
+        @staticmethod
+        def from_environment():
+            return _Storage()
+
+        def upload_object(self, bucket: str, name: str, path: str) -> None:
+            uploaded.append(name)
+
+    monkeypatch.setattr("foreverbull_zipline.engine.Storage", _Storage)
+    monkeypatch.setenv("DATABASE_URL", "postgres://foreverbull:secret@127.0.0.1:1/none")
+    engine = Engine()
+    engine.result = pd.DataFrame({"positions": [[{"sid": 0, "symbol": "AAPL", "amount": 1}]]})
+    engine._capital_base = 100_000.0
+    engine._has_benchmark = False
+    sessions = pd.to_datetime(["2023-01-03"])
+    engine._benchmark = BenchmarkReturns(total=pd.Series(0.0, index=sessions), price=pd.Series(0.0, index=sessions))
+
+    def ask(execution: str, manifest: list[engine_service_pb.ResultManifestSid] | None = None) -> None:
+        request = engine_service_pb.GetResultRequest(
+            execution=execution,
+            upload=engine_service_pb.GetResultRequest.Upload(bucket="results", object="exec-1"),
+            manifest=manifest or [],
+        )
+        engine._get_execution_result(request.to_binary())
+
+    with pytest.raises(ResultError, match="no execution id, so it was not stored"):
+        ask(" ")
+    with pytest.raises(ResultError, match="the result request has no manifest, so the result was not stored"):
+        ask("exec-1")
+    with pytest.raises(ResultError, match="sid 4 is in the manifest more than once"):
+        ask(
+            "exec-1",
+            [
+                engine_service_pb.ResultManifestSid(sid=4, instrument_id="ins_aapl", listing_id=11),
+                engine_service_pb.ResultManifestSid(sid=4, instrument_id="ins_aapl", listing_id=11),
+            ],
+        )
+    assert engine.result["positions"].iloc[0][0] == {"sid": 0, "symbol": "AAPL", "amount": 1}
+    assert uploaded == []
+
+
+def _window(symbol: str, start: str, end: str | None) -> TickerWindow:
+    return {"symbol": symbol, "valid_from": start, "valid_to": end}
+
+
+def _sid(instrument_id: str, listing_id: int, tickers: list[TickerWindow]) -> ManifestSid:
+    return {"instrument_id": instrument_id, "listing_id": listing_id, "tickers": tickers}
+
+
+def test_a_pre_p2_result_maps_positions_through_the_manifest() -> None:
+    index = pd.DatetimeIndex([pd.Timestamp("2022-01-04")])
+    frame = pd.DataFrame(
+        {
+            "positions": [[{"sid": 0, "symbol": "META", "amount": 10}, {"sid": 1, "symbol": "AAPL", "amount": 4}]],
+            "orders": [[{"sid": 0, "symbol": "META", "amount": 10}]],
+            "transactions": [[{"sid": 0, "symbol": "META", "amount": 10}]],
+        },
+        index=index,
+    )
+    raw, _columns = result_parquet_bytes(frame)
+    loaded = frame_from_parquet(raw, "exec-old")
+    assert "instrument_id" not in loaded["positions"].iloc[0][0]
+    manifest: ExecutionManifest = {
+        "sids": {
+            0: _sid(
+                "ins_meta",
+                11,
+                [_window("FB", "2012-05-18", "2022-06-09"), _window("META", "2022-06-09", None)],
+            ),
+            1: _sid("ins_aapl", 12, [_window("AAPL", "2010-01-01", None)]),
+        }
+    }
+    stamped = stamp_result_identity(loaded, manifest, "exec-old")
+    position = stamped["positions"].iloc[0][0]
+    # symbol stays the bundle ticker. symbol_on_day is the ticker that day.
+    assert position["symbol"] == "META"
+    assert position["instrument_id"] == "ins_meta"
+    assert position["listing_id"] == 11
+    assert position["symbol_on_day"] == "FB"
+    assert stamped["orders"].iloc[0][0]["instrument_id"] == "ins_meta"
+    assert stamped["transactions"].iloc[0][0]["symbol_on_day"] == "FB"
+    other = stamped["positions"].iloc[0][1]
+    assert other["symbol"] == "AAPL"
+    assert other["instrument_id"] == "ins_aapl"
+
+    # A reader that only looks at symbol still sees the bundle ticker.
+    again, _columns = result_parquet_bytes(stamped)
+    reread = frame_from_parquet(again, "exec-old")
+    assert reread["positions"].iloc[0][0]["symbol"] == "META"
+    assert reread["positions"].iloc[0][0]["instrument_id"] == "ins_meta"
+
+
+def test_a_renumbered_bundle_keeps_instrument_and_listing() -> None:
+    index = pd.DatetimeIndex([pd.Timestamp("2024-01-02")])
+    aapl = _sid("ins_aapl", 11, [_window("AAPL", "2010-01-01", None)])
+    msft = _sid("ins_msft", 12, [_window("MSFT", "2010-01-01", None)])
+    old: ExecutionManifest = {"sids": {0: aapl, 1: msft}}
+    new: ExecutionManifest = {"sids": {0: msft, 1: aapl}}
+    old_frame = pd.DataFrame(
+        {"positions": [[{"sid": 0, "symbol": "AAPL", "amount": 1}, {"sid": 1, "symbol": "MSFT", "amount": 1}]]},
+        index=index,
+    )
+    new_frame = pd.DataFrame(
+        {"positions": [[{"sid": 0, "symbol": "MSFT", "amount": 1}, {"sid": 1, "symbol": "AAPL", "amount": 1}]]},
+        index=index,
+    )
+    old_mapped = stamp_result_identity(old_frame, old, "exec-old")
+    new_mapped = stamp_result_identity(new_frame, new, "exec-new")
+    old_by_symbol = {row["symbol"]: row for row in old_mapped["positions"].iloc[0]}
+    new_by_symbol = {row["symbol"]: row for row in new_mapped["positions"].iloc[0]}
+    assert old_by_symbol["AAPL"]["sid"] != new_by_symbol["AAPL"]["sid"]
+    assert old_by_symbol["AAPL"]["instrument_id"] == new_by_symbol["AAPL"]["instrument_id"] == "ins_aapl"
+    assert old_by_symbol["AAPL"]["listing_id"] == new_by_symbol["AAPL"]["listing_id"] == 11
+    assert old_by_symbol["MSFT"]["instrument_id"] == new_by_symbol["MSFT"]["instrument_id"] == "ins_msft"
+    assert old_by_symbol["MSFT"]["listing_id"] == new_by_symbol["MSFT"]["listing_id"] == 12
