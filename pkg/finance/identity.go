@@ -134,7 +134,9 @@ func NewIdentityScreen(pool *pgxpool.Pool, openFIGIURL string, lookup ChartLooku
 	if err != nil {
 		return nil, err
 	}
-	return openfigi.NewScreen(openfigi.NewResolver(client, openfigi.PG{Conn: pool}), chartLookup(lookup)), nil
+	resolver := openfigi.NewResolver(client, openfigi.PG{Conn: pool})
+	resolver.UseManual(manualPins{conn: pool})
+	return openfigi.NewScreen(resolver, chartLookup(lookup)), nil
 }
 
 type chartLookup ChartLookup

@@ -54,6 +54,7 @@ var Module = fx.Options( //nolint: gochecknoglobals
 				return nil, nil, fmt.Errorf("failed to create OpenFIGI client: %w", err)
 			}
 			resolver := openfigi.NewResolver(client, openfigi.PG{Conn: conn})
+			resolver.UseManual(manualPins{conn: conn})
 			securitymaster.SetExchangePlacer(exchangePlacer{client: client, conn: conn})
 			securitymaster.SetMapper(figiMapper{resolver: resolver, conn: conn, batch: client.BatchSize()})
 			yahoo, ok := marketData.(*marketdata.YahooClient)

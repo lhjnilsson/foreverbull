@@ -93,7 +93,6 @@ func (_m *MockMarketdataServer) GetIndex(_a0 context.Context, _a1 *GetIndexReque
 	return r0, r1
 }
 
-
 // GetOHLC provides a mock function with given fields: _a0, _a1
 func (_m *MockMarketdataServer) GetOHLC(_a0 context.Context, _a1 *GetOHLCRequest) (*GetOHLCResponse, error) {
 	ret := _m.Called(_a0, _a1)
@@ -116,6 +115,34 @@ func (_m *MockMarketdataServer) GetOHLC(_a0 context.Context, _a1 *GetOHLCRequest
 	}
 
 	if rf, ok := ret.Get(1).(func(context.Context, *GetOHLCRequest) error); ok {
+		r1 = rf(_a0, _a1)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// PinInstrument provides a mock function with given fields: _a0, _a1
+func (_m *MockMarketdataServer) PinInstrument(_a0 context.Context, _a1 *PinInstrumentRequest) (*PinInstrumentResponse, error) {
+	ret := _m.Called(_a0, _a1)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PinInstrument")
+	}
+
+	var r0 *PinInstrumentResponse
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, *PinInstrumentRequest) (*PinInstrumentResponse, error)); ok {
+		return rf(_a0, _a1)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, *PinInstrumentRequest) *PinInstrumentResponse); ok {
+		r0 = rf(_a0, _a1)
+	} else if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*PinInstrumentResponse)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, *PinInstrumentRequest) error); ok {
 		r1 = rf(_a0, _a1)
 	} else {
 		r1 = ret.Error(1)

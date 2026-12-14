@@ -7,12 +7,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/numfmt"
 	"github.com/lhjnilsson/foreverbull/internal/redact"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	financeapi "github.com/lhjnilsson/foreverbull/pkg/finance/api"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/mapping"
@@ -33,6 +36,108 @@ type MarketdataServer struct {
 
 	pgx        *pgxpool.Pool
 	marketdata supplier.Marketdata
+}
+
+const pinNameLimit = 200
+
+func requirePinAdmin(ctx context.Context) error {
+	if !environment.GetAuthEnabled() {
+		return nil
+	}
+	account, ok := auth.FromContext(ctx)
+	if !ok || account.ID == "" {
+		return auth.GRPCStatus(auth.ErrUnauthorized)
+	}
+	if account.Role != auth.RoleAdmin {
+		return status.Error(codes.PermissionDenied, usercopy.PinForbidden())
+	}
+	return nil
+}
+
+func (fs *MarketdataServer) PinInstrument(ctx context.Context, req *servicePb.PinInstrumentRequest) (*servicePb.PinInstrumentResponse, error) {
+	if err := requirePinAdmin(ctx); err != nil {
+		return nil, err
+	}
+	symbol := strings.TrimSpace(req.GetSymbol())
+	if !ticker.Valid(symbol) {
+		return nil, status.Error(codes.InvalidArgument, usercopy.PinSymbol())
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(req.GetName())) > pinNameLimit {
+		return nil, status.Error(codes.InvalidArgument, usercopy.PinName(symbol))
+	}
+	if sentence := pinInput(symbol, req.GetShareClassFigi(), req.GetCompositeFigi()); sentence != "" {
+		return nil, status.Error(codes.InvalidArgument, sentence)
+	}
+	if fs == nil || fs.pgx == nil {
+		log.Error().Msg("pin store is not configured")
+		return nil, status.Error(codes.Internal, usercopy.PinStore())
+	}
+	pinned, err := securitymaster.PinInstrument(ctx, fs.pgx, securitymaster.PinRequest{
+		Symbol:         symbol,
+		ShareClassFIGI: req.GetShareClassFigi(),
+		CompositeFIGI:  req.GetCompositeFigi(),
+		Name:           req.GetName(),
+	})
+	if err != nil {
+		log.Error().Err(err).Str("symbol", ticker.Logged(symbol)).Msg("pin was not stored")
+		sentence, input := pinSentence(symbol, err)
+		code := codes.Internal
+		if input {
+			code = codes.InvalidArgument
+		}
+		return nil, status.Error(code, sentence)
+	}
+	return &servicePb.PinInstrumentResponse{
+		InstrumentId:   pinned.InstrumentID,
+		Symbol:         pinned.Symbol,
+		ShareClassFigi: pinned.ShareClassFIGI,
+		CompositeFigi:  pinned.CompositeFIGI,
+		Name:           pinned.Name,
+	}, nil
+}
+
+func pinInput(symbol, share, composite string) string {
+	share = strings.ToUpper(strings.TrimSpace(share))
+	composite = strings.ToUpper(strings.TrimSpace(composite))
+	ok := func(value string) bool {
+		if len(value) != 12 {
+			return false
+		}
+		for _, r := range value {
+			if (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+				return false
+			}
+		}
+		return true
+	}
+	if !ok(share) {
+		return usercopy.PinShareClassFIGI(symbol)
+	}
+	if !ok(composite) {
+		return usercopy.PinCompositeFIGI(symbol)
+	}
+	if share == composite {
+		return usercopy.PinFIGISame(symbol)
+	}
+	return ""
+}
+
+func pinSentence(symbol string, err error) (string, bool) {
+	var conflict *securitymaster.PinConflictError
+	if errors.As(err, &conflict) {
+		return usercopy.PinConflict(symbol), true
+	}
+	text := err.Error()
+	switch {
+	case strings.Contains(text, "share class and composite FIGI are the same"):
+		return usercopy.PinFIGISame(symbol), true
+	case strings.Contains(text, "share class FIGI is not 12"):
+		return usercopy.PinShareClassFIGI(symbol), true
+	case strings.Contains(text, "composite FIGI is not 12"):
+		return usercopy.PinCompositeFIGI(symbol), true
+	default:
+		return usercopy.PinStore(), false
+	}
 }
 
 func NewMarketdataServer(pgx *pgxpool.Pool, md supplier.Marketdata) *MarketdataServer {
@@ -639,8 +744,7 @@ func (fs *MarketdataServer) downloadSymbol(
 		if blocked != nil || fetched == nil {
 			return blocked
 		}
-		providerTicker = fetched.symbol
-		storeSymbol = marketdata.StoredSymbol(fetched.symbol)
+		storeSymbol = fetched.symbol
 		ohlcs = fetched.bars
 		ownerID = fetched.instrumentID
 	}

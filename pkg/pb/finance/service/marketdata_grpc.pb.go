@@ -23,6 +23,7 @@ const (
 	Marketdata_GetIndex_FullMethodName               = "/foreverbull.finance.service.v1.Marketdata/GetIndex"
 	Marketdata_DownloadHistoricalData_FullMethodName = "/foreverbull.finance.service.v1.Marketdata/DownloadHistoricalData"
 	Marketdata_GetOHLC_FullMethodName                = "/foreverbull.finance.service.v1.Marketdata/GetOHLC"
+	Marketdata_PinInstrument_FullMethodName          = "/foreverbull.finance.service.v1.Marketdata/PinInstrument"
 )
 
 // MarketdataClient is the client API for Marketdata service.
@@ -33,6 +34,7 @@ type MarketdataClient interface {
 	GetIndex(ctx context.Context, in *GetIndexRequest, opts ...grpc.CallOption) (*GetIndexResponse, error)
 	DownloadHistoricalData(ctx context.Context, in *DownloadHistoricalDataRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[DownloadHistoricalDataResponse], error)
 	GetOHLC(ctx context.Context, in *GetOHLCRequest, opts ...grpc.CallOption) (*GetOHLCResponse, error)
+	PinInstrument(ctx context.Context, in *PinInstrumentRequest, opts ...grpc.CallOption) (*PinInstrumentResponse, error)
 }
 
 type marketdataClient struct {
@@ -92,6 +94,16 @@ func (c *marketdataClient) GetOHLC(ctx context.Context, in *GetOHLCRequest, opts
 	return out, nil
 }
 
+func (c *marketdataClient) PinInstrument(ctx context.Context, in *PinInstrumentRequest, opts ...grpc.CallOption) (*PinInstrumentResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PinInstrumentResponse)
+	err := c.cc.Invoke(ctx, Marketdata_PinInstrument_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // MarketdataServer is the server API for Marketdata service.
 // All implementations must embed UnimplementedMarketdataServer
 // for forward compatibility.
@@ -100,6 +112,7 @@ type MarketdataServer interface {
 	GetIndex(context.Context, *GetIndexRequest) (*GetIndexResponse, error)
 	DownloadHistoricalData(*DownloadHistoricalDataRequest, grpc.ServerStreamingServer[DownloadHistoricalDataResponse]) error
 	GetOHLC(context.Context, *GetOHLCRequest) (*GetOHLCResponse, error)
+	PinInstrument(context.Context, *PinInstrumentRequest) (*PinInstrumentResponse, error)
 	mustEmbedUnimplementedMarketdataServer()
 }
 
@@ -121,6 +134,9 @@ func (UnimplementedMarketdataServer) DownloadHistoricalData(*DownloadHistoricalD
 }
 func (UnimplementedMarketdataServer) GetOHLC(context.Context, *GetOHLCRequest) (*GetOHLCResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetOHLC not implemented")
+}
+func (UnimplementedMarketdataServer) PinInstrument(context.Context, *PinInstrumentRequest) (*PinInstrumentResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method PinInstrument not implemented")
 }
 func (UnimplementedMarketdataServer) mustEmbedUnimplementedMarketdataServer() {}
 func (UnimplementedMarketdataServer) testEmbeddedByValue()                    {}
@@ -208,6 +224,24 @@ func _Marketdata_GetOHLC_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Marketdata_PinInstrument_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PinInstrumentRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MarketdataServer).PinInstrument(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Marketdata_PinInstrument_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MarketdataServer).PinInstrument(ctx, req.(*PinInstrumentRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // Marketdata_ServiceDesc is the grpc.ServiceDesc for Marketdata service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -226,6 +260,10 @@ var Marketdata_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetOHLC",
 			Handler:    _Marketdata_GetOHLC_Handler,
+		},
+		{
+			MethodName: "PinInstrument",
+			Handler:    _Marketdata_PinInstrument_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
