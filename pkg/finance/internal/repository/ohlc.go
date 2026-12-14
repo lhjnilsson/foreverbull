@@ -220,6 +220,7 @@ func (e *DuplicateDayError) Error() string {
 // re-fetched bar replaces the stored one, so prices adjusted after a split
 // never sit next to rows on the old scale. The volume must fit ohlc.volume.
 func (db *OHLC) Store(ctx context.Context, provider, symbol string, t time.Time, o, h, l, c float64, v uint64) error {
+	symbol = marketdata.StoredSymbol(symbol)
 	if err := validateBar(provider, symbol, t, o, h, l, c, v); err != nil {
 		return err
 	}
@@ -522,9 +523,10 @@ const (
 	defaultOHLCListLimit = 252
 )
 
-// storedSymbols maps each asked symbol to the name its bars are stored
-// under (BRK.B and BRK-B read BRKB), once each. Bars come back under the
-// stored name.
+// storedSymbols maps each asked symbol to the folded name its bars are
+// stored under (BRK.B and BRK-B read BRKB), once each. Bars come back
+// under that name. A provider is asked for the spelling on the
+// instrument's ticker or provider_symbol window, not this name.
 func storedSymbols(symbols []string) []string {
 	out := make([]string, 0, len(symbols))
 	seen := make(map[string]struct{}, len(symbols))
@@ -623,7 +625,8 @@ const stockDataWindow = time.Duration(defaultOHLCListLimit*2+30) * 24 * time.Hou
 // ErrAmbiguousSymbol, and returns no bars. time is inside
 // (asOf-window, asOf], at most limit bars per symbol. limit 0 means 252.
 // An empty symbol list returns no bars. A listed share class is read under
-// its stored name (BRK.B reads BRKB). Errors do not include a database URL.
+// its folded name (BRK.B and BRK-B read BRKB). Errors do not include a
+// database URL.
 func (db *OHLC) ListResolved(ctx context.Context, provider string, symbols []string, asOf time.Time, limit int) ([]*financepb.OHLC, error) {
 	if len(symbols) == 0 {
 		return nil, nil

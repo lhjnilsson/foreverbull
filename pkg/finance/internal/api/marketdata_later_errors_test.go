@@ -455,12 +455,12 @@ func TestDownloadUsesTheYahooShareClassSpelling(t *testing.T) {
 			meta.AssertNotCalled(t, "GetAsset", mock.Anything, tc.open)
 			var stored int
 			require.NoError(t, pool.QueryRow(context.Background(),
-				`SELECT count(*) FROM asset WHERE symbol = $1`, tc.yahoo).Scan(&stored))
+				`SELECT count(*) FROM asset WHERE symbol = $1`, tc.file).Scan(&stored))
 			require.Equal(t, 1, stored)
 			var mapped, instrument string
 			require.NoError(t, pool.QueryRow(context.Background(), `
 				SELECT symbol, instrument_id FROM provider_symbol WHERE provider = 'yahoo'`).Scan(&mapped, &instrument))
-			require.Equal(t, tc.yahoo, mapped)
+			require.Equal(t, tc.file, mapped)
 			var storedID string
 			require.NoError(t, pool.QueryRow(context.Background(), `SELECT id FROM instrument WHERE isin = $1`, tc.isin).Scan(&storedID))
 			require.Equal(t, storedID, instrument)

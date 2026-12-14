@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/mapping"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/priceunit"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
 )
@@ -86,7 +85,6 @@ func Load(path string) (*Book, error) {
 		if err != nil {
 			return nil, err
 		}
-		learnListingSymbols(book)
 		return book, nil
 	}
 	raw, err := os.ReadFile(path)
@@ -97,19 +95,7 @@ func Load(path string) (*Book, error) {
 	if err != nil {
 		return nil, listingsFileError(path, err)
 	}
-	learnListingSymbols(book)
 	return book, nil
-}
-
-func learnListingSymbols(book *Book) {
-	if book == nil {
-		return
-	}
-	symbols := make([]string, 0, len(book.rows))
-	for _, row := range book.rows {
-		symbols = append(symbols, row.Symbol)
-	}
-	mapping.Process().Learn(symbols...)
 }
 
 func listingsFileError(path string, err error) error {

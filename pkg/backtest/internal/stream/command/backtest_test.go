@@ -280,7 +280,7 @@ func (test *BacktestCommandTest) TestCreateFromETFRefusesAStartBeforeTheFirstSes
 }
 
 // Two universe files that spell Berkshire class B differently are the same
-// universe: BRK.B, BRK-B and BRKB all store as BRKB.
+// universe: BRK.B and BRK-B store as BRKB. A joined BRKB is that name.
 func (test *BacktestCommandTest) TestCreateBacktestFromBacktestStoresOneNamePerShareClass() {
 	period := func(assets ...*backtest.Backtest_Period_Asset) []*backtest.Backtest_Period {
 		return []*backtest.Backtest_Period{{
@@ -315,7 +315,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromBacktestStoresOneNamePerS
 		return symbols
 	}
 
-	for i, spelling := range []string{"BRK.B", "BRK-B", "BRKB"} {
+	for i, spelling := range []string{"BRK.B", "BRK-B"} {
 		name := fmt.Sprintf("share-class-%d", i)
 		test.Require().NoError(create(&backtest.Backtest{
 			Name:      name,
@@ -328,11 +328,17 @@ func (test *BacktestCommandTest) TestCreateBacktestFromBacktestStoresOneNamePerS
 		}), spelling)
 		test.Equal([]string{"AAPL", "BRKB"}, storedSymbols(name), spelling)
 	}
-	// BRK.B was learned before it was stored as BRKB, with no listings file
-	// and no asset_symbol row. Yahoo is asked for BRK-B.
-	test.Equal("BRK-B", financepkg.YahooSymbol("BRKB"))
+	test.Require().NoError(create(&backtest.Backtest{
+		Name: "share-class-joined", Benchmark: "SPY", Provider: "yahoo",
+		Periods: period(&backtest.Backtest_Period_Asset{Symbol: "BRKB", Enabled: true}),
+	}))
+	test.Equal([]string{"BRKB"}, storedSymbols("share-class-joined"))
+	// The joined name is not split. Yahoo is asked for BRK-B when the
+	// request is separated, and for BRKB when that is the only spelling.
+	test.Equal("BRKB", financepkg.YahooSymbol("BRKB"))
+	test.Equal("BRK-B", financepkg.YahooSymbol("BRK-B"))
 
-	// All three spellings in one file are one asset.
+	// Separated spellings in one file are one asset. BRKB stays beside them.
 	test.Require().NoError(create(&backtest.Backtest{
 		Name:      "share-class-all",
 		Benchmark: "BRK.B",
@@ -371,7 +377,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromBacktestStoresOneNamePerS
 		Provider: "yahoo",
 		Periods: period(
 			&backtest.Backtest_Period_Asset{Symbol: "BRK.B", Enabled: true},
-			&backtest.Backtest_Period_Asset{Symbol: "BRKB", Enabled: false},
+			&backtest.Backtest_Period_Asset{Symbol: "BRK-B", Enabled: false},
 		),
 	})
 	test.Require().ErrorContains(err, "BRKB is listed twice")

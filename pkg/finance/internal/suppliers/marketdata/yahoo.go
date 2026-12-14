@@ -61,10 +61,6 @@ type YahooClient struct {
 	// limiter spaces the Yahoo requests. Nil means the process-wide Yahoo
 	// limiter; tests set their own.
 	limiter *requestLimiter
-	// classes turns a joined iShares ticker into the provider's spelling
-	// after a listing or an ISIN search has taught it. Nil knows only the
-	// separated spelling.
-	classes *mapping.Classes
 }
 
 // OpenFIGIGate is the equity identity check and the ISIN-to-current-ticker
@@ -114,19 +110,14 @@ func (y *YahooClient) client() *http.Client {
 	}
 }
 
-func (y *YahooClient) yahooTicker(symbol string) string {
-	if y != nil && y.classes != nil {
-		return mapping.FormatYahoo(y.classes, symbol)
+func (y *YahooClient) yahooTicker(symbol string) (string, error) {
+	// The provider spelling comes only from the stored ticker. A class
+	// taught earlier is not a second spelling.
+	formatted, err := mapping.FormatProvider("yahoo", symbol, "")
+	if err != nil {
+		return "", err
 	}
-	return mapping.Yahoo(symbol)
-}
-
-// ShareClasses is the set this client uses for joined iShares tickers.
-func (y *YahooClient) ShareClasses() *mapping.Classes {
-	if y == nil {
-		return nil
-	}
-	return y.classes
+	return formatted, nil
 }
 
 // ChartClient is a Yahoo client that reads charts from raw. The identity
@@ -139,7 +130,7 @@ func ChartClient(raw string) *YahooClient {
 }
 
 func NewYahooClient() (supplier.Marketdata, error) {
-	yahoo := &YahooClient{classes: mapping.Process()}
+	yahoo := &YahooClient{}
 
 	// The cookie and crumb are fetched once at startup, before any request
 	// ctx exists.
@@ -215,15 +206,19 @@ type AssetResponse struct {
 	} `json:"quoteSummary"`
 }
 
-// GetAsset looks the symbol up under Yahoo's ticker (BRK-B for BRKB). A
-// share class is returned under the asked ticker, so it is stored and
-// reported the way the universe names it.
+// GetAsset asks Yahoo for the symbol it was given. A share class is
+// passed already spelled for Yahoo (BRK-B). A joined BRKB is not
+// rewritten. The asset row is stored under the folded name.
 func (y *YahooClient) GetAsset(ctx context.Context, symbol string) (*pb.Asset, error) {
 	quoteURL := y.quoteURL
 	if quoteURL == "" {
 		quoteURL = defaultYahooQuoteURL
 	}
-	resp, err := y.doRequest(ctx, quoteURL+url.PathEscape(y.yahooTicker(symbol)), "modules=quoteType")
+	asked, err := y.yahooTicker(symbol)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := y.doRequest(ctx, quoteURL+url.PathEscape(asked), "modules=quoteType")
 	if err != nil {
 		return nil, fmt.Errorf("error: %w", err)
 	}
@@ -282,7 +277,7 @@ func (y *YahooClient) GetAsset(ctx context.Context, symbol string) (*pb.Asset, e
 			return nil, fmt.Errorf("error identifying symbol %s: %w", asset.Symbol, err)
 		}
 	}
-	if y.yahooTicker(symbol) != strings.ToUpper(strings.TrimSpace(symbol)) || parseShareClass(symbol) {
+	if asked != strings.ToUpper(strings.TrimSpace(symbol)) || parseShareClass(symbol) {
 		asset.Symbol = strings.ToUpper(strings.TrimSpace(symbol))
 	}
 
@@ -418,7 +413,11 @@ func (y *YahooClient) FirstTradeDate(ctx context.Context, symbol string) (time.T
 		"interval=1d",
 	}
 	asked := strings.ToUpper(strings.TrimSpace(symbol))
-	resp, err := y.doRequest(ctx, chartURL+url.PathEscape(y.yahooTicker(symbol)), params...)
+	ticker, err := y.yahooTicker(symbol)
+	if err != nil {
+		return time.Time{}, err
+	}
+	resp, err := y.doRequest(ctx, chartURL+url.PathEscape(ticker), params...)
 	if err != nil {
 		return time.Time{}, lookupTransport("listing date", asked, ctx, err)
 	}
@@ -453,7 +452,11 @@ func (y *YahooClient) ChartIdentity(ctx context.Context, symbol string) (quoteTy
 		chartURL = defaultYahooChartURL
 	}
 	asked := strings.ToUpper(strings.TrimSpace(symbol))
-	raw := chartURL + url.PathEscape(y.yahooTicker(symbol)) + "?interval=1d&range=5d"
+	ticker, err := y.yahooTicker(symbol)
+	if err != nil {
+		return "", "", time.Time{}, err
+	}
+	raw := chartURL + url.PathEscape(ticker) + "?interval=1d&range=5d"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return "", "", time.Time{}, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
@@ -489,6 +492,10 @@ func (y *YahooClient) CloseOn(ctx context.Context, symbol string, on time.Time) 
 		chartURL = defaultYahooChartURL
 	}
 	asked := strings.ToUpper(strings.TrimSpace(symbol))
+	ticker, err := y.yahooTicker(symbol)
+	if err != nil {
+		return 0, err
+	}
 	asOf := time.Date(on.Year(), on.Month(), on.Day(), 0, 0, 0, 0, time.UTC)
 	end := time.Now().UTC().AddDate(0, 0, 1)
 	if y.now != nil {
@@ -496,7 +503,7 @@ func (y *YahooClient) CloseOn(ctx context.Context, symbol string, on time.Time) 
 	}
 	start := asOf.AddDate(0, 0, -14)
 	raw := fmt.Sprintf("%s%s?interval=1d&events=split&period1=%d&period2=%d",
-		chartURL, url.PathEscape(y.yahooTicker(symbol)), start.Unix(), end.Unix())
+		chartURL, url.PathEscape(ticker), start.Unix(), end.Unix())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
@@ -858,7 +865,11 @@ func (y *YahooClient) GetOHLC(ctx context.Context, symbol string, start time.Tim
 	if chartURL == "" {
 		chartURL = defaultYahooChartURL
 	}
-	chart := chartURL + url.PathEscape(y.yahooTicker(symbol))
+	ticker, err := y.yahooTicker(symbol)
+	if err != nil {
+		return nil, err
+	}
+	chart := chartURL + url.PathEscape(ticker)
 	params := []string{}
 	params = append(params, fmt.Sprintf("period1=%d", start.Unix()))
 
@@ -1061,7 +1072,11 @@ func (y *YahooClient) Listing(ctx context.Context, symbol string) (exchange, cur
 	if quoteURL == "" {
 		quoteURL = defaultYahooQuoteURL
 	}
-	resp, err := y.doRequest(ctx, quoteURL+url.PathEscape(y.yahooTicker(symbol)), "modules=quoteType,price")
+	ticker, err := y.yahooTicker(symbol)
+	if err != nil {
+		return "", "", err
+	}
+	resp, err := y.doRequest(ctx, quoteURL+url.PathEscape(ticker), "modules=quoteType,price")
 	if err != nil {
 		return "", "", fmt.Errorf("error: %w", err)
 	}

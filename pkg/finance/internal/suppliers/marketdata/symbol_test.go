@@ -47,14 +47,19 @@ func TestStooqResolvesShareClasses(t *testing.T) {
 	t.Parallel()
 	client, err := NewStooqClient(WithStooqExchange("US"))
 	require.NoError(t, err)
-	classes := mapping.NewClasses()
-	classes.Learn("BRK-B")
-	client.classes = classes
-	for asked, want := range map[string]string{"BRKB": "brk-b.us", "BRK.B": "brk-b.us", "BK": "bk.us"} {
-		code, canonical, err := client.resolveSymbol(asked)
+	// A separated class is spelled by the formatter. A joined ticker is
+	// not split, whether or not a class was known before.
+	for _, tc := range []struct{ asked, want string }{
+		{"BRK.B", "brk-b.us"},
+		{"BRK-B", "brk-b.us"},
+		{"BRK/B", "brk-b.us"},
+		{"BRKB", "brkb.us"},
+		{"BK", "bk.us"},
+	} {
+		code, canonical, err := client.resolveSymbol(tc.asked)
 		require.NoError(t, err)
-		require.Equal(t, want, code, asked)
-		require.Equal(t, asked, canonical)
+		require.Equal(t, tc.want, code, tc.asked)
+		require.Equal(t, strings.ToUpper(tc.asked), canonical)
 	}
 	// An exchange suffix is still a Stooq code, not a share class.
 	code, canonical, err := client.resolveSymbol("aapl.us")
@@ -89,18 +94,20 @@ const yahooBRKBChart = `{"chart":{"result":[{"meta":{"currency":"USD","symbol":"
 func TestYahooGetOHLCRequestsShareClassWithDash(t *testing.T) {
 	t.Parallel()
 	srv, paths := recordingServer(t, yahooBRKBChart)
-	classes := mapping.NewClasses()
-	classes.Learn("BRK-B")
-	client := &YahooClient{crumb: "test", chartURL: srv.URL + "/", classes: classes}
+	client := &YahooClient{crumb: "test", chartURL: srv.URL + "/"}
 	start := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2024, 1, 3, 0, 0, 0, 0, time.UTC)
 
-	bars, err := client.GetOHLC(context.Background(), "BRKB", start, &end)
+	bars, err := client.GetOHLC(context.Background(), "BRK-B", start, &end)
 	require.NoError(t, err)
 	require.Len(t, bars, 1)
 	require.InDelta(t, 362.6, bars[0].Close, 1e-9)
 	require.Len(t, paths(), 1)
 	require.True(t, strings.HasPrefix(paths()[0], "/BRK-B?"), paths()[0])
+
+	_, err = client.GetOHLC(context.Background(), "BRKB", start, &end)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(paths()[1], "/BRKB?"), paths()[1])
 }
 
 func TestYahooGetAssetKeepsTheAskedShareClassTicker(t *testing.T) {
@@ -108,39 +115,66 @@ func TestYahooGetAssetKeepsTheAskedShareClassTicker(t *testing.T) {
 	quote := `{"quoteSummary":{"result":[{"quoteType":{"exchange":"NYQ","symbol":"BRK-B",
 "quoteType":"EQUITY","shortName":"Berkshire Hathaway Inc. New","longName":"Berkshire Hathaway Inc."}}]}}`
 	srv, paths := recordingServer(t, quote)
-	classes := mapping.NewClasses()
-	classes.Learn("BRK-B")
-	client := &YahooClient{crumb: "test", quoteURL: srv.URL + "/", classes: classes, openfigi: acceptEquity{}}
+	client := &YahooClient{crumb: "test", quoteURL: srv.URL + "/", openfigi: acceptEquity{}}
 
-	asset, err := client.GetAsset(context.Background(), "BRKB")
+	asset, err := client.GetAsset(context.Background(), "BRK-B")
 	require.NoError(t, err)
-	require.Equal(t, "BRKB", asset.Symbol, "stored and reported as the universe names it")
+	require.Equal(t, "BRK-B", asset.Symbol, "stored and reported as the universe names it")
 	require.Equal(t, "Berkshire Hathaway Inc.", asset.Name)
 	require.True(t, strings.HasPrefix(paths()[0], "/BRK-B?"), paths()[0])
 }
 
-func TestAlpacaGetOHLCRequestsShareClassWithDot(t *testing.T) {
+func TestAlpacaAndStooqIgnoreATaughtShareClass(t *testing.T) {
 	t.Parallel()
-	response, err := json.Marshal(map[string]any{"bars": map[string]any{"BRK.B": []map[string]any{
-		{"t": "2024-01-02T05:00:00Z", "o": 362.0, "h": 364.1, "l": 360.5, "c": 362.6, "v": 3870000, "n": 1, "vw": 362.4},
-	}}})
+	// The request spelling comes only from the formatter. BRK-B is a share
+	// class. BRKB is not rewritten into one.
+	for _, tc := range []struct{ asked, alpaca, stooq string }{
+		{"BRK-B", "BRK.B", "brk-b.us"},
+		{"BRK.B", "BRK.B", "brk-b.us"},
+		{"BRKB", "BRKB", "brkb.us"},
+	} {
+		alpaca, err := mapping.FormatProvider("alpaca", tc.asked, "")
+		require.NoError(t, err)
+		require.Equal(t, tc.alpaca, alpaca, tc.asked)
+		stooq, err := mapping.FormatProvider("stooq", tc.asked, "")
+		require.NoError(t, err)
+		require.Equal(t, tc.stooq, stooq, tc.asked)
+	}
+
+	response, err := json.Marshal(map[string]any{"bars": map[string]any{
+		"BRK.B": []map[string]any{{"t": "2024-01-02T05:00:00Z", "o": 362.0, "h": 364.1, "l": 360.5, "c": 362.6, "v": 3870000, "n": 1, "vw": 362.4}},
+		"BRKB":  []map[string]any{{"t": "2024-01-02T05:00:00Z", "o": 362.0, "h": 364.1, "l": 360.5, "c": 362.6, "v": 3870000, "n": 1, "vw": 362.4}},
+	}})
 	require.NoError(t, err)
 	srv, paths := recordingServer(t, string(response))
-	classes := mapping.NewClasses()
-	classes.Learn("BRK-B")
 	bars := &AlpacaBars{opts: marketdata.ClientOpts{
 		APIKey: "key", APISecret: "secret", BaseURL: srv.URL,
-	}, classes: classes}
+	}}
 	start := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 	end := time.Date(2024, 1, 3, 0, 0, 0, 0, time.UTC)
-
-	ohlcs, err := bars.GetOHLC(context.Background(), "BRKB", start, &end)
+	_, err = bars.GetOHLC(context.Background(), "BRK-B", start, &end)
 	require.NoError(t, err)
-	require.Len(t, ohlcs, 1)
-	require.InDelta(t, 362.6, ohlcs[0].Close, 1e-9)
-	require.Len(t, paths(), 1)
+	_, err = bars.GetOHLC(context.Background(), "BRKB", start, &end)
+	require.NoError(t, err)
 	require.Contains(t, paths()[0], "BRK.B")
 	require.NotContains(t, paths()[0], "BRKB")
+	require.Contains(t, paths()[1], "BRKB")
+	require.NotContains(t, paths()[1], "BRK.B")
+
+	var asked []string
+	stooqSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Query().Get("s"))
+		w.Header().Set("Content-Type", "text/csv")
+		_, _ = w.Write([]byte("Date,Open,High,Low,Close,Volume\n2024-01-02,362,364.1,360.5,362.6,3870000\n"))
+	}))
+	t.Cleanup(stooqSrv.Close)
+	client, err := NewStooqClient(WithStooqExchange("US"), WithStooqBaseURL(stooqSrv.URL))
+	require.NoError(t, err)
+	_, err = client.GetOHLC(context.Background(), "BRK-B", start, &end)
+	require.NoError(t, err)
+	_, err = client.GetOHLC(context.Background(), "BRKB", start, &end)
+	require.NoError(t, err)
+	require.Equal(t, []string{"brk-b.us", "brkb.us"}, asked)
 }
 
 // VOD.L is Vodafone on London, not class L: every provider is asked for it as written.
@@ -191,15 +225,12 @@ func TestStoredSymbol(t *testing.T) {
 	}
 }
 
-// A joined iShares ticker is not a share class until a listing symbol for
-// that ISIN says so. The request then uses the provider's spelling, so
-// Yahoo is not asked for BRKB.
-func TestJoinedTickerNeedsAListingSymbol(t *testing.T) {
+// A joined ticker is not split. The separated spelling is what a provider
+// is asked for, and only when that spelling is the one stored.
+func TestJoinedTickerIsNotSplit(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "BRKB", yahooSymbol("BRKB"))
-	classes := mapping.NewClasses()
-	classes.LearnIfJoined("BRKB", []string{"BRK-B"})
-	require.Equal(t, "BRK-B", mapping.FormatYahoo(classes, "BRKB"))
+	require.Equal(t, "BRK-B", yahooSymbol("BRK-B"))
 	require.Equal(t, "BRKB", mapping.Stored("BRK.B"))
 	require.Equal(t, "BRKB", mapping.Stored("BRKB"))
 }

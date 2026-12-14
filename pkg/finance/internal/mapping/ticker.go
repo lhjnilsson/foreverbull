@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/ticker"
 	"github.com/rs/zerolog/log"
@@ -17,98 +16,9 @@ import (
 
 // separatedShareClass matches BRK.B, BRK-B, BRK/B and BRK B. The class
 // letter is A or B, the US share-class letters. A venue suffix such as L
-// or V is not a class. There is no list of companies: any root of that
-// shape is a class, and a joined iShares ticker (BRKB) is one only after
-// Classes learns the separated spelling from that ISIN's listing or from
-// the symbol a provider returned for the ISIN.
+// or V is not a class. A joined ticker (BRKB) is not a class: the letters
+// alone are not split.
 var separatedShareClass = regexp.MustCompile(`^([A-Z]{1,5})[.\-/ ]([AB])$`)
-
-// classID is one share class, company plus its letter.
-type classID struct {
-	company string
-	class   string
-}
-
-// Classes remembers joined tickers taught by a listing or a provider.
-// A nil Classes only knows the separated spelling.
-type Classes struct {
-	mu     sync.RWMutex
-	joined map[string]classID
-}
-
-// Process is the Classes the broker's price clients and the listings file share.
-func Process() *Classes {
-	processOnce.Do(func() { processClasses = NewClasses() })
-	return processClasses
-}
-
-var (
-	processOnce    sync.Once
-	processClasses *Classes
-)
-
-// NewClasses is an empty set. Learn teaches it.
-func NewClasses() *Classes {
-	return &Classes{joined: map[string]classID{}}
-}
-
-// Learn teaches the joined ticker of every separated share class in symbols.
-// BRK-B teaches BRKB. A symbol that is not a separated class teaches nothing.
-func (c *Classes) Learn(symbols ...string) {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, symbol := range symbols {
-		company, class, ok := parseSeparated(symbol)
-		if !ok {
-			continue
-		}
-		c.joined[company+class] = classID{company: company, class: class}
-	}
-}
-
-// LearnIfJoined teaches asked only when a hit is the separated spelling of
-// that exact joined ticker. META does not become MET-A. A hit for another
-// company is not this ticker.
-func (c *Classes) LearnIfJoined(asked string, hits []string) {
-	if c == nil {
-		return
-	}
-	asked = strings.ToUpper(strings.TrimSpace(asked))
-	var teach []string
-	for _, hit := range hits {
-		company, class, ok := parseSeparated(hit)
-		if !ok {
-			continue
-		}
-		if company+class == asked {
-			teach = append(teach, hit)
-		}
-	}
-	c.Learn(teach...)
-}
-
-// MightBeJoinedClass reports an iShares-style ticker that might be a share
-// class written without a separator. The letters alone are not enough, so
-// this only decides whether to ask the ISIN's listing. BK and BKNG are not.
-func MightBeJoinedClass(symbol string) bool {
-	upper := strings.ToUpper(strings.TrimSpace(symbol))
-	if len(upper) < 3 || len(upper) > 6 {
-		return false
-	}
-	if strings.ContainsAny(upper, ".-/ ") {
-		return false
-	}
-	for _, r := range upper {
-		if r < 'A' || r > 'Z' {
-			return false
-		}
-	}
-	last := upper[len(upper)-1]
-	return last == 'A' || last == 'B'
-}
 
 func parseSeparated(symbol string) (company, class string, ok bool) {
 	upper := strings.ToUpper(strings.TrimSpace(symbol))
@@ -119,32 +29,17 @@ func parseSeparated(symbol string) (company, class string, ok bool) {
 	return m[1], m[2], true
 }
 
-func resolve(c *Classes, symbol string) (company, class string, ok bool) {
-	if company, class, ok = parseSeparated(symbol); ok {
-		return company, class, true
-	}
-	if c == nil {
-		return "", "", false
-	}
-	upper := strings.ToUpper(strings.TrimSpace(symbol))
-	c.mu.RLock()
-	got, found := c.joined[upper]
-	c.mu.RUnlock()
-	if !found {
-		return "", "", false
-	}
-	return got.company, got.class, true
-}
-
-// ParseShareClass reads a separated share class, or a joined ticker this
-// Classes was taught. A nil Classes does not guess a joined ticker.
+// ParseShareClass reads a separated share class. A joined ticker is not one.
 func ParseShareClass(symbol string) (company, class string, ok bool) {
-	return resolve(nil, symbol)
+	return parseSeparated(symbol)
 }
 
-// Stored is the one name a share class is stored under: company plus class,
-// so BRK.B, BRK-B, BRK/B and BRK B are BRKB. A joined ticker is that name
-// already. Any other symbol, including an exchange suffix, is returned as typed.
+// Stored is the folded form of a separated share class, so BRK.B,
+// BRK-B, BRK/B and BRK B are BRKB. A joined ticker such as BRKB is not
+// split. Any other symbol, including an exchange suffix, is returned as
+// typed. Bars and asset rows use this name. A provider is asked for the
+// spelling on the instrument's ticker or provider_symbol window, not
+// this folded name.
 func Stored(symbol string) string {
 	if company, class, ok := parseSeparated(symbol); ok {
 		return company + class
@@ -170,29 +65,28 @@ func YahooFromOpenFIGI(symbol string) (string, bool) {
 }
 
 // Yahoo is the ticker Yahoo is asked for. A separated share class uses a
-// dash (BRK-B). A joined ticker uses a dash only when c was taught it.
-// Other tickers are only upper-cased.
-func Yahoo(symbol string) string { return formatYahoo(nil, symbol) }
+// dash (BRK-B). A joined ticker is not split. Other tickers are upper-cased.
+func Yahoo(symbol string) string { return formatYahoo(symbol) }
 
-// FormatYahoo is Yahoo with the joined tickers c has learned.
-func FormatYahoo(c *Classes, symbol string) string { return formatYahoo(c, symbol) }
+// FormatYahoo is Yahoo.
+func FormatYahoo(symbol string) string { return formatYahoo(symbol) }
 
-func formatYahoo(c *Classes, symbol string) string {
-	if company, class, ok := resolve(c, symbol); ok {
+func formatYahoo(symbol string) string {
+	if company, class, ok := parseSeparated(symbol); ok {
 		return company + "-" + class
 	}
 	return strings.ToUpper(strings.TrimSpace(symbol))
 }
 
 // Alpaca is the ticker Alpaca is asked for. A separated share class uses a
-// dot (BRK.B). Other tickers are only upper-cased.
-func Alpaca(symbol string) string { return formatAlpaca(nil, symbol) }
+// dot (BRK.B). A joined ticker is not split. Other tickers are upper-cased.
+func Alpaca(symbol string) string { return formatAlpaca(symbol) }
 
-// FormatAlpaca is Alpaca with the joined tickers c has learned.
-func FormatAlpaca(c *Classes, symbol string) string { return formatAlpaca(c, symbol) }
+// FormatAlpaca is Alpaca.
+func FormatAlpaca(symbol string) string { return formatAlpaca(symbol) }
 
-func formatAlpaca(c *Classes, symbol string) string {
-	if company, class, ok := resolve(c, symbol); ok {
+func formatAlpaca(symbol string) string {
+	if company, class, ok := parseSeparated(symbol); ok {
 		return company + "." + class
 	}
 	return strings.ToUpper(strings.TrimSpace(symbol))
@@ -247,14 +141,14 @@ func stooqSuffixFor(suffix string) (string, bool) {
 
 // StooqShareClass is Stooq's daily code for a separated share class.
 // exchange is Stooq's suffix, so US is brk-b.us. An empty exchange is not
-// a code. A joined ticker needs FormatStooqShareClass.
+// a code. A joined ticker is not a share class.
 func StooqShareClass(symbol, exchange string) (string, bool) {
-	return FormatStooqShareClass(nil, symbol, exchange)
+	return FormatStooqShareClass(symbol, exchange)
 }
 
-// FormatStooqShareClass is StooqShareClass with the joined tickers c has learned.
-func FormatStooqShareClass(c *Classes, symbol, exchange string) (string, bool) {
-	company, class, ok := resolve(c, symbol)
+// FormatStooqShareClass is Stooq's daily code for a separated share class.
+func FormatStooqShareClass(symbol, exchange string) (string, bool) {
+	company, class, ok := parseSeparated(symbol)
 	if !ok || strings.TrimSpace(exchange) == "" {
 		return "", false
 	}
@@ -267,20 +161,20 @@ func FormatStooqShareClass(c *Classes, symbol, exchange string) (string, bool) {
 // exchange. Anything else uses exchange, which the caller has already
 // required. There is no implied market.
 func Stooq(symbol, exchange string) (code, canonical string, err error) {
-	return FormatStooq(nil, symbol, exchange)
+	return FormatStooq(symbol, exchange)
 }
 
-// FormatStooq is Stooq with the joined tickers c has learned.
-func FormatStooq(c *Classes, symbol, exchange string) (code, canonical string, err error) {
+// FormatStooq is Stooq. A joined ticker is not split.
+func FormatStooq(symbol, exchange string) (code, canonical string, err error) {
 	symbol = strings.TrimSpace(symbol)
 	if symbol == "" {
 		return "", "", errors.New("missing symbol")
 	}
-	if _, _, ok := resolve(c, symbol); ok {
+	if _, _, ok := parseSeparated(symbol); ok {
 		if strings.TrimSpace(exchange) == "" {
 			return "", "", errors.New("stooq exchange is empty")
 		}
-		classCode, _ := FormatStooqShareClass(c, symbol, exchange)
+		classCode, _ := FormatStooqShareClass(symbol, exchange)
 		return classCode, strings.ToUpper(symbol), nil
 	}
 	if i := strings.LastIndexByte(symbol, '.'); i > 0 {
@@ -313,11 +207,11 @@ func stooqSuffixed(name, suffix string) (code, canonical string, err error) {
 func ProviderTicker(provider, symbol, stooqExchange string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "yahoo":
-		return FormatYahoo(nil, symbol), nil
+		return FormatYahoo(symbol), nil
 	case "alpaca":
-		return FormatAlpaca(nil, symbol), nil
+		return FormatAlpaca(symbol), nil
 	case "stooq":
-		code, _, err := FormatStooq(nil, symbol, stooqExchange)
+		code, _, err := FormatStooq(symbol, stooqExchange)
 		return code, err
 	default:
 		return "", fmt.Errorf("unknown price provider %q; valid providers: yahoo, stooq, alpaca", provider)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/finance"
 )
 
@@ -82,6 +83,7 @@ func (db *Asset) ListBySymbols(ctx context.Context, symbols []string) ([]*pb.Ass
 }
 
 func (db *Asset) Store(ctx context.Context, symbol, name string) error {
+	symbol = marketdata.StoredSymbol(symbol)
 	_, err := db.Conn.Exec(ctx,
 		`INSERT INTO asset(symbol, name) values($1, $2)
 		ON CONFLICT DO NOTHING`, symbol, name)
@@ -93,6 +95,7 @@ func (db *Asset) Store(ctx context.Context, symbol, name string) error {
 }
 
 func (db *Asset) Get(ctx context.Context, symbol string) (*pb.Asset, error) {
+	symbol = marketdata.StoredSymbol(symbol)
 	asset := pb.Asset{Symbol: symbol}
 
 	err := db.Conn.QueryRow(ctx,

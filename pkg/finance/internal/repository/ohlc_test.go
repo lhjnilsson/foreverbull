@@ -517,8 +517,8 @@ func (test *OHLCTests) TestListRespectsAsOfLimitAndProvider() {
 	test.Empty(missing)
 }
 
-// A share class is stored as BRKB; a read for BRK.B or BRK-B finds those
-// rows. VOD.L is not a listed class and is read exactly as typed.
+// Legacy bars stored as BRKB are found by BRK.B and by BRK-B. VOD.L is
+// not a listed class and is read exactly as typed.
 func (test *OHLCTests) TestListReadsShareClassUnderStoredName() {
 	ctx := context.Background()
 	assets := repository.Asset{Conn: test.conn}
@@ -528,7 +528,7 @@ func (test *OHLCTests) TestListReadsShareClassUnderStoredName() {
 	test.Require().NoError(test.ohlcStorage.Store(ctx, "yahoo", "BRKB", day, 1, 2, 0.5, 250, 10))
 	test.Require().NoError(test.ohlcStorage.Store(ctx, "yahoo", "VOD.L", day, 1, 2, 0.5, 90, 10))
 
-	for _, asked := range []string{"BRK.B", "BRK-B", "BRKB"} {
+	for _, asked := range []string{"BRK.B", "BRK-B"} {
 		bars, err := test.ohlcStorage.List(ctx, "yahoo", []string{asked}, day, 10)
 		test.Require().NoError(err, asked)
 		test.Require().Len(bars, 1, asked)

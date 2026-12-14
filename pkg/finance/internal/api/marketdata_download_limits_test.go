@@ -39,18 +39,19 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataSkipsRepeatedSymbols() {
 	suite.Equal(servicePb.DownloadHistoricalDataResponse_STATUS_OK, msgs[0].GetStatus(), msgs[0].GetError())
 }
 
-// BRK.B, BRK-B and BRKB in one request are one share class: it is fetched,
-// stored and reported once, under its stored name BRKB.
+// BRK.B and BRK-B are one share class. Bars are stored as BRKB.
+// Yahoo is asked for BRK-B. BRKB alone is not a second request when
+// a separated spelling is in the same request.
 func (suite *MarketdataTest) TestDownloadHistoricalDataFetchesShareClassSpellingsOnce() {
-	suite.marketdata.On("GetAsset", mock.Anything, "BRKB").
-		Return(&pb.Asset{Symbol: "BRKB", Name: "Berkshire Hathaway Inc."}, nil).Once()
-	suite.marketdata.On("GetOHLC", mock.Anything, "BRKB", mock.Anything, mock.Anything).Return([]*pb.OHLC{{
+	suite.marketdata.On("GetAsset", mock.Anything, "BRK-B").
+		Return(&pb.Asset{Symbol: "BRK-B", Name: "Berkshire Hathaway Inc."}, nil).Once()
+	suite.marketdata.On("GetOHLC", mock.Anything, "BRK-B", mock.Anything, mock.Anything).Return([]*pb.OHLC{{
 		Timestamp: timestamppb.New(time.Date(2024, 6, 3, 0, 0, 0, 0, time.UTC)),
 		Open:      400, High: 405, Low: 398, Close: 402, Volume: 100,
 	}}, nil).Once()
 
 	rsp, err := suite.client.DownloadHistoricalData(context.Background(), &servicePb.DownloadHistoricalDataRequest{
-		Symbols:   []string{"BRK.B", "BRK-B", "BRKB"},
+		Symbols:   []string{"BRK.B", "BRK-B"},
 		StartDate: &internal_pb.Date{Year: 2024, Month: 6, Day: 3},
 		EndDate:   &internal_pb.Date{Year: 2024, Month: 6, Day: 3},
 		Provider:  "yahoo",
@@ -58,7 +59,10 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataFetchesShareClassSpelling
 	suite.Require().NoError(err)
 	msgs := suite.recvAll(rsp)
 	suite.Require().Len(msgs, 1)
-	suite.Equal("BRKB", msgs[0].GetSymbol())
+	suite.Equal("BRK.B", msgs[0].GetSymbol())
+	var stored string
+	suite.Require().NoError(suite.pgx.QueryRow(context.Background(), `SELECT symbol FROM ohlc LIMIT 1`).Scan(&stored))
+	suite.Equal("BRKB", stored)
 	suite.Equal(servicePb.DownloadHistoricalDataResponse_STATUS_OK, msgs[0].GetStatus(), msgs[0].GetError())
 	suite.marketdata.AssertNumberOfCalls(suite.T(), "GetAsset", 1)
 	suite.marketdata.AssertNumberOfCalls(suite.T(), "GetOHLC", 1)
@@ -133,8 +137,8 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataAllowsExactlyTheCap() {
 	suite.Len(suite.recvAll(rsp), marketdata.MaxDownloadSymbols)
 }
 
-// The cap counts stored names: 9,999 symbols plus BRK.B, BRK-B and BRKB is
-// exactly the cap (10,002 as typed), so it is allowed and reported once each.
+// The cap counts folded names: 9,999 symbols plus BRKB (from BRK.B,
+// BRK-B and BRKB) is exactly the cap, so it is allowed.
 func (suite *MarketdataTest) TestDownloadHistoricalDataCountsShareClassSpellingsOnceAgainstTheCap() {
 	symbols := append(distinctSymbols(marketdata.MaxDownloadSymbols-1), "BRK.B", "BRK-B", "BRKB")
 	suite.acceptAll()

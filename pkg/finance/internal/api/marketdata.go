@@ -136,9 +136,11 @@ var errDownloadTimeLimit = errors.New("download time limit reached")
 // price provider: asset metadata stays on Yahoo.
 const metadataProvider = "yahoo"
 
-// downloadSymbols returns the request's symbols under their stored names
-// (marketdata.StoredSymbol: BRK.B, BRK-B and BRKB are BRKB) with repeats left
-// out, in request order, so each symbol is fetched, stored and reported once.
+// downloadSymbols returns one spelling per folded stored name, in request
+// order. A separated share class (BRK.B, BRK-B, BRK/B) is kept so the
+// provider is asked for that spelling; a joined BRKB stays BRKB. Repeats
+// of the same stored name are left out. Bars are stored under the folded
+// name.
 //
 // More than marketdata.MaxDownloadSymbols distinct symbols is
 // InvalidArgument; counting stops at the first symbol over the cap. Nothing
@@ -147,21 +149,29 @@ const metadataProvider = "yahoo"
 func downloadSymbols(symbols []string) ([]string, error) {
 	// Distinct stored names, the count marketdata.DownloadSymbolCount gives
 	// backtest create.
-	seen := make(map[string]struct{}, min(len(symbols), marketdata.MaxDownloadSymbols+1))
+	seen := make(map[string]int, min(len(symbols), marketdata.MaxDownloadSymbols+1))
 	out := make([]string, 0, min(len(symbols), marketdata.MaxDownloadSymbols))
 	for _, symbol := range symbols {
-		// BRK.B must be learned before it is folded to BRKB, or the provider
-		// is asked for BRKB and answers 404.
-		mapping.Process().Learn(symbol)
 		name := marketdata.StoredSymbol(symbol)
-		if _, ok := seen[name]; ok {
+		if idx, ok := seen[name]; ok {
+			// A separated spelling can be formatted for the provider.
+			// A joined name that arrived first cannot.
+			if _, _, share := mapping.ParseShareClass(symbol); share {
+				if _, _, already := mapping.ParseShareClass(out[idx]); !already {
+					out[idx] = strings.ToUpper(strings.TrimSpace(symbol))
+				}
+			}
 			continue
 		}
 		if len(out) == marketdata.MaxDownloadSymbols {
 			return nil, status.Error(codes.InvalidArgument, tooManySymbolsMessage)
 		}
-		seen[name] = struct{}{}
-		out = append(out, name)
+		seen[name] = len(out)
+		spell := name
+		if _, _, share := mapping.ParseShareClass(symbol); share {
+			spell = strings.ToUpper(strings.TrimSpace(symbol))
+		}
+		out = append(out, spell)
 	}
 	return out, nil
 }
@@ -262,8 +272,8 @@ func noPriceDataError(symbol string) error {
 	return fmt.Errorf("%w for %s", errNoPriceData, symbol)
 }
 
-// sameTicker reports whether a and b name one ticker: the same stored name
-// (marketdata.StoredSymbol: BRK.B, BRK-B and BRKB are BRKB), in any case.
+// sameTicker reports whether a and b name one ticker: the same folded
+// stored name (BRK.B, BRK-B and BRKB are BRKB), in any case.
 func sameTicker(a, b string) bool {
 	return strings.EqualFold(marketdata.StoredSymbol(a), marketdata.StoredSymbol(b))
 }
@@ -386,47 +396,6 @@ func failSymbol(ctx context.Context, sender *downloadSender,
 	sender.send(rsp)
 }
 
-// learnJoinedShareClass teaches a joined iShares ticker from the provider's
-// symbol for its ISIN. BRKB stays BRKB until a hit such as BRK-B is the
-// same letters with a class separator. A search that fails is logged and
-// does not fail the download: the chart request is still made.
-func learnJoinedShareClass(ctx context.Context, fs *MarketdataServer, symbol string, on time.Time) {
-	if fs == nil || fs.marketdata == nil || fs.pgx == nil || !mapping.MightBeJoinedClass(symbol) {
-		return
-	}
-	sharer, ok := fs.marketdata.(interface{ ShareClasses() *mapping.Classes })
-	if !ok || sharer.ShareClasses() == nil {
-		return
-	}
-	classes := sharer.ShareClasses()
-	if mapping.FormatYahoo(classes, symbol) != strings.ToUpper(strings.TrimSpace(symbol)) {
-		return
-	}
-	inst, err := (&repository.Instruments{Conn: fs.pgx}).Resolve(ctx, symbol, on)
-	if err != nil || inst == nil || strings.TrimSpace(inst.ISIN) == "" {
-		return
-	}
-	assets, err := fs.marketdata.SearchAsset(ctx, inst.ISIN)
-	if err != nil {
-		log.Warn().Err(err).Str("symbol", symbol).Str("isin", inst.ISIN).
-			Msg("joined ticker was not matched to a listing symbol")
-		return
-	}
-	hits := make([]string, 0, len(assets))
-	for _, asset := range assets {
-		if asset == nil {
-			continue
-		}
-		// A hit with no ISIN is not this instrument. Only the same ISIN teaches
-		// the joined ticker.
-		if !strings.EqualFold(strings.TrimSpace(asset.GetISIN()), inst.ISIN) {
-			continue
-		}
-		hits = append(hits, asset.GetSymbol())
-	}
-	classes.LearnIfJoined(symbol, hits)
-}
-
 type listingMemoKey struct{}
 
 type listingHit struct {
@@ -522,11 +491,6 @@ func (fs *MarketdataServer) downloadSymbol(
 		Status: servicePb.DownloadHistoricalDataResponse_STATUS_OK,
 	}
 
-	// A joined iShares ticker (BRKB) is not guessed from the letters. When
-	// the ISIN is already stored, the provider's symbol for that ISIN
-	// teaches the class, so the chart is asked for BRK-B and not BRKB.
-	learnJoinedShareClass(ctx, fs, symbol, start)
-
 	// A non-US suffix refuses before the asset lookup, the price retry, and
 	// the later-ticker search. The quote, when the download checked it, has
 	// already stopped the request; this is the suffix on its own.
@@ -542,6 +506,18 @@ func (fs *MarketdataServer) downloadSymbol(
 	if resolveErr != nil {
 		failSymbol(ctx, sender, rsp, resolveErr)
 		return nil
+	}
+	// A folded share class with no later listing is asked under Yahoo's
+	// spelling (BRKB is BRK-B). An ISIN holding already replaced the file
+	// ticker above. A joined name outside the evidence list is asked as
+	// stored.
+	if yahooSymbol == symbol {
+		spelled, serr := mapping.Spell(metadataProvider, symbol, "", nil)
+		if serr != nil {
+			failSymbol(ctx, sender, rsp, serr)
+			return nil
+		}
+		yahooSymbol = spelled
 	}
 
 	asset, err := fs.marketdata.GetAsset(ctx, yahooSymbol)
@@ -601,20 +577,24 @@ func (fs *MarketdataServer) downloadSymbol(
 		return nil
 	}
 
-	if err := assetRepo.Store(ctx, asset.Symbol, asset.Name); err != nil {
+	// Bars and the asset row use the folded name. The provider is asked
+	// for the spelling it returned, which for a share class is BRK-B
+	// even when the row is stored as BRKB.
+	providerTicker := asset.Symbol
+	storeSymbol := marketdata.StoredSymbol(providerTicker)
+	if err := assetRepo.Store(ctx, storeSymbol, asset.Name); err != nil {
 		failSymbol(ctx, sender, rsp, internalDownloadError(symbol, "store asset", err))
 		return nil
 	}
-
-	storeSymbol := asset.Symbol
 	// The provider may answer for another ticker than the one asked, such as
 	// a renamed company's current one (FB answered as META), and the bars are
 	// then fetched and stored under that ticker. It is named as a later
 	// ticker, so the bars are never read without a word. Another spelling of
-	// the asked ticker (aapl as AAPL, BRK-B for BRKB) is the asked ticker.
+	// the asked ticker (aapl as AAPL; BRK-B and BRKB are one stored name)
+	// is the asked ticker.
 	answeredAs := ""
-	if !sameTicker(asset.Symbol, symbol) {
-		answeredAs = asset.Symbol
+	if !sameTicker(providerTicker, symbol) {
+		answeredAs = providerTicker
 	}
 	// A provider that knows it would ask for nothing (Alpaca, when no
 	// completed session is in the range or its 15-minute cap on recent data
@@ -627,7 +607,7 @@ func (fs *MarketdataServer) downloadSymbol(
 		sender.send(rsp)
 		return nil
 	}
-	ohlcs, err := askedTickerBars(ctx, bars, symbol, provider, storeSymbol, start, end)
+	ohlcs, err := askedTickerBars(ctx, bars, symbol, provider, providerTicker, start, end)
 	if err != nil {
 		var blocked *marketdata.BlockedError
 		if errors.As(err, &blocked) {
@@ -659,12 +639,13 @@ func (fs *MarketdataServer) downloadSymbol(
 		if blocked != nil || fetched == nil {
 			return blocked
 		}
-		storeSymbol = fetched.symbol
+		providerTicker = fetched.symbol
+		storeSymbol = marketdata.StoredSymbol(fetched.symbol)
 		ohlcs = fetched.bars
 		ownerID = fetched.instrumentID
 	}
 
-	return fs.storeFetchedBars(ctx, sender, rsp, symbol, provider, storeSymbol, ownerID, start, end, ohlcs, ohlcRepo, bars)
+	return fs.storeFetchedBars(ctx, sender, rsp, symbol, provider, storeSymbol, providerTicker, ownerID, start, end, ohlcs, ohlcRepo, bars)
 }
 
 // storeFetchedBars writes the bars already fetched and reports a store
@@ -674,14 +655,17 @@ func (fs *MarketdataServer) storeFetchedBars(
 	ctx context.Context,
 	sender *downloadSender,
 	rsp *servicePb.DownloadHistoricalDataResponse,
-	symbol, provider, storeSymbol, ownerID string,
+	symbol, provider, storeSymbol, askSymbol, ownerID string,
 	start time.Time,
 	end *time.Time,
 	ohlcs []*pb.OHLC,
 	ohlcRepo repository.OHLC,
 	bars supplier.Marketdata,
 ) *marketdata.BlockedError {
-	fetch := prefetchedBars(ctx, bars, storeSymbol, start, end, ohlcs)
+	if askSymbol == "" {
+		askSymbol = storeSymbol
+	}
+	fetch := prefetchedBars(ctx, bars, askSymbol, start, end, ohlcs)
 	if err := ohlcRepo.SyncSourceThen(ctx, provider, storeSymbol, start, end, fetch, bars,
 		func(ctx context.Context, tx pgx.Tx) error {
 			id := ownerID
@@ -772,6 +756,25 @@ func nothingToFetch(ctx context.Context, bars supplier.Marketdata, start time.Ti
 	return ok && ranged.NothingToFetch(ctx, start, end)
 }
 
+// providerAsk is the symbol the provider is asked for. A separated
+// spelling is formatted. A folded name in the evidence list is too
+// (BRKB is BRK-B on Yahoo). A joined name outside that list is asked
+// as stored.
+func providerAsk(provider, request, stored string) (string, error) {
+	hints := make([]string, 0, 2)
+	if strings.TrimSpace(request) != "" {
+		hints = append(hints, request)
+	}
+	if strings.TrimSpace(stored) != "" {
+		hints = append(hints, stored)
+	}
+	base := stored
+	if strings.TrimSpace(base) == "" {
+		base = request
+	}
+	return mapping.Spell(provider, base, "", hints)
+}
+
 // askedTickerBars fetches the bars of the asked ticker. Empty bars with a
 // nil error are the provider's answer that it has none (an empty answer,
 // or ErrNoBars such as Yahoo's Not Found or Stooq's No data). That is the
@@ -782,7 +785,11 @@ func nothingToFetch(ctx context.Context, bars supplier.Marketdata, start time.Ti
 func askedTickerBars(ctx context.Context, bars supplier.Marketdata, symbol, provider, storeSymbol string,
 	start time.Time, end *time.Time,
 ) ([]*pb.OHLC, error) {
-	ohlcs, err := bars.GetOHLC(ctx, storeSymbol, start, end)
+	asked, err := providerAsk(provider, symbol, storeSymbol)
+	if err != nil {
+		return nil, err
+	}
+	ohlcs, err := bars.GetOHLC(ctx, asked, start, end)
 	if err == nil && len(ohlcs) > 0 {
 		return ohlcs, nil
 	}
@@ -804,7 +811,7 @@ func askedTickerBars(ctx context.Context, bars supplier.Marketdata, symbol, prov
 	// Yahoo sometimes answers a listed symbol (BK) with no data, and a bar
 	// with no price gets one more ask too (universe.md §7.5). Ask once more
 	// before treating the ticker as renamed or missing.
-	ohlcs, err = retryOHLC(ctx, bars, storeSymbol, start, end)
+	ohlcs, err = retryOHLC(ctx, bars, asked, start, end)
 	if err == nil && len(ohlcs) > 0 {
 		return ohlcs, nil
 	}
@@ -952,7 +959,7 @@ func (fs *MarketdataServer) finishLaterTicker(
 	if blocked != nil || fetched == nil {
 		return blocked
 	}
-	return fs.storeFetchedBars(ctx, sender, rsp, symbol, provider, fetched.symbol, fetched.instrumentID,
+	return fs.storeFetchedBars(ctx, sender, rsp, symbol, provider, marketdata.StoredSymbol(fetched.symbol), fetched.symbol, fetched.instrumentID,
 		start, end, fetched.bars, ohlcRepo, bars)
 }
 
