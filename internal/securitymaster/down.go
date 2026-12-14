@@ -26,6 +26,14 @@ func downIn(ctx context.Context, conn postgres.Query) error {
 	if err := DropManifest(ctx, conn); err != nil {
 		return err
 	}
+	// Manual and broker provider_symbol rows, and providers this migration
+	// added, are removed before the old checks are put back. One such row
+	// must not block Down, the same way a backtest pin does not. Rows whose
+	// provider is yahoo, stooq, or alpaca and whose evidence is download,
+	// snapshot, or migration stay.
+	if err := dropBlockingProviderSymbols(ctx, conn); err != nil {
+		return err
+	}
 	if err := RestoreProviderSymbols(ctx, conn); err != nil {
 		return err
 	}

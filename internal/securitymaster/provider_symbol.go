@@ -198,6 +198,23 @@ func dropListingPointer(ctx context.Context, conn postgres.Query) error {
 	return nil
 }
 
+// dropBlockingProviderSymbols removes rows the previous provider_symbol
+// checks cannot hold. Down then restores those checks. The rows that
+// already matched the previous checks are left in place.
+func dropBlockingProviderSymbols(ctx context.Context, conn postgres.Query) error {
+	exists, err := tableExists(ctx, conn, "provider_symbol")
+	if err != nil || !exists {
+		return err
+	}
+	if _, err = conn.Exec(ctx, `
+		DELETE FROM provider_symbol
+		 WHERE provider NOT IN ('yahoo', 'stooq', 'alpaca')
+		    OR evidence NOT IN ('download', 'snapshot', 'migration')`); err != nil {
+		return fmt.Errorf("provider_symbol: %w", err)
+	}
+	return nil
+}
+
 // RestoreProviderSymbols drops the listing pointer and the providers added
 // with it. A row that uses one of those providers, or evidence manual or
 // broker, is named and nothing is changed.
