@@ -151,9 +151,25 @@ message GetOHLCResponse {
   repeated foreverbull.finance.v1.OHLC bars = 1;
 }
 
+message PinInstrumentRequest {
+  string symbol = 1;
+  string share_class_figi = 2;
+  string composite_figi = 3;
+  string name = 4;
+}
+
+message PinInstrumentResponse {
+  string instrument_id = 1;
+  string symbol = 2;
+  string share_class_figi = 3;
+  string composite_figi = 4;
+  string name = 5;
+}
+
 service Marketdata {
   rpc GetAsset(GetAssetRequest) returns (GetAssetResponse) {}
   rpc GetIndex(GetIndexRequest) returns (GetIndexResponse) {}
   rpc DownloadHistoricalData(DownloadHistoricalDataRequest) returns (stream DownloadHistoricalDataResponse) {}
   rpc GetOHLC(GetOHLCRequest) returns (GetOHLCResponse) {}
+  rpc PinInstrument(PinInstrumentRequest) returns (PinInstrumentResponse) {}
 }

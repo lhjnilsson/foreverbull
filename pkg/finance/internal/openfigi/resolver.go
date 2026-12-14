@@ -11,12 +11,28 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 )
 
+// ManualLookup is a manual pin for a ticker. found is false when there
+// is no current pin. The resolver does not call OpenFIGI for that ticker.
+type ManualLookup interface {
+	ManualIdentity(ctx context.Context, ticker string) (Identity, bool, error)
+}
+
 // Resolver maps tickers and ISINs through OpenFIGI and stores every call.
 type Resolver struct {
 	client *Client
 	store  Store
+	manual ManualLookup
 	now    func() time.Time
 	log    componentLog
+}
+
+// UseManual makes a manual pin win over OpenFIGI. A nil lookup leaves
+// resolution unchanged.
+func (r *Resolver) UseManual(lookup ManualLookup) {
+	if r == nil {
+		return
+	}
+	r.manual = lookup
 }
 
 // NewResolver stores every mapping call in store. store may be nil only
@@ -245,6 +261,17 @@ func (r *Resolver) resolveJobs(ctx context.Context, jobs []Job, keepRows bool) [
 		if job.IDValue == "" {
 			out[i].Err = errors.New("openfigi isin is empty")
 			continue
+		}
+		if job.IDType == "TICKER" && r.manual != nil {
+			id, ok, err := r.manual.ManualIdentity(ctx, job.IDValue)
+			if err != nil {
+				out[i].Err = err
+				continue
+			}
+			if ok {
+				out[i] = resolved{ID: id}
+				continue
+			}
 		}
 		key := RequestKey(job)
 		newest, hasNewest, err := r.newestAny(ctx, key)
