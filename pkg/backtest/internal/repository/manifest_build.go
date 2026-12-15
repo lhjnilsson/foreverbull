@@ -13,6 +13,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/pkg/finance"
 )
 
@@ -49,6 +50,10 @@ func planManifest(ctx context.Context, conn postgres.Query, executionID, source 
 	for _, symbol := range symbols {
 		built, err := resolveSymbol(ctx, conn, info, symbol, recordedAt)
 		if err != nil {
+			var notReady *NotReadyError
+			if errors.As(err, &notReady) {
+				return Manifest{}, err
+			}
 			if errors.Is(err, errNoInstrument) {
 				missing = append(missing, symbol)
 				continue
@@ -374,6 +379,13 @@ func aliasWindows(ctx context.Context, conn postgres.Query, instrumentID string)
 }
 
 func storedProviderWindows(ctx context.Context, conn postgres.Query, instrumentID string, listingID int64) ([]ManifestWindow, error) {
+	pointed, err := auth.ColumnExists(ctx, conn, "provider_symbol", "listing_id")
+	if err != nil {
+		return nil, err
+	}
+	if !pointed {
+		return nil, &NotReadyError{Step: startup.StepPointProviderSymbols}
+	}
 	rows, err := conn.Query(ctx, `
 		SELECT provider, symbol, from_date, to_date
 		  FROM provider_symbol

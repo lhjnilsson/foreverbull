@@ -151,6 +151,11 @@ func (s *grpcSessionServer) CreateExecution(ctx context.Context, req *servicePb.
 	execution, err := executions.Create(ctx, &e, executionFunctionsFromAlgorithm(req.GetAlgorithm()))
 	if err != nil {
 		log.Error().Err(err).Msg("error creating execution")
+		var notReady *repository.NotReadyError
+		if errors.As(err, &notReady) {
+			log.Error().Err(err).Str("step", notReady.Step).Msg("execution refused until startup finishes")
+			return nil, status.Error(codes.FailedPrecondition, notReady.Error())
+		}
 		var missing *repository.NoRecordError
 		if errors.As(err, &missing) && len(missing.Symbols) > 0 {
 			return nil, status.Error(codes.FailedPrecondition, usercopy.NoSecurityRecord(missing.Backtest, missing.Symbols))
@@ -291,6 +296,11 @@ const engineResultErrorTag = "engine result error: "
 // read. Only the engine's own failure is the fixed report sentence; a lost
 // connection, a cancel or a deadline is returned as it was.
 func getResultError(executionID string, err error) error {
+	var notReady *repository.NotReadyError
+	if errors.As(err, &notReady) {
+		log.Error().Err(err).Str("step", notReady.Step).Str("execution_id", executionID).Msg("result is not ready")
+		return status.Error(codes.FailedPrecondition, notReady.Error())
+	}
 	var unread *engine.ResultUnread
 	if errors.As(err, &unread) {
 		return resultUnreadableError(executionID, err)

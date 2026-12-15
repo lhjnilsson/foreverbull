@@ -16,6 +16,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/startup"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 )
 
 // Manifest is one execution's sid map and the windows it was allowed to see.
@@ -146,6 +147,50 @@ func EnsureRunManifest(ctx context.Context, conn postgres.Query, executionID str
 // is refused. Identifiers are not read.
 func CopyManifest(ctx context.Context, conn postgres.Query, toID string, from Manifest, sidByInstrument map[string]int) error {
 	return copyManifest(ctx, conn, toID, from, sidByInstrument)
+}
+
+// NotReadyError is a run or a result asked for before startup data steps
+// have finished. Error is the sentence a caller shows. Step is for the log.
+type NotReadyError struct {
+	Step string
+}
+
+func (e *NotReadyError) Error() string {
+	return usercopy.StartupNotFinished()
+}
+
+// NoManifestError is an execution whose manifest was not stored, after
+// startup backfill has finished.
+type NoManifestError struct {
+	ExecutionID string
+}
+
+func (e *NoManifestError) Error() string {
+	return fmt.Sprintf("execution %s has no manifest, so its result was not stored", e.ExecutionID)
+}
+
+// ResultManifest is the manifest a stored result is read with.
+// Provider symbols that are not pointed, or a backfill that has not
+// finished for this execution, are NotReadyError. Nothing is written.
+func ResultManifest(ctx context.Context, conn postgres.Query, executionID string) (Manifest, error) {
+	pointed, err := auth.ColumnExists(ctx, conn, "provider_symbol", "listing_id")
+	if err != nil {
+		return Manifest{}, err
+	}
+	if !pointed {
+		return Manifest{}, &NotReadyError{Step: startup.StepPointProviderSymbols}
+	}
+	manifest, found, err := LoadManifest(ctx, conn, executionID)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if !found || len(manifest.Sids) == 0 {
+		if startup.Unfinished(startup.StepBackfillManifests) {
+			return Manifest{}, &NotReadyError{Step: startup.StepBackfillManifests}
+		}
+		return Manifest{}, &NoManifestError{ExecutionID: executionID}
+	}
+	return manifest, nil
 }
 
 // LoadManifest reads one execution's manifest. found is false when the
