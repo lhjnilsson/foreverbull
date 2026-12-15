@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/internal/storage"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/repository"
@@ -537,9 +538,20 @@ func (z *ZipelineSession) GetResult(ctx context.Context, executionId string) (*s
 func (z *ZipelineSession) loadManifest(ctx context.Context, executionID string) (repository.Manifest, error) {
 	manifest, found, err := z.readManifest(ctx, executionID)
 	if err != nil {
+		var notReady *repository.NotReadyError
+		if errors.As(err, &notReady) {
+			return repository.Manifest{}, err
+		}
+		var missing *repository.NoManifestError
+		if errors.As(err, &missing) {
+			return repository.Manifest{}, &engine.ResultUnread{Err: err}
+		}
 		return repository.Manifest{}, &engine.ResultUnread{Err: fmt.Errorf("execution %s: the manifest could not be read: %w", executionID, err)}
 	}
 	if !found || len(manifest.Sids) == 0 {
+		if startup.Unfinished(startup.StepBackfillManifests) {
+			return repository.Manifest{}, &repository.NotReadyError{Step: startup.StepBackfillManifests}
+		}
 		return repository.Manifest{}, &engine.ResultUnread{Err: fmt.Errorf("execution %s has no manifest, so its result was not stored", executionID)}
 	}
 	return manifest, nil
@@ -557,7 +569,11 @@ func (z *ZipelineSession) readManifest(ctx context.Context, executionID string) 
 		return repository.Manifest{}, false, err
 	}
 	defer pool.Close()
-	return repository.LoadManifest(ctx, pool, executionID)
+	manifest, err := repository.ResultManifest(ctx, pool, executionID)
+	if err != nil {
+		return repository.Manifest{}, false, err
+	}
+	return manifest, true, nil
 }
 
 // resultManifest is the ticker windows Zipline stamps onto the result.

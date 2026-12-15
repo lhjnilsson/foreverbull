@@ -34,6 +34,12 @@ func NoSecurityRecord(name string, symbols []string) string {
 	return strings.Join(lines, "\n")
 }
 
+// StartupNotFinished is a run or a stored result asked for while startup
+// data steps have not finished. The database error stays in the log.
+func StartupNotFinished() string {
+	return "foreverbull is still finishing startup, so it can't run backtests or read their results yet. Wait a minute, then run the same command again. If you still see this after 5 minutes, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+}
+
 // RunManifestFailed is a manifest failure that is not a missing ticker.
 // The raw cause stays in the log.
 func RunManifestFailed(name string) string {
