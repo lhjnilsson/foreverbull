@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 )
 
 // Manifest is one execution's sid map and the windows it was allowed to see.
@@ -56,7 +58,24 @@ type PositionRef struct {
 // have none. An execution whose symbols do not resolve is skipped and
 // logged, with its id and the symbols in the cause. The broker still starts.
 // The manifests that did resolve are stored.
+//
+// A pool takes the schema lock first, then the security-master lock, with
+// lock_timeout and statement_timeout. Migrate holds only the second, so
+// the order cannot deadlock.
 func BackfillManifests(ctx context.Context, conn postgres.Query) error {
+	pool, ok := conn.(*pgxpool.Pool)
+	if !ok {
+		return backfillManifests(ctx, conn)
+	}
+	return startup.Locked(ctx, pool, func(ctx context.Context, q postgres.Query) error {
+		if err := securitymaster.Lock(ctx, q); err != nil {
+			return err
+		}
+		return backfillManifests(ctx, q)
+	})
+}
+
+func backfillManifests(ctx context.Context, conn postgres.Query) error {
 	if err := securitymaster.EnsureManifestSchema(ctx, conn); err != nil {
 		return err
 	}

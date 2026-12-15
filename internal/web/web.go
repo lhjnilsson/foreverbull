@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"go.uber.org/fx"
 	"google.golang.org/grpc/codes"
@@ -61,8 +62,26 @@ func uiConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
+// health reports the process is up. The body is exactly {"ok":true} once
+// every startup data step has finished. Until then it is degraded and
+// lists each unfinished step as pending or failed. The cause stays in
+// the server log. The process keeps serving either way.
 func health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, []byte(`{"ok":true}`))
+	ok, steps := startup.Snapshot()
+	if ok {
+		writeJSON(w, http.StatusOK, []byte(`{"ok":true}`))
+		return
+	}
+	encoded, err := json.Marshal(struct {
+		OK     bool           `json:"ok"`
+		Status string         `json:"status"`
+		Steps  []startup.Step `json:"steps"`
+	}{OK: false, Status: startup.DegradedStatus, Steps: steps})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, []byte(`{"error":"internal"}`))
+		return
+	}
+	writeJSON(w, http.StatusOK, encoded)
 }
 
 func listenAddress() string {

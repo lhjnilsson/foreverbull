@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 )
 
 const manifestSchema = `
@@ -78,11 +81,27 @@ func DropManifest(ctx context.Context, conn postgres.Query) error {
 // PointProviderSymbols adds listing_id and the broker providers, then fills
 // listing_id from the instrument's single US listing. A row that has no
 // single US listing fails the call, and the fill is not kept.
+//
+// A pool runs the fill under the schema advisory lock, with lock_timeout
+// and statement_timeout. Migrate calls pointProviderSymbols directly and
+// still fails the migration when this work fails.
 func PointProviderSymbols(ctx context.Context, conn postgres.Query) error {
-	_, err := inTx(ctx, conn, func(ctx context.Context, q postgres.Query) (Report, error) {
-		return Report{}, pointProviderSymbols(ctx, q)
+	pool, ok := conn.(*pgxpool.Pool)
+	if !ok {
+		return pointProviderSymbols(ctx, conn)
+	}
+	return startup.Locked(ctx, pool, func(ctx context.Context, q postgres.Query) error {
+		if err := Lock(ctx, q); err != nil {
+			return err
+		}
+		return pointProviderSymbols(ctx, q)
 	})
-	return err
+}
+
+// StartPointProviderSymbols is the broker startup fill. Finance calls it
+// after the schema migrations. A failure does not stop the broker.
+func StartPointProviderSymbols(ctx context.Context, pool *pgxpool.Pool) {
+	startup.Try(ctx, pool, startup.StepPointProviderSymbols, PointProviderSymbols)
 }
 
 func pointProviderSymbols(ctx context.Context, conn postgres.Query) error {

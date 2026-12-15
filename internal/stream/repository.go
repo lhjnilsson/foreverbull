@@ -14,7 +14,7 @@ import (
 )
 
 func CreateTables(ctx context.Context, conn *pgxpool.Pool) error {
-	return withSchemaLock(ctx, conn, func(c *pgxpool.Conn) error {
+	return WithSchemaLock(ctx, conn, func(c *pgxpool.Conn) error {
 		if _, err := c.Exec(ctx, table); err != nil {
 			return fmt.Errorf("failed to create table: %w", err)
 		}
@@ -27,13 +27,14 @@ func CreateTables(ctx context.Context, conn *pgxpool.Pool) error {
 // so every broker version takes the same lock.
 const schemaLockKey int64 = 0x666231313673
 
-// withSchemaLock runs fn on one pooled connection while it holds the
-// session advisory lock schemaLockKey. Brokers that start together then
-// create the tables and the index one after another: without it, one sees
-// the other's index while it is still building (indisvalid false) and
-// drops it, or the two concurrent builds deadlock. The lock is a session
-// lock outside any transaction, as CREATE INDEX CONCURRENTLY can't run in
-// one, and it is released on the same connection.
+// WithSchemaLock runs fn on one pooled connection while it holds the
+// session advisory lock schemaLockKey. Schema migrations and the startup
+// data steps take this same lock, so brokers that start together run that
+// work one after another. Without it, one migration sees the other's index
+// while it is still building (indisvalid false) and drops it, or two
+// builds deadlock. The lock is a session lock outside any transaction, as
+// CREATE INDEX CONCURRENTLY can't run in one, and it is released on the
+// same connection.
 //
 // The lock is taken with pg_try_advisory_lock every schemaLockPoll, not a
 // blocking pg_advisory_lock: a session blocked in pg_advisory_lock is a
@@ -47,14 +48,25 @@ const schemaLockKey int64 = 0x666231313673
 // "another broker holds it" and the holder's pid in the log, rather than a
 // silent wait the startupProbe kills. Only the wait is bounded; fn, and so
 // the index build, runs on ctx.
-func withSchemaLock(ctx context.Context, pool *pgxpool.Pool, fn func(*pgxpool.Conn) error) (err error) {
+func WithSchemaLock(ctx context.Context, pool *pgxpool.Pool, fn func(*pgxpool.Conn) error) error {
+	return withSchemaLock(ctx, pool, schemaLockWait, fn)
+}
+
+// WithSchemaLockFor is WithSchemaLock bounded by wait. Startup data steps
+// pass a short wait so a held lock cannot outlast the startup probe.
+// Schema migrations keep schemaLockWait.
+func WithSchemaLockFor(ctx context.Context, pool *pgxpool.Pool, wait time.Duration, fn func(*pgxpool.Conn) error) error {
+	return withSchemaLock(ctx, pool, wait, fn)
+}
+
+func withSchemaLock(ctx context.Context, pool *pgxpool.Pool, wait time.Duration, fn func(*pgxpool.Conn) error) (err error) {
 	c, err := pool.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to acquire a connection for the schema lock: %w", err)
 	}
 	defer c.Release()
-	waitCtx, cancel := context.WithTimeout(ctx, schemaLockWait)
-	err = trySchemaLock(waitCtx, c)
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	err = trySchemaLock(waitCtx, c, wait)
 	cancel()
 	if err != nil {
 		return err
@@ -85,16 +97,16 @@ func withSchemaLock(ctx context.Context, pool *pgxpool.Pool, fn func(*pgxpool.Co
 	return fn(c)
 }
 
-// schemaLockPoll is how often withSchemaLock tries the lock while another
+// schemaLockPoll is how often WithSchemaLock tries the lock while another
 // broker holds it.
 const schemaLockPoll = 100 * time.Millisecond
 
-// schemaLockWaitMax is how long withSchemaLock waits for another broker's
+// schemaLockWaitMax is how long WithSchemaLock waits for another broker's
 // schema lock: below the chart's 120s broker startupProbe, so the start
 // fails with its own cause before the probe kills the pod.
 const schemaLockWaitMax = 90 * time.Second
 
-// schemaLockWait is the wait withSchemaLock uses, schemaLockWaitMax outside
+// schemaLockWait is the wait WithSchemaLock uses, schemaLockWaitMax outside
 // tests.
 var schemaLockWait = schemaLockWaitMax
 
@@ -105,7 +117,7 @@ const schemaUnlockTimeout = 5 * time.Second
 // trySchemaLock takes schemaLockKey on c, trying every schemaLockPoll until
 // it gets it or ctx ends. The first failed try logs a warning with the
 // holder's pid.
-func trySchemaLock(ctx context.Context, c *pgxpool.Conn) error {
+func trySchemaLock(ctx context.Context, c *pgxpool.Conn, wait time.Duration) error {
 	ticker := time.NewTicker(schemaLockPoll)
 	defer ticker.Stop()
 	for tries := 0; ; tries++ {
@@ -120,7 +132,7 @@ func trySchemaLock(ctx context.Context, c *pgxpool.Conn) error {
 			return nil
 		}
 		if tries == 0 {
-			logSchemaLockHolder(ctx, c)
+			logSchemaLockHolder(ctx, c, wait)
 		}
 		select {
 		case <-ctx.Done():
@@ -134,8 +146,8 @@ func trySchemaLock(ctx context.Context, c *pgxpool.Conn) error {
 // its pid from pg_locks. A bigint advisory key is split into classid (high
 // 32 bits) and objid (low 32 bits), with objsubid 1. A failed lookup is
 // logged with the warning; the wait goes on either way.
-func logSchemaLockHolder(ctx context.Context, c *pgxpool.Conn) {
-	event := log.Warn().Dur("wait", schemaLockWait).Int64("key", schemaLockKey)
+func logSchemaLockHolder(ctx context.Context, c *pgxpool.Conn, wait time.Duration) {
+	event := log.Warn().Dur("wait", wait).Int64("key", schemaLockKey)
 	var pid int32
 	err := c.QueryRow(ctx,
 		`SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
@@ -181,6 +193,31 @@ func createOccurredAtIndex(ctx context.Context, conn *pgxpool.Conn) error {
 	if _, err := conn.Exec(ctx,
 		`CREATE INDEX CONCURRENTLY IF NOT EXISTS `+occurredAtIndex+` ON message_states (occurred_at)`); err != nil {
 		return fmt.Errorf("failed to create index %s: %w", occurredAtIndex, err)
+	}
+	return nil
+}
+
+// LockSchema holds schemaLockKey on c until UnlockSchema. A startup test
+// uses it to block the data steps.
+func LockSchema(ctx context.Context, c *pgxpool.Conn) error {
+	var locked bool
+	if err := c.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, schemaLockKey).Scan(&locked); err != nil {
+		return fmt.Errorf("failed to take the schema lock: %w", err)
+	}
+	if !locked {
+		return errors.New("schema lock is already held")
+	}
+	return nil
+}
+
+// UnlockSchema releases schemaLockKey held by LockSchema on c.
+func UnlockSchema(ctx context.Context, c *pgxpool.Conn) error {
+	var unlocked bool
+	if err := c.QueryRow(ctx, `SELECT pg_advisory_unlock($1)`, schemaLockKey).Scan(&unlocked); err != nil {
+		return fmt.Errorf("failed to release the schema lock: %w", err)
+	}
+	if !unlocked {
+		return errors.New("schema lock was not held")
 	}
 	return nil
 }

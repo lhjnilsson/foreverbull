@@ -10,8 +10,8 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 )
 
-// securityLockKey is the advisory lock Migrate and Down hold.
-const securityLockKey int64 = 834271901
+// SecurityLockKey is the advisory lock Migrate and Down hold.
+const SecurityLockKey int64 = 834271901
 
 type securityLockKeyType struct{}
 
@@ -19,6 +19,14 @@ type securityLockKeyType struct{}
 // the migration body. Production calls do not set it.
 func WithSecurityLockHook(ctx context.Context, hook func(context.Context, postgres.Query)) context.Context {
 	return context.WithValue(ctx, securityLockKeyType{}, hook)
+}
+
+// Lock takes SecurityLockKey on the current transaction. Migrate and Down
+// take only this lock. A startup step holds the schema lock first, then
+// calls Lock, so the order cannot deadlock with Migrate or Down.
+func Lock(ctx context.Context, q postgres.Query) error {
+	_, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, SecurityLockKey)
+	return err
 }
 
 func securityLockHook(ctx context.Context) func(context.Context, postgres.Query) {
@@ -87,7 +95,9 @@ func inTx(ctx context.Context, conn postgres.Query, fn func(context.Context, pos
 		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '5s'`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, securityLockKey); err != nil {
+		// Only this lock. A startup step that also holds the schema lock
+		// takes that one first, so the two cannot deadlock.
+		if err := Lock(ctx, tx); err != nil {
 			return err
 		}
 		if hook := securityLockHook(ctx); hook != nil {

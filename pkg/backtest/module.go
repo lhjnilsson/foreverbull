@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/container"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/internal/storage"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
@@ -59,8 +60,15 @@ var Module = fx.Options( //nolint: gochecknoglobals
 			return nil
 		},
 		registerBacktestHTTP,
-		func(conn *pgxpool.Pool) error {
-			return repository.CreateTables(context.Background(), conn)
+		func(lc fx.Lifecycle, conn *pgxpool.Pool) error {
+			// Canceled on stop so a startup-step retry does not outlive the process.
+			ctx, cancel := context.WithCancel(context.Background())
+			lc.Append(fx.Hook{OnStop: func(context.Context) error {
+				cancel()
+				startup.Wait()
+				return nil
+			}})
+			return repository.CreateTables(ctx, conn)
 		},
 		func(lc fx.Lifecycle, sub Subscriber, backtestEngine engine.Engine, dependencies DependencyContainer) error {
 			lc.Append(fx.Hook{
