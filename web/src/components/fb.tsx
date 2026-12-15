@@ -18,7 +18,8 @@ export function Sidebar() {
   const health = useJson<{ ok?: boolean }>("/api/health");
   const { state, signedOut } = useAuth();
   const [leaving, setLeaving] = useState(false);
-  const answered = health.state === "ready" && health.data.ok === true;
+  const answered = health.state === "ready";
+  const finishing = answered && health.data.ok === false;
 
   async function logOut() {
     if (leaving) return;
@@ -63,9 +64,9 @@ export function Sidebar() {
         {answered ? (
           <span
             role="img"
-            aria-label="Broker answered"
-            title="Broker answered"
-            className="h-1.5 w-1.5 rounded-full bg-status-ready"
+            aria-label={finishing ? "foreverbull is still finishing startup" : "Broker answered"}
+            title={finishing ? "foreverbull is still finishing startup" : "Broker answered"}
+            className={`h-1.5 w-1.5 rounded-full ${finishing ? "bg-status-pending" : "bg-status-ready"}`}
           />
         ) : null}
       </div>
