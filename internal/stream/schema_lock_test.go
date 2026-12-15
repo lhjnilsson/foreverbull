@@ -99,7 +99,7 @@ func TestAFailedSchemaUnlockClosesTheConnection(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(db.Close)
 
-	err = withSchemaLock(context.Background(), db, func(c *pgxpool.Conn) error {
+	err = WithSchemaLock(context.Background(), db, func(c *pgxpool.Conn) error {
 		var pid int32
 		if err := c.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
 			return err

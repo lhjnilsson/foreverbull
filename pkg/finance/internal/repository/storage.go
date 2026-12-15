@@ -186,5 +186,8 @@ func migrateFinanceSchema(ctx context.Context, conn *pgxpool.Pool) error {
 	if err := BackfillProviderSymbols(ctx, conn); err != nil {
 		return err
 	}
-	return securitymaster.PointProviderSymbols(ctx, conn)
+	// The migrations above fail startup. This fill does not: a timeout or
+	// SQL error is logged, retried, and left unfinished on /api/health.
+	securitymaster.StartPointProviderSymbols(ctx, conn)
+	return nil
 }

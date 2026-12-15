@@ -13,6 +13,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/api"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/openfigi"
@@ -105,7 +106,14 @@ var Module = fx.Options( //nolint: gochecknoglobals
 			if mapper == nil {
 				return errors.New("isin mapper is missing")
 			}
-			if err := repository.CreateTables(context.Background(), conn); err != nil {
+			// Canceled on stop so a startup-step retry does not outlive the process.
+			stepCtx, stopSteps := context.WithCancel(context.Background())
+			lc.Append(fx.Hook{OnStop: func(context.Context) error {
+				stopSteps()
+				startup.Wait()
+				return nil
+			}})
+			if err := repository.CreateTables(stepCtx, conn); err != nil {
 				return err
 			}
 			var cancel context.CancelFunc

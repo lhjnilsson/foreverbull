@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -26,6 +27,32 @@ func TestHTTP(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 		require.Equal(t, `{"ok":true}`, rec.Body.String())
+	})
+
+	t.Run("health names a startup step that has not finished", func(t *testing.T) {
+		startup.Reset()
+		t.Cleanup(startup.Reset)
+		startup.Begin(startup.StepPointProviderSymbols)
+		startup.Report(startup.StepBackfillManifests, nil)
+
+		rec := httptest.NewRecorder()
+		NewMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `{"ok":false,"status":"degraded","steps":[{"name":"point_provider_symbols","state":"pending"}]}`, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "error")
+
+		startup.Report(startup.StepPointProviderSymbols, errors.New("canceling statement due to lock timeout"))
+		rec = httptest.NewRecorder()
+		NewMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `{"ok":false,"status":"degraded","steps":[{"name":"point_provider_symbols","state":"failed"}]}`, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "lock timeout")
+
+		startup.Report(startup.StepPointProviderSymbols, nil)
+		rec = httptest.NewRecorder()
+		NewMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.JSONEq(t, `{"ok":true}`, rec.Body.String())
 	})
 
 	t.Run("config is the grafana origin", func(t *testing.T) {

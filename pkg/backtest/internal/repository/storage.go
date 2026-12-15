@@ -9,6 +9,7 @@ import (
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
+	"github.com/lhjnilsson/foreverbull/internal/startup"
 )
 
 func Recreate(ctx context.Context, conn *pgxpool.Pool) error { //nolint: cyclop
@@ -238,8 +239,14 @@ func createRunTables(ctx context.Context, conn *pgxpool.Pool) error {
 	if err := MigrateExecutionPeriod(ctx, conn); err != nil {
 		return err
 	}
-	if err := securitymaster.PointProviderSymbols(ctx, conn); err != nil {
-		return err
-	}
-	return BackfillManifests(ctx, conn)
+	// The migrations above fail startup. These two steps do not.
+	StartDataSteps(ctx, conn)
+	return nil
+}
+
+// StartDataSteps runs the startup data steps. A failure is logged, shown
+// on /api/health, and retried. It does not stop the broker.
+func StartDataSteps(ctx context.Context, conn *pgxpool.Pool) {
+	startup.Try(ctx, conn, startup.StepPointProviderSymbols, securitymaster.PointProviderSymbols)
+	startup.Try(ctx, conn, startup.StepBackfillManifests, BackfillManifests)
 }
