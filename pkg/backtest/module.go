@@ -68,7 +68,12 @@ var Module = fx.Options( //nolint: gochecknoglobals
 				startup.Wait()
 				return nil
 			}})
-			return repository.CreateTables(ctx, conn)
+			if err := repository.CreateTables(ctx, conn); err != nil {
+				return err
+			}
+			sweepCtx, cancelSweep := context.WithTimeout(context.Background(), repository.ExecutionSweepTimeout)
+			defer cancelSweep()
+			return repository.RecoverInterruptedExecutions(sweepCtx, conn)
 		},
 		func(lc fx.Lifecycle, sub Subscriber, backtestEngine engine.Engine, dependencies DependencyContainer) error {
 			lc.Append(fx.Hook{

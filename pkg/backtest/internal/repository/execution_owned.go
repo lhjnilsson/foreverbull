@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -18,14 +19,17 @@ func (db *Execution) getJoined(ctx context.Context, executionID string) (*backte
 	execution := backtest.Execution{}
 	start := time.Time{}
 	end := pgtype.Date{}
+	var storedStatus, storedReason sql.NullString
 
 	err := db.Conn.QueryRow(ctx, `
-		SELECT backtest_execution.id, backtest.name, backtest_execution.session, start_date, end_date
+		SELECT backtest_execution.id, backtest.name, backtest_execution.session, start_date, end_date,
+			backtest_execution.status, backtest_execution.status_reason
 		FROM backtest_execution
 		INNER JOIN session ON backtest_execution.session = session.id
 		INNER JOIN backtest ON session.backtest_id = backtest.id
 		WHERE backtest_execution.id = $1`, executionID).Scan(
 		&execution.Id, &execution.Backtest, &execution.Session, &start, &end,
+		&storedStatus, &storedReason,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get execution: %w", err)
@@ -34,6 +38,9 @@ func (db *Execution) getJoined(ctx context.Context, executionID string) (*backte
 	execution.StartDate = internal_pb.GoTimeToDate(start)
 	if end.Valid {
 		execution.EndDate = internal_pb.GoTimeToDate(end.Time)
+	}
+	if err := applyExecutionStatus(&execution, storedStatus, storedReason); err != nil {
+		return nil, err
 	}
 	return &execution, nil
 }
@@ -61,7 +68,8 @@ func (db *Execution) listJoined(ctx context.Context, where string, args []any) (
 		ep.starting_value, ep.ending_value, ep.starting_cash, ep.ending_cash,
 		ep.max_drawdown, ep.max_leverage, ep.excess_returns, ep.treasury_period_return, ep.algorithm_period_return,
 		ep.algo_volatility, ep.sharpe, ep.sortino,
-		ep.benchmark_period_return, ep.benchmark_volatility, ep.alpha, ep.beta
+		ep.benchmark_period_return, ep.benchmark_volatility, ep.alpha, ep.beta,
+		backtest_execution.status, backtest_execution.status_reason
 		FROM backtest_execution
 		INNER JOIN session ON backtest_execution.session = session.id
 		INNER JOIN backtest ON session.backtest_id = backtest.id` + latestExecutionPeriodJoin + " " + where

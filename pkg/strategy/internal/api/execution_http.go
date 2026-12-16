@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/rs/zerolog/log"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/container"
@@ -26,10 +29,16 @@ type ServiceLookup interface {
 	Get(ctx context.Context, image string) (*servicepb.Service, error)
 }
 
+// ExecutionReader loads the stored execution after a run returns.
+type ExecutionReader interface {
+	Get(ctx context.Context, id string) (*backtestpb.Execution, error)
+}
+
 type executionRoutes struct {
-	services ServiceLookup
-	launcher stream.ExperimentLauncher
-	db       postgres.Query
+	services   ServiceLookup
+	launcher   stream.ExperimentLauncher
+	db         postgres.Query
+	executions ExecutionReader
 }
 
 type executionStartBody struct {
@@ -47,7 +56,17 @@ func RegisterExecutionHTTP(mux *http.ServeMux, services ServiceLookup, launcher 
 // RegisterExecutionHTTPWithAccess is the same mount with a database.
 // While authentication is on, a missing database refuses the run.
 func RegisterExecutionHTTPWithAccess(mux *http.ServeMux, services ServiceLookup, launcher stream.ExperimentLauncher, db postgres.Query) {
-	mountExecutionHTTP(mux, executionRoutes{services: services, launcher: launcher, db: db})
+	var executions ExecutionReader
+	if db != nil {
+		executions = executionStatusQuery{db: db}
+	}
+	mountExecutionHTTP(mux, executionRoutes{services: services, launcher: launcher, db: db, executions: executions})
+}
+
+// RegisterExecutionHTTPWithReader mounts the route with a reader that supplies
+// the stored status. Tests use it. Production uses RegisterExecutionHTTPWithAccess.
+func RegisterExecutionHTTPWithReader(mux *http.ServeMux, services ServiceLookup, launcher stream.ExperimentLauncher, executions ExecutionReader) {
+	mountExecutionHTTP(mux, executionRoutes{services: services, launcher: launcher, executions: executions})
 }
 
 func mountExecutionHTTP(mux *http.ServeMux, routes executionRoutes) {
@@ -108,7 +127,7 @@ func (h executionRoutes) start(w http.ResponseWriter, r *http.Request) {
 		writeExecutionStartError(w, name, serviceImage, err)
 		return
 	}
-	writeStarted(w, name, out)
+	h.writeStarted(r.Context(), w, name, out)
 }
 
 func executionImage(w http.ResponseWriter, r *http.Request) (string, string, bool) {
@@ -183,7 +202,7 @@ func (h executionRoutes) startOwned(w http.ResponseWriter, r *http.Request, name
 		writeExecutionStartError(w, name, serviceImage, err)
 		return
 	}
-	writeStarted(w, name, out)
+	h.writeStarted(r.Context(), w, name, out)
 }
 
 // writeExecutionStartError shows a fixed start sentence. Any other cause
@@ -215,16 +234,72 @@ func writeExecutionStartError(w http.ResponseWriter, backtest, image string, err
 	web.WriteError(w, err)
 }
 
-func writeStarted(w http.ResponseWriter, name string, out *stream.RunOutput) {
-	if out == nil || out.ExecutionID == "" {
+func (h executionRoutes) writeStarted(ctx context.Context, w http.ResponseWriter, name string, out *stream.RunOutput) {
+	if out == nil || strings.TrimSpace(out.ExecutionID) == "" {
 		web.WriteError(w, errors.New("execution id is empty"))
 		return
 	}
+	if h.executions == nil {
+		web.WriteError(w, errors.New("execution storage is not configured"))
+		return
+	}
+	stored, err := h.executions.Get(ctx, out.ExecutionID)
+	if err != nil {
+		log.Error().Err(err).Str("execution", out.ExecutionID).Str("backtest", name).Msg("started execution was not read")
+		web.WriteError(w, errors.New(usercopy.ExecutionReadFailed(out.ExecutionID, "fbull backtest run "+name)))
+		return
+	}
+	if stored == nil || stored.GetStatus() == backtestpb.ExecutionStatus_EXECUTION_STATUS_UNSPECIFIED {
+		log.Error().Str("execution", out.ExecutionID).Str("backtest", name).Msg("started execution has no status")
+		web.WriteError(w, errors.New(usercopy.ExecutionReadFailed(out.ExecutionID, "fbull backtest run "+name)))
+		return
+	}
 	web.WriteMessage(w, &backtestpb.Execution{
-		Id:       out.ExecutionID,
-		Backtest: name,
-		Session:  out.SessionID,
+		Id:           out.ExecutionID,
+		Backtest:     name,
+		Session:      out.SessionID,
+		Status:       stored.GetStatus(),
+		StatusReason: stored.GetStatusReason(),
 	})
+}
+
+// executionStatusQuery reads the status the run stored. The response uses
+// that row, including a failed or aborted run.
+type executionStatusQuery struct {
+	db postgres.Query
+}
+
+func (q executionStatusQuery) Get(ctx context.Context, id string) (*backtestpb.Execution, error) {
+	var storedStatus, storedReason sql.NullString
+	err := q.db.QueryRow(ctx,
+		`SELECT status, status_reason FROM backtest_execution WHERE id=$1`, id,
+	).Scan(&storedStatus, &storedReason)
+	if err != nil {
+		return nil, err
+	}
+	if !storedStatus.Valid {
+		return &backtestpb.Execution{Id: id}, nil
+	}
+	status, err := executionStatusFromStored(storedStatus.String)
+	if err != nil {
+		return nil, err
+	}
+	return &backtestpb.Execution{Id: id, Status: status, StatusReason: storedReason.String}, nil
+}
+
+func executionStatusFromStored(name string) (backtestpb.ExecutionStatus, error) {
+	switch name {
+	case "running":
+		return backtestpb.ExecutionStatus_EXECUTION_STATUS_RUNNING, nil
+	case "completed":
+		return backtestpb.ExecutionStatus_EXECUTION_STATUS_COMPLETED, nil
+	case "aborted":
+		return backtestpb.ExecutionStatus_EXECUTION_STATUS_ABORTED, nil
+	case "failed":
+		return backtestpb.ExecutionStatus_EXECUTION_STATUS_FAILED, nil
+	default:
+		return backtestpb.ExecutionStatus_EXECUTION_STATUS_UNSPECIFIED, fmt.Errorf("execution status %q is unknown", name)
+	}
 }
 
 func writeNoAlgorithm(w http.ResponseWriter, image string) {

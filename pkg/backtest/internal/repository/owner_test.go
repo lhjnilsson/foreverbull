@@ -208,8 +208,8 @@ func seedBacktests(t *testing.T, pool *pgxpool.Pool) {
 	_, err = pool.Exec(ctx, `INSERT INTO session (backtest) VALUES ('spy'), ('qqq')`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
-		INSERT INTO backtest_execution (session, start_date, end_date, provider)
-		SELECT id, '2020-01-01', '2020-12-31', 'yahoo' FROM session WHERE backtest = 'spy'`)
+		INSERT INTO backtest_execution (session, start_date, end_date, provider, status)
+		SELECT id, '2020-01-01', '2020-12-31', 'yahoo', 'running' FROM session WHERE backtest = 'spy'`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
 		INSERT INTO instrument (id, isin, name) VALUES ('inst-1', 'US0378331005', 'Apple')`)

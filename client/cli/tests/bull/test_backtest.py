@@ -2654,14 +2654,31 @@ def test_backtest_run_with_dates_inside_range_runs(runner):
 
 def test_backtest_executions(runner):
     with patch("foreverbull.broker.backtest.list_executions") as mock_list_executions:
-        mock_list_executions.return_value = [_sample_execution()]
+        execution = _sample_execution()
+        execution.status = execution_pb.ExecutionStatus.ABORTED
+        execution.status_reason = (
+            "The run stopped because the connection that started it closed before it finished, and no result was saved."
+        )
+        mock_list_executions.return_value = [execution]
         result = runner(backtest, ["executions", "--backtest", "test_name"])
         assert result.exit_code == 0
         assert "exec-1" in result.stdout
         assert "test_name" in result.stdout
         assert "sess-1" in result.stdout
         assert "2020-01-01" in result.stdout
+        assert "ABORTED" in result.stdout
+        assert "connection that started it closed" in result.stdout
+        assert "result was saved." in result.stdout
         assert f"Link: {execution_link('exec-1')}" in result.stdout
+
+
+def test_backtest_executions_print_missing_when_status_is_unset(runner):
+    with patch("foreverbull.broker.backtest.list_executions") as mock_list_executions:
+        mock_list_executions.return_value = [_sample_execution()]
+        result = runner(backtest, ["executions", "--backtest", "test_name"])
+        assert result.exit_code == 0
+        assert "MISSING" in result.stdout
+        assert "UNSPECIFIED" not in result.stdout
 
 
 def test_backtest_execution(runner):
@@ -2681,7 +2698,9 @@ def test_backtest_execution(runner):
         patch("foreverbull.broker.backtest.list_executions") as mock_list_executions,
         patch("foreverbull.broker.backtest.get", return_value=_sample_backtest()),
     ):
-        mock_get_execution.return_value = (_sample_execution(full_id), [period], [], "yahoo")
+        shown = _sample_execution(full_id)
+        shown.status = execution_pb.ExecutionStatus.COMPLETED
+        mock_get_execution.return_value = (shown, [period], [], "yahoo")
         result = runner(backtest, ["execution", full_id])
         assert result.exit_code == 0
         # A full UUID goes straight to the broker without listing executions.
@@ -2691,6 +2710,7 @@ def test_backtest_execution(runner):
         assert "0.12000" in result.stdout
         assert "1.50000" in result.stdout
         assert "2020-01-02" in result.stdout
+        assert "COMPLETED" in result.stdout
         assert f"Link: {execution_link(full_id)}" in result.stdout
         assert "Close on universe drop" not in result.stdout
 

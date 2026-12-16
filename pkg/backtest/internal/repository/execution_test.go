@@ -3,6 +3,7 @@ package repository_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/auth"
@@ -12,6 +13,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
 	"github.com/lhjnilsson/foreverbull/pkg/pb"
 	"github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"google.golang.org/protobuf/proto"
 )
@@ -303,7 +305,7 @@ func (test *ExecutionTest) TestGetFunctionsEmptyWhenUnset() {
 	ctx := context.Background()
 	var id string
 	err := test.conn.QueryRow(ctx,
-		`INSERT INTO backtest_execution (session, start_date, end_date, provider) VALUES ($1, $2, $3, 'stooq') RETURNING id`,
+		`INSERT INTO backtest_execution (session, start_date, end_date, provider, status) VALUES ($1, $2, $3, 'stooq', 'running') RETURNING id`,
 		test.storedSession.Id, "2024-01-01", "2024-12-31").Scan(&id)
 	test.Require().NoError(err)
 
@@ -352,6 +354,106 @@ func (test *ExecutionTest) TestCreateCopiesBacktestProvider() {
 	err = test.conn.QueryRow(ctx, `SELECT provider FROM backtest_execution WHERE id=$1`, created.Id).Scan(&stored)
 	test.Require().NoError(err)
 	test.Equal("yahoo", stored)
+}
+
+func TestExecutionSweepTimeout(t *testing.T) {
+	require.Equal(t, 2*time.Minute, repository.ExecutionSweepTimeout)
+}
+
+func (test *ExecutionTest) TestMigrateExecutionStatusBackfillsStoredAndEmptyRows() {
+	ctx := context.Background()
+	_, err := test.conn.Exec(ctx, `ALTER TABLE backtest_execution DROP CONSTRAINT IF EXISTS backtest_execution_status_check`)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `ALTER TABLE backtest_execution DROP COLUMN status`)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `ALTER TABLE backtest_execution DROP COLUMN status_reason`)
+	test.Require().NoError(err)
+
+	var withResult, withoutResult string
+	err = test.conn.QueryRow(ctx, `
+		INSERT INTO backtest_execution (session, start_date, end_date, provider)
+		VALUES ($1, '2024-01-01', '2024-06-28', 'yahoo') RETURNING id`, test.storedSession.Id).Scan(&withResult)
+	test.Require().NoError(err)
+	err = test.conn.QueryRow(ctx, `
+		INSERT INTO backtest_execution (session, start_date, end_date, provider)
+		VALUES ($1, '2024-01-01', '2024-06-28', 'yahoo') RETURNING id`, test.storedSession.Id).Scan(&withoutResult)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `
+		INSERT INTO backtest_execution_period (
+			backtest_execution, date, pnl, returns, portfolio_value,
+			long_value, short_value, starting_exposure, ending_exposure, long_exposure, short_exposure,
+			capital_used, gross_leverage, net_leverage,
+			starting_value, ending_value, starting_cash, ending_cash,
+			max_drawdown, max_leverage, excess_returns, treasury_period_return, algorithm_period_return
+		) VALUES (
+			$1, '2024-01-02', 0, 0, 1,
+			0, 0, 0, 0, 0, 0,
+			0, 0, 0,
+			1, 1, 1, 1,
+			0, 0, 0, 0, 0
+		)`, withResult)
+	test.Require().NoError(err)
+
+	test.Require().NoError(repository.MigrateExecutionStatus(ctx, test.conn))
+	test.Require().NoError(repository.MigrateExecutionStatus(ctx, test.conn))
+
+	stored, err := test.uut.Get(ctx, withResult)
+	test.Require().NoError(err)
+	test.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_COMPLETED, stored.GetStatus())
+	test.Empty(stored.GetStatusReason())
+	empty, err := test.uut.Get(ctx, withoutResult)
+	test.Require().NoError(err)
+	test.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_ABORTED, empty.GetStatus())
+	test.Equal("This run was saved before runs kept a status, and it has no stored result.", empty.GetStatusReason())
+}
+
+func (test *ExecutionTest) TestRecoverInterruptedExecutions() {
+	ctx := context.Background()
+	executions := repository.Execution{Conn: test.conn}
+	running, err := executions.Create(ctx, test.execution, nil)
+	test.Require().NoError(err)
+	finished, err := executions.Create(ctx, test.execution, nil)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `
+		UPDATE backtest_execution
+		SET return_basis='total', foreign_dividends_gross=0
+		WHERE id=$1`, finished.Id)
+	test.Require().NoError(err)
+	_, err = test.conn.Exec(ctx, `
+		INSERT INTO backtest_execution_period (
+			backtest_execution, date, pnl, returns, portfolio_value,
+			long_value, short_value, starting_exposure, ending_exposure, long_exposure, short_exposure,
+			capital_used, gross_leverage, net_leverage,
+			starting_value, ending_value, starting_cash, ending_cash,
+			max_drawdown, max_leverage, excess_returns, treasury_period_return, algorithm_period_return
+		) VALUES (
+			$1, '2024-01-02', 0, 0, 1,
+			0, 0, 0, 0, 0, 0,
+			0, 0, 0,
+			1, 1, 1, 1,
+			0, 0, 0, 0, 0
+		)`, finished.Id)
+	test.Require().NoError(err)
+
+	test.Require().NoError(repository.RecoverInterruptedExecutions(ctx, test.conn))
+	gotRunning, err := executions.Get(ctx, running.Id)
+	test.Require().NoError(err)
+	test.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_ABORTED, gotRunning.GetStatus())
+	test.Equal("foreverbull restarted before this run finished, so it's marked aborted and no result was saved.", gotRunning.GetStatusReason())
+	gotFinished, err := executions.Get(ctx, finished.Id)
+	test.Require().NoError(err)
+	test.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_COMPLETED, gotFinished.GetStatus())
+	test.Empty(gotFinished.GetStatusReason())
+
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	left, err := executions.Create(ctx, test.execution, nil)
+	test.Require().NoError(err)
+	err = repository.RecoverInterruptedExecutions(done, test.conn)
+	test.Require().ErrorIs(err, context.Canceled)
+	still, err := executions.Get(ctx, left.Id)
+	test.Require().NoError(err)
+	test.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_RUNNING, still.GetStatus())
 }
 
 func (test *ExecutionTest) TestMigrateExecutionProviderUpgradesOldTable() {
@@ -451,8 +553,8 @@ func (test *ExecutionTest) TestMigrateExecutionProviderLeavesInvalidProvider() {
 	test.Require().NoError(err)
 	var id string
 	err = test.conn.QueryRow(ctx, `
-		INSERT INTO backtest_execution (session, start_date, end_date, provider)
-		VALUES ($1, '2024-01-01', '2024-12-31', 'nasdaq') RETURNING id`, test.storedSession.Id).Scan(&id)
+		INSERT INTO backtest_execution (session, start_date, end_date, provider, status)
+		VALUES ($1, '2024-01-01', '2024-12-31', 'nasdaq', 'running') RETURNING id`, test.storedSession.Id).Scan(&id)
 	test.Require().NoError(err)
 
 	err = repository.MigrateExecutionProvider(ctx, test.conn)
@@ -475,7 +577,7 @@ func (test *ExecutionTest) TestPeriodCascadeAndUnique() {
 	period := &backtest.Period{Date: &pb.Date{Year: 2024, Month: 1, Day: 2}}
 	test.Require().NoError(executions.StoreResult(ctx, created.Id, backtest.ReturnBasis_RETURN_BASIS_TOTAL, 0, []*backtest.Period{period}))
 	err = executions.StoreResult(ctx, created.Id, backtest.ReturnBasis_RETURN_BASIS_TOTAL, 0, []*backtest.Period{period})
-	test.Require().ErrorContains(err, "unique_backtest_execution_period")
+	test.Require().ErrorContains(err, "is not running")
 
 	_, err = test.conn.Exec(ctx, `
 		INSERT INTO backtest_execution_period (

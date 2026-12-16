@@ -1,6 +1,9 @@
 package usercopy
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ExecutionReadFailed is the sentence for an execution that couldn't be
 // read, when it isn't known to be missing.
@@ -24,4 +27,54 @@ func ExecutionResultMissing() string {
 // byte cap. The cap stays off the sentence.
 func ExecutionResultTooLarge() string {
 	return "The stored result for this execution is too large to return."
+}
+
+// ExecutionClientLost is the sentence when the connection that started the
+// run closed, or a keepalive closed a vanished client, before it finished.
+func ExecutionClientLost() string {
+	return "The run stopped because the connection that started it closed before it finished, and no result was saved."
+}
+
+// ExecutionInterrupted is the sentence when a restart finds a run that was
+// still going and had no stored result.
+func ExecutionInterrupted() string {
+	return "foreverbull restarted before this run finished, so it's marked aborted and no result was saved."
+}
+
+// ExecutionStatusBackfill is the sentence for a row saved before runs kept
+// a status, when that row has no stored result.
+func ExecutionStatusBackfill() string {
+	return "This run was saved before runs kept a status, and it has no stored result."
+}
+
+// ExecutionNoticesNotSaved is the sentence when a finished run's notices
+// could not be stored. The run is marked failed.
+func ExecutionNoticesNotSaved() string {
+	return "The backtest finished, but its notices couldn't be saved, so the run is marked failed. Run the same command again."
+}
+
+// ExecutionCreateFailed is the sentence when the execution row cannot be
+// stored. The database error stays in the log.
+func ExecutionCreateFailed(backtest string) string {
+	return fmt.Sprintf("Couldn't create the execution for backtest '%s'. %s", strings.TrimSpace(backtest), RetryStep(executionRunCommand(backtest)))
+}
+
+// ExecutionWorkersNotStarted is the sentence when the worker pool cannot be
+// created after the execution row exists.
+func ExecutionWorkersNotStarted(backtest string) string {
+	return fmt.Sprintf("Couldn't prepare the workers for backtest '%s', so the run wasn't started. %s", strings.TrimSpace(backtest), RetryStep(executionRunCommand(backtest)))
+}
+
+func executionRunCommand(backtest string) string {
+	name := strings.TrimSpace(backtest)
+	if name == "" {
+		return "fbull backtest run"
+	}
+	return "fbull backtest run " + name
+}
+
+// ExecutionResultNotStored is the sentence when a finished run's result
+// could not be saved and the cause is not already a user sentence.
+func ExecutionResultNotStored() string {
+	return "The backtest finished, but its result couldn't be saved. This is a bug in foreverbull. " + ReportIt
 }

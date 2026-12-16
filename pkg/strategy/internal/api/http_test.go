@@ -193,21 +193,27 @@ func TestHTTP(t *testing.T) {
 		}}
 		launcher := &fakeLauncher{out: &ss.RunOutput{SessionID: "sess-1", ExecutionID: "ex-9"}}
 		mux := http.NewServeMux()
-		api.RegisterExecutionHTTP(mux, lookup, launcher)
+		api.RegisterExecutionHTTPWithReader(mux, lookup, launcher, &fakeExecutions{item: &backtestpb.Execution{
+			Status:       backtestpb.ExecutionStatus_EXECUTION_STATUS_FAILED,
+			StatusReason: "The backtest run stopped because your algorithm raised ValueError, and no result was saved.",
+		}})
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/backtests/spy/executions", `{"service":" lhjnilsson/algo:local "}`))
 
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 		wantExecution, err := web.Marshal(&backtestpb.Execution{
-			Id:       "ex-9",
-			Backtest: "spy",
-			Session:  "sess-1",
+			Id:           "ex-9",
+			Backtest:     "spy",
+			Session:      "sess-1",
+			Status:       backtestpb.ExecutionStatus_EXECUTION_STATUS_FAILED,
+			StatusReason: "The backtest run stopped because your algorithm raised ValueError, and no result was saved.",
 		})
 		require.NoError(t, err)
 		require.Equal(t, string(wantExecution), rec.Body.String())
 		require.Contains(t, rec.Body.String(), `"id":"ex-9"`)
-		require.NotContains(t, rec.Body.String(), `"status"`)
+		require.Contains(t, rec.Body.String(), `"status":"EXECUTION_STATUS_FAILED"`)
+		require.NotContains(t, rec.Body.String(), `"status":"EXECUTION_STATUS_COMPLETED"`)
 		require.Equal(t, "lhjnilsson/algo:local", lookup.image)
 		require.Equal(t, "spy", launcher.in.BacktestName)
 		require.Equal(t, "lhjnilsson/algo:local", launcher.in.ServiceImage)
@@ -226,7 +232,9 @@ func TestHTTP(t *testing.T) {
 		}}
 		launcher := &fakeLauncher{out: &ss.RunOutput{ExecutionID: "ex-empty"}}
 		mux := http.NewServeMux()
-		api.RegisterExecutionHTTP(mux, lookup, launcher)
+		api.RegisterExecutionHTTPWithReader(mux, lookup, launcher, &fakeExecutions{item: &backtestpb.Execution{
+			Status: backtestpb.ExecutionStatus_EXECUTION_STATUS_COMPLETED,
+		}})
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/backtests/spy/executions", `{"service":"algo:local"}`))
 
@@ -376,4 +384,16 @@ func (f *fakeLauncher) Run(_ context.Context, in ss.RunInput) (*ss.RunOutput, er
 	f.called = true
 	f.in = in
 	return f.out, f.err
+}
+
+type fakeExecutions struct {
+	item *backtestpb.Execution
+	err  error
+}
+
+func (f *fakeExecutions) Get(context.Context, string) (*backtestpb.Execution, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.item, nil
 }

@@ -315,7 +315,7 @@ func TestHTTP(t *testing.T) {
 		require.Equal(t, "["+string(wantExecution)+"]", rec.Body.String())
 		require.Equal(t, "spy", fake.execReq.GetBacktest())
 		require.Empty(t, fake.execReq.GetSessionId())
-		require.NotContains(t, rec.Body.String(), `"status"`)
+		require.Contains(t, rec.Body.String(), `"status":"EXECUTION_STATUS_COMPLETED"`)
 	})
 
 	t.Run("get execution", func(t *testing.T) {
@@ -338,7 +338,7 @@ func TestHTTP(t *testing.T) {
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Equal(t, string(wantResp), rec.Body.String())
 		require.Equal(t, "ex-1", fake.oneReq.GetExecutionId())
-		require.NotContains(t, rec.Body.String(), `"status"`)
+		require.Contains(t, rec.Body.String(), `"status":"EXECUTION_STATUS_COMPLETED"`)
 		require.Contains(t, rec.Body.String(), `"handle_data"`)
 		require.Contains(t, rec.Body.String(), `"portfolioValue":100`)
 	})
@@ -498,6 +498,7 @@ func sampleExecution() *backtest.Execution {
 		Result: &backtest.Period{
 			PortfolioValue: 100,
 		},
+		Status: backtest.ExecutionStatus_EXECUTION_STATUS_COMPLETED,
 	}
 }
 

@@ -8,6 +8,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestExecutionStopSentences(t *testing.T) {
+	require.Equal(t,
+		"The run stopped because the connection that started it closed before it finished, and no result was saved.",
+		usercopy.ExecutionClientLost())
+	require.Equal(t,
+		"foreverbull restarted before this run finished, so it's marked aborted and no result was saved.",
+		usercopy.ExecutionInterrupted())
+	require.Equal(t,
+		"This run was saved before runs kept a status, and it has no stored result.",
+		usercopy.ExecutionStatusBackfill())
+	require.Equal(t,
+		"The backtest finished, but its notices couldn't be saved, so the run is marked failed. Run the same command again.",
+		usercopy.ExecutionNoticesNotSaved())
+	require.Equal(t,
+		"Couldn't create the execution for backtest 'spy'. Run `fbenv status` to check that the environment is running, then run `fbull backtest run spy` again.",
+		usercopy.ExecutionCreateFailed("spy"))
+	require.Equal(t,
+		"Couldn't prepare the workers for backtest 'spy', so the run wasn't started. Run `fbenv status` to check that the environment is running, then run `fbull backtest run spy` again.",
+		usercopy.ExecutionWorkersNotStarted(" spy "))
+	require.Equal(t,
+		"The backtest finished, but its result couldn't be saved. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ExecutionResultNotStored())
+}
+
 func TestRunFailureSentences(t *testing.T) {
 	fault, err := usercopy.RunAlgorithmFault("ValueError")
 	require.NoError(t, err)

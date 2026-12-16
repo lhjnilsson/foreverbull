@@ -362,6 +362,9 @@ func fixedRunMessage(message string) bool {
 		usercopy.RunFailureUnclassified(),
 		usercopy.RunCanceled(),
 		usercopy.StartupNotFinished(),
+		usercopy.ExecutionResultNotStored(),
+		usercopy.ExecutionNoticesNotSaved(),
+		usercopy.ExecutionClientLost(),
 		unpaidDividendSentence:
 		return true
 	}

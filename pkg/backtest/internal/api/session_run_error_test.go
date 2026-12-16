@@ -301,3 +301,28 @@ func TestGetResultErrorTellsTheEngineFromTheConnection(t *testing.T) {
 		require.Equal(t, status.Code(kept), status.Code(err))
 	}
 }
+
+func TestStoreStopOutcomeKeepsUserSentencesAndHidesRawText(t *testing.T) {
+	abort, sentence, clientErr := storeStopOutcome(status.Error(codes.Canceled, "context canceled"))
+	require.True(t, abort)
+	require.Equal(t, usercopy.RunCanceled(), sentence)
+	require.Equal(t, codes.Canceled, status.Code(clientErr))
+	require.Equal(t, usercopy.RunCanceled(), status.Convert(clientErr).Message())
+
+	fault, err := usercopy.RunAlgorithmFault("ValueError")
+	require.NoError(t, err)
+	abort, sentence, clientErr = storeStopOutcome(status.Error(codes.FailedPrecondition, fault))
+	require.False(t, abort)
+	require.Equal(t, fault, sentence)
+	require.Equal(t, codes.FailedPrecondition, status.Code(clientErr))
+	require.Contains(t, status.Convert(clientErr).Message(), "raised ValueError")
+
+	raw := status.Error(codes.Internal, "error storing result: postgres://foreverbull:secret@db/foreverbull")
+	abort, sentence, clientErr = storeStopOutcome(raw)
+	require.False(t, abort)
+	require.Equal(t, usercopy.ExecutionResultNotStored(), sentence)
+	require.Equal(t, codes.Internal, status.Code(clientErr))
+	require.Equal(t, usercopy.ExecutionResultNotStored(), status.Convert(clientErr).Message())
+	require.NotContains(t, clientErr.Error(), "postgres://")
+	require.NotContains(t, clientErr.Error(), "secret")
+}

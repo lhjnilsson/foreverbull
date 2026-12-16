@@ -49,8 +49,8 @@ func TestBackfillManifestMapsStoredPositions(t *testing.T) {
 
 	var executionID string
 	require.NoError(t, pool.QueryRow(ctx, `
-		INSERT INTO backtest_execution (session, start_date, end_date, provider)
-		VALUES ($1, '2024-01-02', '2024-06-28', 'yahoo')
+		INSERT INTO backtest_execution (session, start_date, end_date, provider, status)
+		VALUES ($1, '2024-01-02', '2024-06-28', 'yahoo', 'running')
 		RETURNING id`, session.GetId()).Scan(&executionID))
 
 	require.NoError(t, BackfillManifests(ctx, pool))
@@ -105,8 +105,8 @@ func TestBackfillManifestMapsStoredPositions(t *testing.T) {
 
 	var third string
 	require.NoError(t, pool.QueryRow(ctx, `
-		INSERT INTO backtest_execution (session, start_date, end_date, provider)
-		VALUES ($1, '2024-01-02', '2024-06-28', 'yahoo')
+		INSERT INTO backtest_execution (session, start_date, end_date, provider, status)
+		VALUES ($1, '2024-01-02', '2024-06-28', 'yahoo', 'running')
 		RETURNING id`, session.GetId()).Scan(&third))
 	swapped := map[string]int{aapl.instrument: 1, msft.instrument: 0}
 	require.NoError(t, CopyManifest(ctx, pool, third, manifest, swapped))
@@ -240,8 +240,8 @@ func TestBackfillSkipsAndListsAnUnresolvableExecution(t *testing.T) {
 		require.NoError(t, err)
 		var id string
 		require.NoError(t, pool.QueryRow(ctx, `
-			INSERT INTO backtest_execution (session, start_date, end_date, provider)
-			VALUES ($1, '2024-01-02', '2024-06-28', 'yahoo')
+			INSERT INTO backtest_execution (session, start_date, end_date, provider, status)
+			VALUES ($1, '2024-01-02', '2024-06-28', 'yahoo', 'running')
 			RETURNING id`, session.GetId()).Scan(&id))
 		ids[name] = id
 	}

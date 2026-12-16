@@ -33,6 +33,8 @@ ALTER TABLE backtest_execution ADD COLUMN IF NOT EXISTS return_basis text
 	CONSTRAINT backtest_execution_return_basis_check CHECK (return_basis IN ('total', 'adjusted_close'));
 ALTER TABLE backtest_execution ADD COLUMN IF NOT EXISTS foreign_dividends_gross integer
 	CONSTRAINT backtest_execution_foreign_dividends_gross_check CHECK (foreign_dividends_gross >= 0);
+ALTER TABLE backtest_execution ADD COLUMN IF NOT EXISTS status text;
+ALTER TABLE backtest_execution ADD COLUMN IF NOT EXISTS status_reason text;
 
 
 CREATE TABLE IF NOT EXISTS backtest_execution_period (
@@ -277,17 +279,18 @@ func (db *Execution) create(ctx context.Context, conn postgres.Query, execution 
 	}
 	var executionID string
 	err := conn.QueryRow(ctx,
-		`INSERT INTO backtest_execution (session, start_date, end_date, function_arguments, provider)
+		`INSERT INTO backtest_execution (session, start_date, end_date, function_arguments, provider, status)
 		VALUES ($1, $2, $3, $4, (
 			SELECT b.provider
 			FROM session s
 			`+join+`
 			WHERE s.id = $1
-		)) RETURNING id`,
+		), $5) RETURNING id`,
 		execution.Session,
 		internal_pb.DateToDateString(execution.StartDate),
 		internal_pb.DateToDateString(execution.EndDate),
 		arguments,
+		executionStatusRunning,
 	).Scan(&executionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create execution: %w", err)
@@ -389,13 +392,22 @@ func (db *Execution) StoreResult(ctx context.Context, execution string, basis ba
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
 	tag, err := tx.Exec(ctx,
-		`UPDATE backtest_execution SET return_basis=$2, foreign_dividends_gross=$3 WHERE id=$1`,
-		execution, name, foreignGross)
+		`UPDATE backtest_execution
+		SET return_basis=$2, foreign_dividends_gross=$3, status=$4, status_reason=NULL
+		WHERE id=$1 AND status=$5`,
+		execution, name, foreignGross, executionStatusCompleted, executionStatusRunning)
 	if err != nil {
 		return fmt.Errorf("failed to store result: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("failed to store result: %w", pgx.ErrNoRows)
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM backtest_execution WHERE id=$1)`, execution).Scan(&exists); err != nil {
+			return fmt.Errorf("failed to store result: %w", err)
+		}
+		if !exists {
+			return fmt.Errorf("failed to store result: %w", pgx.ErrNoRows)
+		}
+		return fmt.Errorf("failed to store result: execution %s is not running", execution)
 	}
 	if err := storePeriods(ctx, tx, execution, periods); err != nil {
 		return err
@@ -472,13 +484,16 @@ func (db *Execution) Get(ctx context.Context, executionId string) (*backtest.Exe
 	execution := backtest.Execution{}
 	start := time.Time{}
 	end := pgtype.Date{}
+	var storedStatus, storedReason sql.NullString
 
 	err := db.Conn.QueryRow(ctx,
-		`SELECT backtest_execution.id, session.backtest, backtest_execution.session, start_date, end_date  
+		`SELECT backtest_execution.id, session.backtest, backtest_execution.session, start_date, end_date,
+			backtest_execution.status, backtest_execution.status_reason
 		FROM backtest_execution
 		INNER JOIN session ON backtest_execution.session=session.id
 		WHERE backtest_execution.id=$1`, executionId).Scan(
 		&execution.Id, &execution.Backtest, &execution.Session, &start, &end,
+		&storedStatus, &storedReason,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get execution: %w", err)
@@ -487,6 +502,9 @@ func (db *Execution) Get(ctx context.Context, executionId string) (*backtest.Exe
 	execution.StartDate = internal_pb.GoTimeToDate(start)
 	if end.Valid {
 		execution.EndDate = internal_pb.GoTimeToDate(end.Time)
+	}
+	if err := applyExecutionStatus(&execution, storedStatus, storedReason); err != nil {
+		return nil, err
 	}
 
 	return &execution, nil
@@ -718,13 +736,15 @@ func (db *Execution) parseRows(rows pgx.Rows) ([]*backtest.Execution, error) {
 		alpha := sql.NullFloat64{}
 		beta := sql.NullFloat64{}
 
+		var storedStatus, storedReason sql.NullString
 		err = rows.Scan(&execution.Id, &execution.Session, &execution.Backtest, &start, &end,
 			&resultDate, &pnl, &returns, &portfolioValue, &longsCount, &shortsCount,
 			&longValue, &shortValue, &startingExposure, &endingExposure, &longExposure,
 			&shortExposure, &capitalUsed, &grossLeverage, &netLeverage, &startingValue,
 			&endingValue, &startingCash, &endingCash, &maxDrawdown, &maxLeverage,
 			&excessReturn, &treasuryPeriodReturn, &algorithmPeriodReturn, &algoVolatility,
-			&sharpe, &sortino, &benchmarkPeriodReturn, &benchmarkVolatility, &alpha, &beta)
+			&sharpe, &sortino, &benchmarkPeriodReturn, &benchmarkVolatility, &alpha, &beta,
+			&storedStatus, &storedReason)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan execution: %w", err)
 		}
@@ -825,6 +845,9 @@ func (db *Execution) parseRows(rows pgx.Rows) ([]*backtest.Execution, error) {
 		if beta.Valid {
 			result.Beta = &beta.Float64
 		}
+		if err := applyExecutionStatus(&execution, storedStatus, storedReason); err != nil {
+			return nil, err
+		}
 		execution.Result = &result
 		executions = append(executions, &execution)
 	}
@@ -864,7 +887,8 @@ func (db *Execution) List(ctx context.Context) ([]*backtest.Execution, error) {
 		ep.starting_value, ep.ending_value, ep.starting_cash, ep.ending_cash,
 		ep.max_drawdown, ep.max_leverage, ep.excess_returns, ep.treasury_period_return, ep.algorithm_period_return,
 		ep.algo_volatility, ep.sharpe, ep.sortino,
-		ep.benchmark_period_return, ep.benchmark_volatility, ep.alpha, ep.beta
+		ep.benchmark_period_return, ep.benchmark_volatility, ep.alpha, ep.beta,
+		backtest_execution.status, backtest_execution.status_reason
 		FROM backtest_execution INNER JOIN session ON backtest_execution.session=session.id`+latestExecutionPeriodJoin)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list executions: %w", err)
@@ -887,7 +911,8 @@ func (db *Execution) ListBySession(ctx context.Context, session string) ([]*back
 		ep.starting_value, ep.ending_value, ep.starting_cash, ep.ending_cash,
 		ep.max_drawdown, ep.max_leverage, ep.excess_returns, ep.treasury_period_return, ep.algorithm_period_return,
 		ep.algo_volatility, ep.sharpe, ep.sortino,
-		ep.benchmark_period_return, ep.benchmark_volatility, ep.alpha, ep.beta
+		ep.benchmark_period_return, ep.benchmark_volatility, ep.alpha, ep.beta,
+		backtest_execution.status, backtest_execution.status_reason
 		FROM backtest_execution
 		INNER JOIN session ON backtest_execution.session=session.id`+latestExecutionPeriodJoin+`
 		WHERE session=$1`, session)
@@ -912,7 +937,8 @@ func (db *Execution) ListByBacktest(ctx context.Context, backtest string) ([]*ba
 		ep.starting_value, ep.ending_value, ep.starting_cash, ep.ending_cash,
 		ep.max_drawdown, ep.max_leverage, ep.excess_returns, ep.treasury_period_return, ep.algorithm_period_return,
 		ep.algo_volatility, ep.sharpe, ep.sortino,
-		ep.benchmark_period_return, ep.benchmark_volatility, ep.alpha, ep.beta
+		ep.benchmark_period_return, ep.benchmark_volatility, ep.alpha, ep.beta,
+		backtest_execution.status, backtest_execution.status_reason
 		FROM backtest_execution
 		INNER JOIN session ON backtest_execution.session=session.id
 		INNER JOIN backtest ON session.backtest=backtest.name`+latestExecutionPeriodJoin+`
