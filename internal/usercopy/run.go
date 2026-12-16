@@ -2,6 +2,7 @@ package usercopy
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -9,12 +10,30 @@ import (
 // includes the cause. The cause stays in the log, because it can quote a
 // database URL or a stack.
 
-// RunAlgorithmFault is a deterministic failure in the user's algorithm or
-// in the service that runs it. The exception type and the function name
-// are not included: the worker sends them only inside its own text.
-func RunAlgorithmFault() string {
-	return "The backtest run stopped because your algorithm raised or returned an error, and no result was saved. " +
-		"Running it again will fail the same way. Fix the algorithm, then run the same command again."
+// exceptionTypeName is a Python exception class name, at most 64 characters.
+// The message and the function name stay out of the sentence: the message
+// can quote a database URL.
+var exceptionTypeName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
+// RunAlgorithmFault is a deterministic failure in the user's algorithm.
+// exceptionType is the class name the worker reported, such as ValueError.
+// A name that is not a class name, or is longer than 64 characters, is
+// refused so it cannot be written into the sentence. The function name is
+// not included.
+func RunAlgorithmFault(exceptionType string) (string, error) {
+	name := strings.TrimSpace(exceptionType)
+	if !exceptionTypeName.MatchString(name) {
+		return "", fmt.Errorf("algorithm exception type %q is not a type name", exceptionType)
+	}
+	return "The backtest run stopped because your algorithm raised " + name + ", and no result was saved. " +
+		"Running it again will fail the same way. Fix the algorithm, then run the same command again.", nil
+}
+
+// RunAlgorithmTypeUnread is a strategy failure whose exception type was
+// missing or not a class name. The type is not included.
+func RunAlgorithmTypeUnread() string {
+	return "The backtest run stopped because your algorithm raised an error, but foreverbull couldn't read the exception type, and no result was saved. " +
+		"This is a bug in foreverbull. " + ReportIt
 }
 
 // RunWorkerLost is a strategy worker that stopped, or a connection to it

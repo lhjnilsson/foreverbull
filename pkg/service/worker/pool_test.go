@@ -793,6 +793,39 @@ func (test *PoolTest) TestProcessRunsFunctionsInDefinitionOrder() {
 	test.ElementsMatch([][]string{{"AAPL"}, {"MSFT"}}, parallelSymbols)
 }
 
+func (test *PoolTest) TestProcessKeepsTheExceptionType() {
+	message := "ValueError('cash reserve outside [0, 1)')"
+	exceptionType := "ValueError"
+	cb := func(_ *servicePb.WorkerRequest) *servicePb.WorkerResponse {
+		return &servicePb.WorkerResponse{Error: &message, ExceptionType: &exceptionType}
+	}
+	pool, socket := test.startWorker(&test_helper.WorkerFunction{CB: cb, Name: "handle_data"})
+	defer socket.Close()
+	defer pool.Close()
+
+	_, err := pool.Process(context.TODO(), time.Now(), []string{"AAPL"}, &finance_pb.Portfolio{})
+	var reported *worker.ReportedError
+	test.Require().ErrorAs(err, &reported)
+	test.Equal(message, reported.Message)
+	test.Equal("ValueError", reported.ExceptionType)
+	test.NotContains(reported.ExceptionType, "cash reserve")
+}
+
+func (test *PoolTest) TestProcessRejectsAnExceptionTypeWithoutAnError() {
+	exceptionType := "ValueError"
+	cb := func(_ *servicePb.WorkerRequest) *servicePb.WorkerResponse {
+		return &servicePb.WorkerResponse{ExceptionType: &exceptionType}
+	}
+	pool, socket := test.startWorker(&test_helper.WorkerFunction{CB: cb, Name: "handle_data"})
+	defer socket.Close()
+	defer pool.Close()
+
+	_, err := pool.Process(context.TODO(), time.Now(), []string{"AAPL"}, &finance_pb.Portfolio{})
+	test.Require().EqualError(err, `worker failure has exception type "ValueError" and no error`)
+	var reported *worker.ReportedError
+	test.NotErrorAs(err, &reported)
+}
+
 func (test *PoolTest) TestProcessReturnsTheWorkerError() {
 	message := "Couldn't run backtest: the data service can't read market data. This is a bug in the Foreverbull install, not in your strategy."
 	cb := func(_ *servicePb.WorkerRequest) *servicePb.WorkerResponse {

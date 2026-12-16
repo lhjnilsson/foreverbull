@@ -202,7 +202,7 @@ class WorkerRequest(Message[_WorkerRequestFields]):
         portfolio: Portfolio | None
         bars: list[OHLC]
 
-_WorkerResponseFields: TypeAlias = Literal["task", "orders", "error"]
+_WorkerResponseFields: TypeAlias = Literal["task", "orders", "error", "exception_type"]
 
 class WorkerResponse(Message[_WorkerResponseFields]):
     """
@@ -223,9 +223,17 @@ class WorkerResponse(Message[_WorkerResponseFields]):
             ```proto
             optional string error = 3;
             ```
+        exception_type:
+            Exception class when the strategy raised, such as ValueError.
+            Empty when error is not a strategy exception. The text of error can
+            quote a database URL, so a caller shows this name instead of error.
+
+            ```proto
+            optional string exception_type = 4;
+            ```
     """
 
-    __slots__ = ("task", "orders", "error")
+    __slots__ = ("task", "orders", "error", "exception_type")
 
     if TYPE_CHECKING:
 
@@ -235,12 +243,14 @@ class WorkerResponse(Message[_WorkerResponseFields]):
             task: str = "",
             orders: list[Order] | None = None,
             error: str | None = None,
+            exception_type: str | None = None,
         ) -> None:
             pass
 
         task: str
         orders: list[Order]
         error: str
+        exception_type: str
 
 _NamespaceRequestFields: TypeAlias = Literal["key", "type", "value"]
 
@@ -338,7 +348,7 @@ class NamespaceRequestType(Enum):
 
 
 _DESC = file_desc(
-    b'\n+foreverbull/service/service/v1/worker.proto\x12\x1eforeverbull.service.service.v1\x1a\x1bbuf/validate/validate.proto\x1a\'foreverbull/finance/v1/marketdata.proto\x1a#foreverbull/service/v1/worker.proto\x1a\x1cgoogle/protobuf/struct.proto"\x17\n\x15GetServiceInfoRequest"Y\n\x16GetServiceInfoResponse\x12?\n\talgorithm\x18\x01 \x01(\x0b2!.foreverbull.service.v1.AlgorithmR\talgorithm"\x94\x01\n\x19ConfigureExecutionRequest\x12w\n\rconfiguration\x18\x01 \x01(\x0b2..foreverbull.service.v1.ExecutionConfigurationR\rconfigurationB!\xbaH\x1e\xba\x01\x18\n\x08required\x1a\x0cthis != null\xc8\x01\x01"\x1c\n\x1aConfigureExecutionResponse"\x15\n\x13RunExecutionRequest"\x16\n\x14RunExecutionResponse"\xb0\x01\n\rWorkerRequest\x12\x12\n\x04task\x18\x01 \x01(\tR\x04task\x12\x18\n\x07symbols\x18\x02 \x03(\tR\x07symbols\x12?\n\tportfolio\x18\x03 \x01(\x0b2!.foreverbull.finance.v1.PortfolioR\tportfolio\x120\n\x04bars\x18\x04 \x03(\x0b2\x1c.foreverbull.finance.v1.OHLCR\x04bars"\x80\x01\n\x0eWorkerResponse\x12\x12\n\x04task\x18\x01 \x01(\tR\x04task\x125\n\x06orders\x18\x02 \x03(\x0b2\x1d.foreverbull.finance.v1.OrderR\x06orders\x12\x19\n\x05error\x18\x03 \x01(\tH\x00R\x05error\x88\x01\x01B\x08\n\x06_error"\xac\x01\n\x10NamespaceRequest\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12H\n\x04type\x18\x02 \x01(\x0e24.foreverbull.service.service.v1.NamespaceRequestTypeR\x04type\x122\n\x05value\x18\x03 \x01(\x0b2\x17.google.protobuf.StructH\x00R\x05value\x88\x01\x01B\x08\n\x06_value"v\n\x11NamespaceResponse\x122\n\x05value\x18\x01 \x01(\x0b2\x17.google.protobuf.StructH\x00R\x05value\x88\x01\x01\x12\x19\n\x05error\x18\x02 \x01(\tH\x01R\x05error\x88\x01\x01B\x08\n\x06_valueB\x08\n\x06_error*(\n\x14NamespaceRequestType\x12\x07\n\x03GET\x10\x00\x12\x07\n\x03SET\x10\x012\x99\x03\n\x06Worker\x12\x81\x01\n\x0eGetServiceInfo\x125.foreverbull.service.service.v1.GetServiceInfoRequest\x1a6.foreverbull.service.service.v1.GetServiceInfoResponse"\x00\x12\x8d\x01\n\x12ConfigureExecution\x129.foreverbull.service.service.v1.ConfigureExecutionRequest\x1a:.foreverbull.service.service.v1.ConfigureExecutionResponse"\x00\x12{\n\x0cRunExecution\x123.foreverbull.service.service.v1.RunExecutionRequest\x1a4.foreverbull.service.service.v1.RunExecutionResponse"\x00B:Z8github.com/lhjnilsson/foreverbull/pkg/pb/service/serviceb\x06proto3',
+    b'\n+foreverbull/service/service/v1/worker.proto\x12\x1eforeverbull.service.service.v1\x1a\x1bbuf/validate/validate.proto\x1a\'foreverbull/finance/v1/marketdata.proto\x1a#foreverbull/service/v1/worker.proto\x1a\x1cgoogle/protobuf/struct.proto"\x17\n\x15GetServiceInfoRequest"Y\n\x16GetServiceInfoResponse\x12?\n\talgorithm\x18\x01 \x01(\x0b2!.foreverbull.service.v1.AlgorithmR\talgorithm"\x94\x01\n\x19ConfigureExecutionRequest\x12w\n\rconfiguration\x18\x01 \x01(\x0b2..foreverbull.service.v1.ExecutionConfigurationR\rconfigurationB!\xbaH\x1e\xba\x01\x18\n\x08required\x1a\x0cthis != null\xc8\x01\x01"\x1c\n\x1aConfigureExecutionResponse"\x15\n\x13RunExecutionRequest"\x16\n\x14RunExecutionResponse"\xb0\x01\n\rWorkerRequest\x12\x12\n\x04task\x18\x01 \x01(\tR\x04task\x12\x18\n\x07symbols\x18\x02 \x03(\tR\x07symbols\x12?\n\tportfolio\x18\x03 \x01(\x0b2!.foreverbull.finance.v1.PortfolioR\tportfolio\x120\n\x04bars\x18\x04 \x03(\x0b2\x1c.foreverbull.finance.v1.OHLCR\x04bars"\xbf\x01\n\x0eWorkerResponse\x12\x12\n\x04task\x18\x01 \x01(\tR\x04task\x125\n\x06orders\x18\x02 \x03(\x0b2\x1d.foreverbull.finance.v1.OrderR\x06orders\x12\x19\n\x05error\x18\x03 \x01(\tH\x00R\x05error\x88\x01\x01\x12*\n\x0eexception_type\x18\x04 \x01(\tH\x01R\rexceptionType\x88\x01\x01B\x08\n\x06_errorB\x11\n\x0f_exception_type"\xac\x01\n\x10NamespaceRequest\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12H\n\x04type\x18\x02 \x01(\x0e24.foreverbull.service.service.v1.NamespaceRequestTypeR\x04type\x122\n\x05value\x18\x03 \x01(\x0b2\x17.google.protobuf.StructH\x00R\x05value\x88\x01\x01B\x08\n\x06_value"v\n\x11NamespaceResponse\x122\n\x05value\x18\x01 \x01(\x0b2\x17.google.protobuf.StructH\x00R\x05value\x88\x01\x01\x12\x19\n\x05error\x18\x02 \x01(\tH\x01R\x05error\x88\x01\x01B\x08\n\x06_valueB\x08\n\x06_error*(\n\x14NamespaceRequestType\x12\x07\n\x03GET\x10\x00\x12\x07\n\x03SET\x10\x012\x99\x03\n\x06Worker\x12\x81\x01\n\x0eGetServiceInfo\x125.foreverbull.service.service.v1.GetServiceInfoRequest\x1a6.foreverbull.service.service.v1.GetServiceInfoResponse"\x00\x12\x8d\x01\n\x12ConfigureExecution\x129.foreverbull.service.service.v1.ConfigureExecutionRequest\x1a:.foreverbull.service.service.v1.ConfigureExecutionResponse"\x00\x12{\n\x0cRunExecution\x123.foreverbull.service.service.v1.RunExecutionRequest\x1a4.foreverbull.service.service.v1.RunExecutionResponse"\x00B:Z8github.com/lhjnilsson/foreverbull/pkg/pb/service/serviceb\x06proto3',
     [
         validate_pb.desc(),
         marketdata_pb.desc(),

@@ -1,6 +1,7 @@
 package usercopy_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
@@ -8,10 +9,27 @@ import (
 )
 
 func TestRunFailureSentences(t *testing.T) {
+	fault, err := usercopy.RunAlgorithmFault("ValueError")
+	require.NoError(t, err)
 	require.Equal(t,
-		"The backtest run stopped because your algorithm raised or returned an error, and no result was saved. "+
+		"The backtest run stopped because your algorithm raised ValueError, and no result was saved. "+
 			"Running it again will fail the same way. Fix the algorithm, then run the same command again.",
-		usercopy.RunAlgorithmFault())
+		fault)
+	_, err = usercopy.RunAlgorithmFault("")
+	require.EqualError(t, err, `algorithm exception type "" is not a type name`)
+	_, err = usercopy.RunAlgorithmFault("Value Error")
+	require.EqualError(t, err, `algorithm exception type "Value Error" is not a type name`)
+	_, err = usercopy.RunAlgorithmFault("postgres://foreverbull:secret@db/foreverbull")
+	require.Error(t, err)
+	long := "E" + strings.Repeat("r", 63)
+	_, err = usercopy.RunAlgorithmFault(long)
+	require.NoError(t, err)
+	_, err = usercopy.RunAlgorithmFault(long + "x")
+	require.EqualError(t, err, `algorithm exception type "`+long+`x" is not a type name`)
+	require.Equal(t,
+		"The backtest run stopped because your algorithm raised an error, but foreverbull couldn't read the exception type, and no result was saved. "+
+			"This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.RunAlgorithmTypeUnread())
 	require.Equal(t,
 		"The backtest run stopped because your algorithm's service stopped answering partway through, and no result was saved. "+
 			"Run `fbenv status` to check that the environment is running, then run the same command again.",
@@ -37,8 +55,10 @@ func TestRunFailureSentences(t *testing.T) {
 			"Run `fbenv status` to check that the environment is running, then run the same command again. "+
 			"If it stops again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
 		usercopy.RunFailureUnclassified())
+	require.NotContains(t, fault, "postgres://")
+	require.NotContains(t, fault, "boom")
 	for _, sentence := range []string{
-		usercopy.RunAlgorithmFault(),
+		usercopy.RunAlgorithmTypeUnread(),
 		usercopy.RunWorkerLost(),
 		usercopy.RunEngineLost(),
 		usercopy.RunEngineCrashed("e-1"),
