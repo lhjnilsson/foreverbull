@@ -3,6 +3,7 @@ package command_test
 import (
 	"context"
 	"errors"
+	"testing"
 	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/container"
@@ -11,7 +12,28 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/repository"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream/command"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
+
+func TestRecoverSweepTimeout(t *testing.T) {
+	require.Equal(t, 2*time.Minute, command.RecoverSweepTimeout)
+}
+
+func (test *ExperimentCommandTest) TestRecoverStopsWhenTheContextIsDone() {
+	running := test.seedExperiment("spy")
+	ctx := context.Background()
+	experiments := repository.Experiment{Conn: test.conn}
+	test.Require().NoError(experiments.UpdateStatus(ctx, running.Id, pb.Experiment_RUNNING, nil))
+
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := command.RecoverInterruptedExperiments(done, test.conn, new(container.MockEngine))
+	test.Require().ErrorIs(err, context.Canceled)
+
+	got, err := experiments.Get(ctx, running.Id)
+	test.Require().NoError(err)
+	test.Equal(pb.Experiment_RUNNING, got.Status)
+}
 
 func (test *ExperimentCommandTest) TestRecoverInterruptedExperiments() {
 	running := test.seedExperiment("spy")

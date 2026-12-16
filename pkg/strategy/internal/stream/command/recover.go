@@ -16,6 +16,11 @@ import (
 // the restart sweep. It matches the stop after a run.
 const experimentStopWait = 30 * time.Second
 
+// RecoverSweepTimeout bounds the restart sweep. ListRunning and
+// ResultCommitted otherwise wait with no deadline. Each pod stop keeps
+// its own limit.
+const RecoverSweepTimeout = 2 * time.Minute
+
 // RecoverInterruptedExperiments finishes every RUNNING experiment and stops
 // its strategy pod. A stored result, the basis and at least one period from
 // StoreResult's transaction, marks the experiment COMPLETED with no sentence.
@@ -31,6 +36,11 @@ const experimentStopWait = 30 * time.Second
 // and keeps the broker Deployment on Recreate, so a second process cannot
 // mark the same experiment.
 func RecoverInterruptedExperiments(ctx context.Context, db postgres.Query, runtime container.Engine) error {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, RecoverSweepTimeout)
+		defer cancel()
+	}
 	if runtime == nil {
 		return fmt.Errorf("strategy pod client is missing")
 	}
@@ -41,6 +51,9 @@ func RecoverInterruptedExperiments(ctx context.Context, db postgres.Query, runti
 	}
 	var completed, failed int
 	for _, row := range running {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("recover interrupted experiments: %w", err)
+		}
 		stored, storedErr := experiments.ResultCommitted(ctx, row.ExecutionID)
 		if storedErr != nil {
 			return storedErr
