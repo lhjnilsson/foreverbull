@@ -34,7 +34,15 @@ func classifyRunFailure(executionID string, err error) (codes.Code, string) {
 		return codes.Internal, usercopy.RunEngineCrashed(executionID)
 	}
 	if algorithmFault(err) {
-		return codes.FailedPrecondition, usercopy.RunAlgorithmFault()
+		var reported *worker.ReportedError
+		if !errors.As(err, &reported) {
+			return codes.Internal, usercopy.RunAlgorithmTypeUnread()
+		}
+		sentence, sentenceErr := usercopy.RunAlgorithmFault(reported.ExceptionType)
+		if sentenceErr != nil {
+			return codes.Internal, usercopy.RunAlgorithmTypeUnread()
+		}
+		return codes.FailedPrecondition, sentence
 	}
 	if engineCrashed(err) {
 		return codes.Internal, usercopy.RunEngineCrashed(executionID)

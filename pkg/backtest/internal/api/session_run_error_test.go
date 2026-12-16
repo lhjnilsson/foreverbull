@@ -122,17 +122,31 @@ func TestRunFailureErrorClassifiesTheStop(t *testing.T) {
 		},
 		{
 			name:    "worker raised",
-			err:     &worker.ReportedError{Message: "ValueError('boom')"},
+			err:     &worker.ReportedError{Message: "ValueError('boom')", ExceptionType: "ValueError"},
 			code:    codes.FailedPrecondition,
-			message: "The backtest run stopped because your algorithm raised or returned an error, and no result was saved. Running it again will fail the same way. Fix the algorithm, then run the same command again.",
+			message: "The backtest run stopped because your algorithm raised ValueError, and no result was saved. Running it again will fail the same way. Fix the algorithm, then run the same command again.",
 			logged:  "ValueError('boom')",
 		},
 		{
 			name:    "worker raised with a database url",
-			err:     &worker.ReportedError{Message: "OperationalError('" + secret + "')"},
+			err:     &worker.ReportedError{Message: "OperationalError('" + secret + "')", ExceptionType: "OperationalError"},
 			code:    codes.FailedPrecondition,
-			message: "The backtest run stopped because your algorithm raised or returned an error, and no result was saved. Running it again will fail the same way. Fix the algorithm, then run the same command again.",
+			message: "The backtest run stopped because your algorithm raised OperationalError, and no result was saved. Running it again will fail the same way. Fix the algorithm, then run the same command again.",
 			logged:  "secret-token",
+		},
+		{
+			name:    "worker raised without a type",
+			err:     &worker.ReportedError{Message: "ValueError('boom')"},
+			code:    codes.Internal,
+			message: "The backtest run stopped because your algorithm raised an error, but foreverbull couldn't read the exception type, and no result was saved. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+			logged:  "ValueError('boom')",
+		},
+		{
+			name:    "worker raised with a type that is not a class name",
+			err:     &worker.ReportedError{Message: "boom", ExceptionType: "not a type"},
+			code:    codes.Internal,
+			message: "The backtest run stopped because your algorithm raised an error, but foreverbull couldn't read the exception type, and no result was saved. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+			logged:  "boom",
 		},
 		{
 			name:    "no functions",
@@ -236,7 +250,9 @@ func TestRunFailureErrorClassifiesTheStop(t *testing.T) {
 			require.NotContains(t, st.Message(), "secret-token")
 			require.NotContains(t, st.Message(), "postgres://")
 			require.NotContains(t, st.Message(), "Traceback")
-			require.NotContains(t, st.Message(), "ValueError")
+			require.NotContains(t, st.Message(), "ValueError('")
+			require.NotContains(t, st.Message(), "boom")
+			require.NotContains(t, st.Message(), "not a type")
 			require.NotContains(t, st.Message(), "fbenv logs")
 			require.Contains(t, logs.String(), "backtest run failed")
 			// The log keeps the cause. JSON escapes quotes and newlines, so

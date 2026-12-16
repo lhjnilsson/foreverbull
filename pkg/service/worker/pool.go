@@ -87,11 +87,13 @@ var ErrAlgorithmNotSet = errors.New("algorithm not set")
 // ErrNoFunctions is an algorithm with nothing to run on a bar.
 var ErrNoFunctions = errors.New("no functions in algorithm")
 
-// ReportedError is the text a worker put on WorkerResponse.error.
-// That text is the worker's own message. It can quote a database URL or a
-// stack, so a caller shows a sentence of its own.
+// ReportedError is the text a worker put on WorkerResponse.error, and the
+// exception class name when the strategy raised. The text can quote a
+// database URL or a stack, so a caller shows a sentence of its own and
+// names ExceptionType instead of Message.
 type ReportedError struct {
-	Message string
+	Message       string
+	ExceptionType string
 }
 
 func (e *ReportedError) Error() string {
@@ -365,10 +367,14 @@ func workerResponseError(response *servicePb.WorkerResponse) error {
 		return nil
 	}
 	message := strings.TrimSpace(response.GetError())
-	if message == "" {
+	exceptionType := strings.TrimSpace(response.GetExceptionType())
+	if message == "" && exceptionType == "" {
 		return nil
 	}
-	return &ReportedError{Message: message}
+	if message == "" {
+		return fmt.Errorf("worker failure has exception type %q and no error", exceptionType)
+	}
+	return &ReportedError{Message: message, ExceptionType: exceptionType}
 }
 
 func (p *pool) lookupBars(ctx context.Context, symbols []string, asOf time.Time) ([]*finance_pb.OHLC, error) {

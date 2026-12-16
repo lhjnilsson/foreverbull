@@ -272,7 +272,12 @@ func (s *grpcSessionServer) StoreResult(ctx context.Context, req *servicePb.Stor
 // classified. The sentence does not include the cause: the cause can quote a
 // database URL or a stack, and it stays in the log.
 func runFailureError(executionID string, err error) error {
-	log.Error().Err(err).Str("execution_id", executionID).Msg("backtest run failed")
+	event := log.Error().Err(err).Str("execution_id", executionID)
+	var reported *worker.ReportedError
+	if errors.As(err, &reported) {
+		event = event.Str("exception_type", reported.ExceptionType)
+	}
+	event.Msg("backtest run failed")
 	code, message := classifyRunFailure(executionID, err)
 	return status.Error(code, message)
 }

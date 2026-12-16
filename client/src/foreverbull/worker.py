@@ -26,7 +26,7 @@ from foreverbull import exceptions
 from foreverbull import models
 from foreverbull.broker.utils import describe_exception
 from foreverbull.broker.utils import nng_hostname
-from foreverbull.models.finance import worker_request_error
+from foreverbull.models.finance import worker_request_failure
 from foreverbull.pb.foreverbull import common_pb
 from foreverbull.pb.foreverbull.finance.v1 import marketdata_pb
 from foreverbull.pb.foreverbull.service.service.v1 import worker_pb as worker_service_pb
@@ -172,9 +172,7 @@ class WorkerInstance(Worker):
             except Exception as e:
                 self.logger.exception("Worker request failed")
                 if request:
-                    response = worker_service_pb.WorkerResponse()
-                    response.error = worker_request_error(e)
-                    context_socket.send(response.to_binary())
+                    context_socket.send(failure_response(e).to_binary())
             finally:
                 context_socket.close()
         self._broker_socket.close()
@@ -256,6 +254,20 @@ class WorkerDaemon(WorkerInstance):
                 responder.send(response.to_binary())
             self.logger.debug(f"Request processed: {request.task}")
         responder.close()
+
+
+def failure_response(exc: BaseException) -> worker_service_pb.WorkerResponse:
+    """The reply a bar sends when the strategy raised.
+
+    exception_type is the class name only. The text stays on error, where
+    the broker does not show it.
+    """
+    message, exception_type = worker_request_failure(exc)
+    response = worker_service_pb.WorkerResponse()
+    response.error = message
+    if exception_type != "":
+        response.exception_type = exception_type
+    return response
 
 
 def _run_worker_process(daemon: WorkerDaemon) -> None:

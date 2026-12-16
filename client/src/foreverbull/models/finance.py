@@ -71,15 +71,27 @@ _STOCK_DATA_WINDOW = timedelta(days=_STOCK_DATA_LOOKBACK * 2 + 30)
 _STOCK_DATA_COLUMNS = ["symbol", "time", "high", "low", "open", "close", "volume"]
 
 
+def worker_request_failure(exc: BaseException) -> tuple[str, str]:
+    """The text and exception class a worker failure returns.
+
+    A permission-denied database error is the install-bug sentence and has
+    no exception type. Any other failure returns repr(exc) and the exception
+    class name. The class name is what a user is shown. repr(exc) can quote
+    a database URL and stays out of that sentence.
+    """
+    if _market_data_permission_denied(exc):
+        return WORKER_MARKET_DATA_DENIED, ""
+    return repr(exc), type(exc).__name__
+
+
 def worker_request_error(exc: BaseException) -> str:
     """The text a worker failure returns.
 
     A permission-denied database error is the install-bug sentence. The
     database error and the SQL stay out of it.
     """
-    if _market_data_permission_denied(exc):
-        return WORKER_MARKET_DATA_DENIED
-    return repr(exc)
+    message, _exception_type = worker_request_failure(exc)
+    return message
 
 
 def _market_data_permission_denied(exc: BaseException) -> bool:

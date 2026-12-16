@@ -45,6 +45,10 @@ message WorkerResponse {
   string task = 1;
   repeated foreverbull.finance.v1.Order orders = 2;
   optional string error = 3;
+  // Exception class when the strategy raised, such as ValueError.
+  // Empty when error is not a strategy exception. The text of error can
+  // quote a database URL, so a caller shows this name instead of error.
+  optional string exception_type = 4;
 }
 
 enum NamespaceRequestType {
