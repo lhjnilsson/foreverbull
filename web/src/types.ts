@@ -105,6 +105,10 @@ export type Execution = {
   foreignDividendsGross?: number;
   // Lines the broker stored when the run ended. Empty when it had nothing to say.
   notices?: string[];
+  // Protojson enum name, such as EXECUTION_STATUS_RUNNING.
+  status?: string;
+  // Why the run stopped or failed. Empty while running and when completed.
+  statusReason?: string;
 };
 
 // GET /api/executions/{id} is GetExecutionResponse, not the execution alone.

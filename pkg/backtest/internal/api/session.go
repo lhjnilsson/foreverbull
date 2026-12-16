@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,8 +23,22 @@ import (
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/status"
 )
+
+// SessionKeepaliveTime is how long a session server waits without client
+// activity before it pings. SessionKeepaliveTimeout is how long it then
+// waits for the ping. Together they close a vanished client in about a
+// minute, instead of the session idle limit of 30 minutes.
+const (
+	SessionKeepaliveTime    = 50 * time.Second
+	SessionKeepaliveTimeout = 10 * time.Second
+)
+
+// executionStatusTimeout bounds the write that records how a run stopped.
+const executionStatusTimeout = 10 * time.Second
 
 type grpcSessionServer struct {
 	servicePb.UnimplementedSessionServicerServer
@@ -33,7 +49,8 @@ type grpcSessionServer struct {
 	backtestSession engine.EngineSession
 	wp              worker.Pool
 
-	activity chan bool
+	activity     chan bool
+	activityOnce sync.Once
 }
 
 const (
@@ -43,7 +60,11 @@ const (
 func NewGRPCSessionServer(session *backtest.Session, database postgres.Query,
 	ziplineEngine engine.Engine,
 ) (*grpc.Server, <-chan bool, error) {
-	grpcServer := grpc.NewServer()
+	server := &grpcSessionServer{
+		session: session,
+		db:      database,
+	}
+	grpcServer := grpc.NewServer(sessionServerOptions(server)...)
 
 	backtestSession, err := ziplineEngine.NewSession(context.Background(), session)
 	if err != nil {
@@ -52,12 +73,8 @@ func NewGRPCSessionServer(session *backtest.Session, database postgres.Query,
 	}
 
 	activity := make(chan bool, ActivityBufferSize)
-	server := &grpcSessionServer{
-		session:         session,
-		db:              database,
-		backtestSession: backtestSession,
-		activity:        activity,
-	}
+	server.backtestSession = backtestSession
+	server.activity = activity
 	servicePb.RegisterSessionServicerServer(grpcServer, server)
 
 	return grpcServer, activity, nil
@@ -71,7 +88,11 @@ func NewSecuredGRPCSessionServer(session *backtest.Session, database postgres.Qu
 	if secret == "" {
 		return nil, nil, fmt.Errorf("%s is missing", auth.SessionMetadata())
 	}
-	grpcServer := grpc.NewServer(auth.SessionInterceptors(secret)...)
+	server := &grpcSessionServer{
+		session: session,
+		db:      database,
+	}
+	grpcServer := grpc.NewServer(sessionServerOptions(server, auth.SessionInterceptors(secret)...)...)
 
 	backtestSession, err := ziplineEngine.NewSession(context.Background(), session)
 	if err != nil {
@@ -80,14 +101,70 @@ func NewSecuredGRPCSessionServer(session *backtest.Session, database postgres.Qu
 	}
 
 	activity := make(chan bool, ActivityBufferSize)
-	server := &grpcSessionServer{
-		session:         session,
-		db:              database,
-		backtestSession: backtestSession,
-		activity:        activity,
-	}
+	server.backtestSession = backtestSession
+	server.activity = activity
 	servicePb.RegisterSessionServicerServer(grpcServer, server)
 	return grpcServer, activity, nil
+}
+
+func sessionServerOptions(server *grpcSessionServer, extra ...grpc.ServerOption) []grpc.ServerOption {
+	opts := []grpc.ServerOption{
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time:    SessionKeepaliveTime,
+			Timeout: SessionKeepaliveTimeout,
+		}),
+		grpc.StatsHandler(sessionStats{onEnd: server.clientGone}),
+	}
+	return append(opts, extra...)
+}
+
+type sessionStats struct {
+	onEnd func()
+}
+
+func (sessionStats) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.Context {
+	return ctx
+}
+
+func (sessionStats) HandleRPC(context.Context, stats.RPCStats) {}
+
+func (sessionStats) TagConn(ctx context.Context, _ *stats.ConnTagInfo) context.Context {
+	return ctx
+}
+
+func (s sessionStats) HandleConn(_ context.Context, st stats.ConnStats) {
+	if _, ok := st.(*stats.ConnEnd); ok && s.onEnd != nil {
+		s.onEnd()
+	}
+}
+
+func (s *grpcSessionServer) endSession() {
+	if s == nil || s.activity == nil {
+		return
+	}
+	s.activityOnce.Do(func() {
+		close(s.activity)
+	})
+}
+
+// clientGone marks this session's running executions aborted. The client
+// connection has already ended, so the error is logged: there is no caller
+// to return it to. A row left running is finished by the restart sweep.
+func (s *grpcSessionServer) clientGone() {
+	if s == nil {
+		return
+	}
+	if s.db == nil || s.session == nil {
+		s.endSession()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), executionStatusTimeout)
+	defer cancel()
+	err := (&repository.Execution{Conn: s.db}).AbortRunningInSession(ctx, s.session.GetId(), usercopy.ExecutionClientLost())
+	if err != nil {
+		log.Error().Err(err).Str("session", s.session.GetId()).Msg("running executions were not marked aborted")
+	}
+	s.endSession()
 }
 
 // storedBacktest loads the row the session was opened on. Auth-on sessions
@@ -150,7 +227,6 @@ func (s *grpcSessionServer) CreateExecution(ctx context.Context, req *servicePb.
 
 	execution, err := executions.Create(ctx, &e, executionFunctionsFromAlgorithm(req.GetAlgorithm()))
 	if err != nil {
-		log.Error().Err(err).Msg("error creating execution")
 		var notReady *repository.NotReadyError
 		if errors.As(err, &notReady) {
 			log.Error().Err(err).Str("step", notReady.Step).Msg("execution refused until startup finishes")
@@ -163,7 +239,8 @@ func (s *grpcSessionServer) CreateExecution(ctx context.Context, req *servicePb.
 		if errors.As(err, &missing) {
 			return nil, status.Error(codes.FailedPrecondition, usercopy.RunManifestFailed(stored.GetName()))
 		}
-		return nil, fmt.Errorf("error creating execution: %w", err)
+		log.Error().Err(err).Str("session", s.session.GetId()).Str("backtest", stored.GetName()).Msg("error creating execution")
+		return nil, status.Error(codes.Internal, usercopy.ExecutionCreateFailed(stored.GetName()))
 	}
 
 	var poolOpts []worker.Option
@@ -172,8 +249,9 @@ func (s *grpcSessionServer) CreateExecution(ctx context.Context, req *servicePb.
 	}
 	s.wp, err = worker.NewPool(ctx, req.GetAlgorithm(), poolOpts...)
 	if err != nil {
-		log.Error().Err(err).Msg("error creating worker pool")
-		return nil, fmt.Errorf("error creating worker pool: %w", err)
+		log.Error().Err(err).Str("execution_id", execution.GetId()).Str("backtest", stored.GetName()).Msg("error creating worker pool")
+		sentence := usercopy.ExecutionWorkersNotStarted(stored.GetName())
+		return nil, s.writeExecutionStatus(execution.GetId(), true, sentence, status.Error(codes.Internal, sentence))
 	}
 
 	configuration := s.wp.Configure()
@@ -208,24 +286,19 @@ func (s *grpcSessionServer) RunExecution(req *servicePb.RunExecutionRequest, str
 	periods, err := s.backtestSession.RunBacktest(ctx, execution, s.wp)
 	if err != nil {
 		log.Error().Err(err).Msg("error running backtest")
-		if refused, ok := err.(interface{ GRPCStatus() *status.Status }); ok &&
-			refused.GRPCStatus().Code() == codes.FailedPrecondition {
-			// Zipline's own sentence for a refused run, unwrapped; fbull
-			// prints it as is.
-			return err
-		}
-		return fmt.Errorf("error running backtest: %w", err)
+		// Zipline's own FailedPrecondition sentence is passed on as written.
+		return s.recordExecutionStop(execution.GetId(), err)
 	}
 
 	for period := range periods {
 		err := stream.Send(period)
 		if err != nil {
-			return fmt.Errorf("error sending portfolio: %w", err)
+			return s.recordStreamClosed(execution.GetId(), stream.Context(), err)
 		}
 	}
 	if failure, ok := s.backtestSession.(interface{ RunFailure() error }); ok {
 		if err := failure.RunFailure(); err != nil {
-			return runFailureError(execution.GetId(), err)
+			return s.recordExecutionStop(execution.GetId(), err)
 		}
 	}
 	if noticed, ok := s.backtestSession.(interface{ RunNotices() []string }); ok {
@@ -234,7 +307,8 @@ func (s *grpcSessionServer) RunExecution(req *servicePb.RunExecutionRequest, str
 		executions := repository.Execution{Conn: s.db}
 		if err := executions.SetNotices(ctx, execution.GetId(), noticed.RunNotices()); err != nil {
 			log.Error().Err(err).Str("execution_id", execution.GetId()).Msg("error storing run notices")
-			return status.Error(codes.Internal, "The backtest finished, but its notices couldn't be saved. Run it again.")
+			sentence := usercopy.ExecutionNoticesNotSaved()
+			return s.writeExecutionStatus(execution.GetId(), true, sentence, status.Error(codes.Internal, sentence))
 		}
 	}
 	return nil
@@ -247,22 +321,86 @@ func (s *grpcSessionServer) StoreResult(ctx context.Context, req *servicePb.Stor
 	}
 	rsp, err := s.backtestSession.GetResult(ctx, req.ExecutionId)
 	if err != nil {
-		return nil, getResultError(req.ExecutionId, err)
+		return nil, s.recordStoreStop(req.ExecutionId, getResultError(req.ExecutionId, err))
 	}
 	executions := repository.Execution{Conn: s.db}
 	provider, err := executions.GetProvider(ctx, req.ExecutionId)
 	if err != nil {
-		return nil, fmt.Errorf("error getting execution provider: %w", err)
+		return nil, s.recordStoreStop(req.ExecutionId, fmt.Errorf("error getting execution provider: %w", err))
 	}
 	basis, err := returnBasis(provider)
 	if err != nil {
-		return nil, fmt.Errorf("error storing result: %w", err)
+		return nil, s.recordStoreStop(req.ExecutionId, fmt.Errorf("error storing result: %w", err))
 	}
 	err = executions.StoreResult(ctx, req.ExecutionId, basis, rsp.GetForeignDividendsGross(), rsp.Periods)
 	if err != nil {
-		return nil, fmt.Errorf("error storing result: %w", err)
+		return nil, s.recordStoreStop(req.ExecutionId, err)
 	}
 	return &servicePb.StoreExecutionResultResponse{}, nil
+}
+
+func (s *grpcSessionServer) recordExecutionStop(executionID string, err error) error {
+	clientErr := runFailureError(executionID, err)
+	st, ok := status.FromError(clientErr)
+	if !ok {
+		sentence := usercopy.RunFailureUnclassified()
+		return s.writeExecutionStatus(executionID, true, sentence, status.Error(codes.Internal, sentence))
+	}
+	if st.Code() == codes.Canceled {
+		return s.writeExecutionStatus(executionID, false, st.Message(), clientErr)
+	}
+	return s.writeExecutionStatus(executionID, true, st.Message(), clientErr)
+}
+
+func (s *grpcSessionServer) recordStreamClosed(executionID string, streamCtx context.Context, err error) error {
+	log.Error().Err(err).Str("execution_id", executionID).Msg("execution stream closed")
+	if errors.Is(streamCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {
+		return s.writeExecutionStatus(executionID, false, usercopy.RunCanceled(), status.Error(codes.Canceled, usercopy.RunCanceled()))
+	}
+	if status.Code(err) == codes.Unavailable || transportLost(err.Error()) {
+		return s.writeExecutionStatus(executionID, false, usercopy.ExecutionClientLost(), status.Error(codes.Canceled, usercopy.ExecutionClientLost()))
+	}
+	return s.recordExecutionStop(executionID, err)
+}
+
+func (s *grpcSessionServer) recordStoreStop(executionID string, err error) error {
+	log.Error().Err(err).Str("execution_id", executionID).Msg("execution result was not stored")
+	abort, sentence, clientErr := storeStopOutcome(err)
+	return s.writeExecutionStatus(executionID, !abort, sentence, clientErr)
+}
+
+// storeStopOutcome is the stored reason and the error the client sees.
+// Canceled and FailedPrecondition are the user sentences. Every other
+// status, including one whose text names a database error, is the fixed
+// sentence.
+func storeStopOutcome(err error) (abort bool, sentence string, clientErr error) {
+	if errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {
+		sentence = usercopy.RunCanceled()
+		return true, sentence, status.Error(codes.Canceled, sentence)
+	}
+	if st, ok := status.FromError(err); ok && st.Code() == codes.FailedPrecondition && strings.TrimSpace(st.Message()) != "" {
+		return false, st.Message(), status.Error(codes.FailedPrecondition, st.Message())
+	}
+	sentence = usercopy.ExecutionResultNotStored()
+	return false, sentence, status.Error(codes.Internal, sentence)
+}
+
+func (s *grpcSessionServer) writeExecutionStatus(executionID string, failed bool, reason string, clientErr error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), executionStatusTimeout)
+	defer cancel()
+	executions := repository.Execution{Conn: s.db}
+	var err error
+	if failed {
+		_, err = executions.FailIfRunning(ctx, executionID, reason)
+	} else {
+		_, err = executions.AbortIfRunning(ctx, executionID, reason)
+	}
+	if err != nil {
+		// The restart sweep marks a row left running. The client still
+		// hears the run's own error.
+		log.Error().Err(err).Str("execution_id", executionID).Msg("execution status was not saved")
+	}
+	return clientErr
 }
 
 // runFailureError is what fbull is told when the run stopped before its end.
@@ -375,7 +513,7 @@ func (s *grpcSessionServer) StopServer(_ context.Context, _ *servicePb.StopServe
 	}
 	// The session server stops either way; a pool that didn't close is
 	// still the caller's failure.
-	close(s.activity)
+	s.endSession()
 	if closeErr != nil {
 		// The socket error names local addresses, so it goes to the log.
 		log.Error().Err(closeErr).Str("session", s.session.GetId()).Msg("error closing worker pool")

@@ -460,6 +460,13 @@ def _print_execution_inputs(functions: list[execution_pb.ExecutionFunction]) -> 
     console.print(table)
 
 
+def _execution_status(execution: execution_pb.Execution) -> str:
+    """RUNNING, COMPLETED, ABORTED, FAILED, or MISSING when the run has no status."""
+    if execution.status == execution_pb.ExecutionStatus.UNSPECIFIED:
+        return "MISSING"
+    return execution_pb.ExecutionStatus(execution.status).name
+
+
 def _print_executions(executions: list[execution_pb.Execution], include_backtest: bool = False) -> None:
     table = Table(title="executions")
     table.add_column("ID")
@@ -468,6 +475,7 @@ def _print_executions(executions: list[execution_pb.Execution], include_backtest
         table.add_column("Session")
     table.add_column("Start")
     table.add_column("End")
+    table.add_column("Status")
     for execution in executions:
         row = [execution.id]
         if include_backtest:
@@ -476,12 +484,15 @@ def _print_executions(executions: list[execution_pb.Execution], include_backtest
             [
                 format_date_field(execution, "start_date"),
                 format_date_field(execution, "end_date"),
+                _execution_status(execution),
             ]
         )
         table.add_row(*row)
     console.print(table)
     for execution in executions:
         _print_execution_link(execution.id)
+        if execution.status_reason:
+            console.print(execution.status_reason, markup=False, highlight=False)
 
 
 @backtest.command("list")
@@ -1125,6 +1136,7 @@ def execution(
 
     summary = Table(title="Execution")
     summary.add_column("ID")
+    summary.add_column("Status")
     summary.add_column("Backtest")
     summary.add_column("Session")
     summary.add_column("Start")
@@ -1132,6 +1144,7 @@ def execution(
     summary.add_column("Provider")
     summary.add_row(
         entity.id,
+        _execution_status(entity),
         entity.backtest,
         entity.session,
         format_date_field(entity, "start_date"),
@@ -1139,6 +1152,8 @@ def execution(
         _shown_execution_provider(provider),
     )
     console.print(summary)
+    if entity.status_reason:
+        console.print(entity.status_reason, markup=False, highlight=False)
     stored_backtest = broker.backtest.get(entity.backtest)
     if stored_backtest.has_universe_members:
         console.print(f"Close on universe drop  {_shown_close(stored_backtest)}", markup=False, highlight=False)

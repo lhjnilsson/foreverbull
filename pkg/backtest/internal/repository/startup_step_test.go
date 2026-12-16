@@ -163,8 +163,8 @@ func seedStartupBook(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name
 	require.NoError(t, err)
 	var execution string
 	require.NoError(t, pool.QueryRow(ctx, `
-		INSERT INTO backtest_execution (session, start_date, end_date, provider)
-		VALUES ($1, '2024-01-02', '2024-06-28', 'yahoo')
+		INSERT INTO backtest_execution (session, start_date, end_date, provider, status)
+		VALUES ($1, '2024-01-02', '2024-06-28', 'yahoo', 'running')
 		RETURNING id`, session.GetId()).Scan(&execution))
 	return startupBook{instrument: listed.instrument, listing: listed.listing, execution: execution}
 }

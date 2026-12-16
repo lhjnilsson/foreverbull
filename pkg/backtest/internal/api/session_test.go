@@ -15,6 +15,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/api"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/repository"
@@ -501,6 +502,27 @@ func (s *SessionTest) TestRunExecution() {
 	s.Require().Equal(5, entries)
 }
 
+func (s *SessionTest) TestRunExecutionCancelMarksAborted() {
+	executions := repository.Execution{Conn: s.conn}
+	execution, err := executions.Create(context.Background(), &backtest.Execution{
+		Session:   s.session.Id,
+		StartDate: &pb.Date{Year: 2024, Month: 1, Day: 1},
+		EndDate:   &pb.Date{Year: 2024, Month: 1, Day: 1},
+	}, nil)
+	s.Require().NoError(err)
+	s.mockEngineSession.On("RunBacktest", mock.Anything, mock.Anything, mock.Anything).
+		Return(nil, context.Canceled).Once()
+
+	stream, err := s.client.RunExecution(context.Background(), &servicePb.RunExecutionRequest{ExecutionId: execution.Id})
+	s.Require().NoError(err)
+	_, err = stream.Recv()
+	s.Require().Error(err)
+	stored, err := executions.Get(context.Background(), execution.Id)
+	s.Require().NoError(err)
+	s.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_ABORTED, stored.GetStatus())
+	s.Equal("The backtest run was canceled before it finished, and no result was saved. Run the same command again to start a new run.", stored.GetStatusReason())
+}
+
 // Zipline's sentence for a refused run reaches the client unchanged, through
 // the server's client-facing interceptor, so fbull prints it as written.
 func (s *SessionTest) TestRunExecutionShowsZiplinesRefusalAsWritten() {
@@ -538,6 +560,10 @@ func (s *SessionTest) TestRunExecutionShowsZiplinesRefusalAsWritten() {
 		s.Require().True(ok)
 		s.Equal(codes.FailedPrecondition, refused.Code())
 		s.Equal(sentence, refused.Message())
+		stored, err := executions.Get(context.Background(), execution.Id)
+		s.Require().NoError(err)
+		s.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_FAILED, stored.GetStatus())
+		s.Equal(sentence, stored.GetStatusReason())
 	}
 }
 
@@ -774,6 +800,49 @@ func TestCreateExecutionAuthOnUsesBacktestID(t *testing.T) {
 	require.Equal(t, "backtest not found", st.Message())
 	require.NotContains(t, st.Message(), "SELECT")
 	require.NotContains(t, st.Message(), backtestID)
+}
+
+func TestCreateExecutionMarksFailedWhenWorkersDoNotStart(t *testing.T) {
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, repository.Recreate(ctx, pool))
+
+	backtests := repository.Backtest{Conn: pool}
+	_, _, err = backtests.Create(ctx, &backtest.Backtest{
+		Name:     "backtest",
+		Provider: "yahoo",
+		Periods: []*backtest.Backtest_Period{{
+			StartDate: &pb.Date{Year: 2024, Month: 1, Day: 1},
+			EndDate:   &pb.Date{Year: 2024, Month: 12, Day: 31},
+		}},
+	})
+	require.NoError(t, err)
+	sessions := repository.Session{Conn: pool}
+	session, err := sessions.Create(ctx, "backtest")
+	require.NoError(t, err)
+
+	client, _ := dialSession(t, session, pool)
+	_, err = client.CreateExecution(ctx, &servicePb.CreateExecutionRequest{
+		Session:   session.GetId(),
+		StartDate: &pb.Date{Year: 2024, Month: 1, Day: 1},
+		EndDate:   &pb.Date{Year: 2024, Month: 1, Day: 1},
+	})
+	sentence := usercopy.ExecutionWorkersNotStarted("backtest")
+	st, ok := status.FromError(err)
+	require.True(t, ok)
+	require.Equal(t, codes.Internal, st.Code())
+	require.Equal(t, sentence, st.Message())
+	require.NotContains(t, st.Message(), "algorithm is not set")
+
+	executions := repository.Execution{Conn: pool}
+	listed, err := executions.ListBySession(ctx, session.GetId())
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, backtest.ExecutionStatus_EXECUTION_STATUS_FAILED, listed[0].GetStatus())
+	require.Equal(t, sentence, listed[0].GetStatusReason())
 }
 
 func dialSession(t *testing.T, session *backtest.Session, pool *pgxpool.Pool) (servicePb.SessionServicerClient, <-chan bool) {

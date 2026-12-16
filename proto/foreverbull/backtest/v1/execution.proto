@@ -22,6 +22,22 @@ message Execution {
   // Foreign dividends the run booked at their gross amount, before any
   // withholding tax. Set when the result is stored.
   int32 foreign_dividends_gross = 10;
+  // Set when the execution is created. A stored result is COMPLETED.
+  // ABORTED means the run did not finish and nothing errored.
+  // FAILED is a strategy error or a foreverbull error.
+  ExecutionStatus status = 11;
+  // Why the run stopped or failed. Empty while running and when completed.
+  string status_reason = 12;
+}
+
+// ExecutionStatus is whether a run is still going, finished, stopped
+// without an error, or failed.
+enum ExecutionStatus {
+  EXECUTION_STATUS_UNSPECIFIED = 0;
+  EXECUTION_STATUS_RUNNING = 1;
+  EXECUTION_STATUS_COMPLETED = 2;
+  EXECUTION_STATUS_ABORTED = 3;
+  EXECUTION_STATUS_FAILED = 4;
 }
 
 // ReturnBasis is how a run's returns count dividends.

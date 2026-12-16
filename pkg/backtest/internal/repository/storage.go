@@ -239,6 +239,9 @@ func createRunTables(ctx context.Context, conn *pgxpool.Pool) error {
 	if err := MigrateExecutionPeriod(ctx, conn); err != nil {
 		return err
 	}
+	if err := MigrateExecutionStatus(ctx, conn); err != nil {
+		return err
+	}
 	// The migrations above fail startup. These two steps do not.
 	StartDataSteps(ctx, conn)
 	return nil

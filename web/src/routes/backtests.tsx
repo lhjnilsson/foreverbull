@@ -261,6 +261,24 @@ function GrafanaLink({ href, children }: { href: string; children: string }) {
   );
 }
 
+function executionStatusView(status: string | undefined): { label: string; className: string } {
+  switch (status) {
+    case "EXECUTION_STATUS_RUNNING":
+      return { label: "running", className: "text-status-pending" };
+    case "EXECUTION_STATUS_COMPLETED":
+      return { label: "completed", className: "text-status-ready" };
+    case "EXECUTION_STATUS_ABORTED":
+      return { label: "aborted", className: "text-muted-foreground" };
+    case "EXECUTION_STATUS_FAILED":
+      return { label: "failed", className: "text-status-error" };
+    default:
+      return {
+        label: status && status.length > 0 ? status : "status missing",
+        className: "text-status-error",
+      };
+  }
+}
+
 function ExecutionRow({
   execution,
   revision,
@@ -285,9 +303,10 @@ function ExecutionRow({
   const fromGet = lastStoredPeriod(periods) !== undefined;
   const fromList = listHasResult(execution);
   const stored = fromGet || fromList;
-  const settled = fromList || detail.state === "ready" || detail.state === "error";
-  const status = stored ? "stored" : settled ? "no result" : "";
   const source: ExecutionResult | undefined = fromGet ? lastStoredPeriod(periods) : fromList ? execution.result : undefined;
+  const described = detail.state === "ready" && detail.data.execution ? detail.data.execution : execution;
+  const shown = executionStatusView(described.status);
+  const reason = described.statusReason?.trim() ?? "";
   const summary = runSummary(source);
   const [open, setOpen] = useState(false);
 
@@ -295,7 +314,8 @@ function ExecutionRow({
     <li className="animate-enter border-b py-3 font-mono text-[13px]">
       <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
         <span className="break-all">{id}</span>
-        {status ? <span className={stored ? "text-status-ready" : "text-muted-foreground"}>{status}</span> : null}
+        <span className={shown.className}>{shown.label}</span>
+        {reason ? <span className="text-muted-foreground">{reason}</span> : null}
         <span className="text-muted-foreground">
           {fmtDate(execution.startDate)} → {fmtDate(execution.endDate)}
         </span>
@@ -322,8 +342,9 @@ function ExecutionRow({
           benchmark={benchmark}
           universe={universe}
           closeOnDrop={closeOnDrop}
-          stored={stored}
-          status={status}
+          status={shown.label}
+          statusClass={shown.className}
+          reason={reason}
           runHref={run?.href ?? null}
           runLabel={run?.label ?? ""}
           dividends={dividends}
@@ -339,8 +360,9 @@ function RunReport({
   benchmark,
   universe,
   closeOnDrop,
-  stored,
   status,
+  statusClass,
+  reason,
   runHref,
   runLabel,
   dividends,
@@ -350,8 +372,9 @@ function RunReport({
   benchmark: string;
   universe: boolean;
   closeOnDrop: boolean;
-  stored: boolean;
   status: string;
+  statusClass: string;
+  reason: string;
   runHref: string | null;
   runLabel: string;
   dividends: Load<StoredDividend[]>;
@@ -385,8 +408,9 @@ function RunReport({
             {fmtDate(execution.startDate)} → {fmtDate(execution.endDate)}
           </Field>
           <Field label="Status">
-            <span className={stored ? "text-status-ready" : "text-muted-foreground"}>{status || "—"}</span>
+            <span className={statusClass}>{status}</span>
           </Field>
+          {reason ? <Field label="Reason">{reason}</Field> : null}
         </dl>
         {runHref ? <GrafanaLink href={runHref}>{runLabel}</GrafanaLink> : null}
       </div>
