@@ -82,6 +82,68 @@ func ExperimentRunFailed(strategy, backtest string, causes []string) string {
 	return fmt.Sprintf("Couldn't run experiment '%s': %s. %s", strategy, strings.Join(causes, " and "), step)
 }
 
+// ExperimentSessionDialFailed is the sentence when the experiment cannot
+// open the backtest session. The dial error stays in the log.
+func ExperimentSessionDialFailed(strategy, backtest string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': foreverbull couldn't connect to the backtest session, so the run wasn't started. %s",
+		strategy, RetryStep(ExperimentCommand(strategy, backtest)))
+}
+
+// ExperimentExecutionRunFailed is the sentence when the backtest run fails
+// for a reason that is not already a fixed sentence. The cause can be
+// transport text, so it stays in the log.
+func ExperimentExecutionRunFailed(strategy, backtest string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': the backtest run failed, and no result was saved. %s",
+		strategy, RetryStep(ExperimentCommand(strategy, backtest)))
+}
+
+// ExperimentExecutionReported keeps a run's own sentence on the experiment.
+// sentence is the fixed text the run already produced. Its first letter is
+// lowercased so it continues the sentence after the colon. A sentence that
+// already starts in lowercase, such as "foreverbull...", is left as it is.
+func ExperimentExecutionReported(strategy, sentence string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': %s", strategy, lowerFirstASCII(sentence))
+}
+
+func lowerFirstASCII(sentence string) string {
+	if sentence == "" || sentence[0] < 'A' || sentence[0] > 'Z' {
+		return sentence
+	}
+	return string(sentence[0]+'a'-'A') + sentence[1:]
+}
+
+// ExperimentExecutionNotCreated is the sentence when CreateExecution fails
+// and the error is not already a fixed sentence.
+func ExperimentExecutionNotCreated(strategy, backtest string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': the execution couldn't be created, so the run wasn't started. %s",
+		strategy, RetryStep(ExperimentCommand(strategy, backtest)))
+}
+
+// ExperimentSessionNotRead is the sentence when the session row cannot be read.
+func ExperimentSessionNotRead(strategy, backtest string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': foreverbull couldn't read the backtest session, so the run wasn't started. %s",
+		strategy, RetryStep(ExperimentCommand(strategy, backtest)))
+}
+
+// ExperimentSessionNotCreated is the sentence when the session row cannot be created.
+func ExperimentSessionNotCreated(strategy, backtest string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': foreverbull couldn't create the backtest session, so the run wasn't started. %s",
+		strategy, RetryStep(ExperimentCommand(strategy, backtest)))
+}
+
+// ExperimentSessionNotStarted is the sentence when the session server does not start.
+func ExperimentSessionNotStarted(strategy, backtest string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': the backtest session didn't start, so the run wasn't started. %s",
+		strategy, RetryStep(ExperimentCommand(strategy, backtest)))
+}
+
+// ExperimentExecutionResultNotStored is the sentence when the run finished
+// and its result could not be saved. The store error stays in the log.
+func ExperimentExecutionResultNotStored(strategy, backtest string) string {
+	return fmt.Sprintf("Couldn't run experiment '%s': the backtest finished, but its result couldn't be saved. %s",
+		strategy, RetryStep(ExperimentCommand(strategy, backtest)))
+}
+
 // DeploymentListingNotStored is a deployment whose listing decision could
 // not be read or saved. The deployment is not started.
 func DeploymentListingNotStored(strategy string) string {

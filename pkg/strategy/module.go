@@ -105,7 +105,9 @@ var Module = fx.Options( //nolint: gochecknoglobals
 // It is an fx.Invoke, so it returns before app.Start runs OnStart hooks,
 // including the gRPC listener.
 func recoverExperiments(db postgres.Query, runtime container.Engine) error {
-	if err := command.RecoverInterruptedExperiments(context.Background(), db, runtime); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), command.RecoverSweepTimeout)
+	defer cancel()
+	if err := command.RecoverInterruptedExperiments(ctx, db, runtime); err != nil {
 		return fmt.Errorf("recover interrupted experiments: %w", err)
 	}
 	return nil

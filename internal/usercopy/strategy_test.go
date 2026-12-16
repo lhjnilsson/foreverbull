@@ -36,6 +36,55 @@ func TestBacktestServiceNotStarted(t *testing.T) {
 		usercopy.BacktestServiceNotStarted("spy", "algo:local"))
 }
 
+func TestExperimentLauncherSentences(t *testing.T) {
+	const step = "Run `fbenv status` to check that the environment is running, then run `fbull strategy experiment mean-rev --backtest spy` again."
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': foreverbull couldn't connect to the backtest session, so the run wasn't started. "+step,
+		usercopy.ExperimentSessionDialFailed("mean-rev", "spy"))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the backtest run failed, and no result was saved. "+step,
+		usercopy.ExperimentExecutionRunFailed("mean-rev", "spy"))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the backtest finished, but its result couldn't be saved. "+step,
+		usercopy.ExperimentExecutionResultNotStored("mean-rev", "spy"))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the backtest run stopped because your algorithm raised ValueError, and no result was saved.",
+		usercopy.ExperimentExecutionReported("mean-rev", "The backtest run stopped because your algorithm raised ValueError, and no result was saved."))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the backtest run was canceled before it finished, and no result was saved. Run the same command again to start a new run.",
+		usercopy.ExperimentExecutionReported("mean-rev", usercopy.RunCanceled()))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the run stopped because the connection that started it closed before it finished, and no result was saved.",
+		usercopy.ExperimentExecutionReported("mean-rev", "The run stopped because the connection that started it closed before it finished, and no result was saved."))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': foreverbull restarted before this run finished, so it's marked aborted and no result was saved.",
+		usercopy.ExperimentExecutionReported("mean-rev", "foreverbull restarted before this run finished, so it's marked aborted and no result was saved."))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the execution couldn't be created, so the run wasn't started. "+step,
+		usercopy.ExperimentExecutionNotCreated("mean-rev", "spy"))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': foreverbull couldn't read the backtest session, so the run wasn't started. "+step,
+		usercopy.ExperimentSessionNotRead("mean-rev", "spy"))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': foreverbull couldn't create the backtest session, so the run wasn't started. "+step,
+		usercopy.ExperimentSessionNotCreated("mean-rev", "spy"))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the backtest session didn't start, so the run wasn't started. "+step,
+		usercopy.ExperimentSessionNotStarted("mean-rev", "spy"))
+	for _, sentence := range []string{
+		usercopy.ExperimentSessionDialFailed("mean-rev", "spy"),
+		usercopy.ExperimentExecutionRunFailed("mean-rev", "spy"),
+		usercopy.ExperimentExecutionResultNotStored("mean-rev", "spy"),
+		usercopy.ExperimentExecutionNotCreated("mean-rev", "spy"),
+		usercopy.ExperimentSessionNotRead("mean-rev", "spy"),
+		usercopy.ExperimentSessionNotCreated("mean-rev", "spy"),
+		usercopy.ExperimentSessionNotStarted("mean-rev", "spy"),
+	} {
+		require.NotContains(t, sentence, "rpc error")
+		require.NotContains(t, sentence, "postgres://")
+	}
+}
+
 func TestExperimentInterrupted(t *testing.T) {
 	require.Equal(t,
 		"foreverbull restarted before experiment 'mean-rev' finished, so it's marked FAILED and no result was saved. "+

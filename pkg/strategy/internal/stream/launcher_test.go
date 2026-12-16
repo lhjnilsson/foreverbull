@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/lhjnilsson/foreverbull/internal/stream"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest"
 	common "github.com/lhjnilsson/foreverbull/pkg/pb"
 	backtestpb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
@@ -177,6 +179,7 @@ func TestSessionLauncherMissingBacktest(t *testing.T) {
 	require.ErrorIs(t, err, ss.ErrBacktestMissing)
 	require.Contains(t, err.Error(), "fbull backtest create")
 	require.Contains(t, err.Error(), "do not auto-ingest")
+	require.NotContains(t, err.Error(), "no rows")
 }
 
 func TestSessionLauncherNoPeriods(t *testing.T) {
@@ -197,6 +200,183 @@ func TestSessionLauncherNoPeriods(t *testing.T) {
 	require.NotContains(t, err.Error(), "auto-ingest")
 }
 
+func TestSessionLauncherHidesDialRunAndStoreErrors(t *testing.T) {
+	t.Parallel()
+
+	const secret = "postgres://foreverbull:secret-token@postgres:5432/foreverbull"
+	port := int64(27001)
+	session := &backtestpb.Session{Id: "session-1", Backtest: "spy", Port: &port}
+
+	dial := func(cause error) error {
+		store := new(mockStore)
+		store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}, nil)
+		store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+		store.On("GetSession", mock.Anything, "session-1").Return(session, nil)
+		eventStream := new(stream.MockStream)
+		eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		launcher := &ss.SessionLauncher{
+			Store:  store,
+			Stream: eventStream,
+			Dial:   func(context.Context, int64) (ss.SessionClient, error) { return nil, cause },
+		}
+		_, err := launcher.Run(context.Background(), ss.RunInput{
+			ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy",
+		})
+		return err
+	}
+	err := dial(errors.New("connection refused: " + secret))
+	require.EqualError(t, err, "Couldn't run experiment 'mean-rev': foreverbull couldn't connect to the backtest session, so the run wasn't started. Run `fbenv status` to check that the environment is running, then run `fbull strategy experiment mean-rev --backtest spy` again.")
+	require.NotContains(t, err.Error(), "connection refused")
+	require.NotContains(t, err.Error(), "secret-token")
+	require.NotContains(t, err.Error(), "dial backtest session")
+
+	runStore := func(runErr, storeErr error) error {
+		store := new(mockStore)
+		store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}, nil)
+		store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+		store.On("GetSession", mock.Anything, "session-1").Return(session, nil)
+		eventStream := new(stream.MockStream)
+		eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		client := new(mockSessionClient)
+		client.On("CreateExecution", mock.Anything, mock.Anything).Return(&servicePb.CreateExecutionResponse{
+			Execution: &backtestpb.Execution{Id: "exec-1", Session: "session-1"},
+		}, nil)
+		client.On("RunExecution", mock.Anything, "exec-1").Return(runErr)
+		client.On("StoreResult", mock.Anything, "exec-1").Return(storeErr)
+		client.On("Close", mock.Anything).Return(nil)
+		launcher := &ss.SessionLauncher{
+			Store:  store,
+			Stream: eventStream,
+			Dial:   func(context.Context, int64) (ss.SessionClient, error) { return client, nil },
+		}
+		out, err := launcher.Run(context.Background(), ss.RunInput{
+			ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy",
+		})
+		require.Equal(t, "exec-1", out.ExecutionID)
+		return err
+	}
+	err = runStore(status.Error(codes.Internal, "rpc error "+secret), nil)
+	require.EqualError(t, err, "Couldn't run experiment 'mean-rev': the backtest run failed, and no result was saved. Run `fbenv status` to check that the environment is running, then run `fbull strategy experiment mean-rev --backtest spy` again.")
+	require.NotContains(t, err.Error(), "rpc error")
+	require.NotContains(t, err.Error(), "secret-token")
+	require.NotContains(t, err.Error(), "run execution")
+
+	err = runStore(nil, errors.New("error storing result: "+secret))
+	require.EqualError(t, err, "Couldn't run experiment 'mean-rev': the backtest finished, but its result couldn't be saved. Run `fbenv status` to check that the environment is running, then run `fbull strategy experiment mean-rev --backtest spy` again.")
+	require.NotContains(t, err.Error(), "error storing result")
+	require.NotContains(t, err.Error(), "secret-token")
+}
+
+func TestSessionLauncherKeepsTheRunFailureSentence(t *testing.T) {
+	t.Parallel()
+
+	fault, err := usercopy.RunAlgorithmFault("ValueError")
+	require.NoError(t, err)
+	runErr := status.Error(codes.FailedPrecondition, fault)
+
+	port := int64(27001)
+	store := new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+	store.On("GetSession", mock.Anything, "session-1").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy", Port: &port}, nil)
+	eventStream := new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	client := new(mockSessionClient)
+	client.On("CreateExecution", mock.Anything, mock.Anything).Return(&servicePb.CreateExecutionResponse{
+		Execution: &backtestpb.Execution{Id: "exec-1", Session: "session-1"},
+	}, nil)
+	client.On("RunExecution", mock.Anything, "exec-1").Return(runErr)
+	client.On("Close", mock.Anything).Return(nil)
+	launcher := &ss.SessionLauncher{
+		Store:  store,
+		Stream: eventStream,
+		Dial:   func(context.Context, int64) (ss.SessionClient, error) { return client, nil },
+	}
+	_, err = launcher.Run(context.Background(), ss.RunInput{
+		ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy",
+	})
+	require.EqualError(t, err, "Couldn't run experiment 'mean-rev': "+strings.ToLower(fault[:1])+fault[1:])
+	require.Contains(t, err.Error(), ": the backtest run stopped because your algorithm raised ValueError")
+	require.Contains(t, err.Error(), "raised ValueError")
+	require.NotContains(t, err.Error(), "fbenv status")
+	require.NotContains(t, err.Error(), "rpc error")
+}
+
+func TestSessionLauncherHidesRawFailedPreconditionFromCreate(t *testing.T) {
+	t.Parallel()
+
+	const secret = "/etc/foreverbull/profiles.yaml"
+	port := int64(27001)
+	store := new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+	store.On("GetSession", mock.Anything, "session-1").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy", Port: &port}, nil)
+	eventStream := new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	client := new(mockSessionClient)
+	client.On("CreateExecution", mock.Anything, mock.Anything).Return(nil, status.Error(codes.FailedPrecondition, "open "+secret+": permission denied"))
+	client.On("Close", mock.Anything).Return(nil)
+	launcher := &ss.SessionLauncher{
+		Store:  store,
+		Stream: eventStream,
+		Dial:   func(context.Context, int64) (ss.SessionClient, error) { return client, nil },
+	}
+	_, err := launcher.Run(context.Background(), ss.RunInput{
+		ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy",
+	})
+	require.EqualError(t, err, usercopy.ExperimentExecutionNotCreated("mean-rev", "spy"))
+	require.NotContains(t, err.Error(), secret)
+	require.NotContains(t, err.Error(), "permission denied")
+	require.NotContains(t, err.Error(), "open ")
+}
+
+func TestSessionLauncherHidesSessionAndExecutionCreateErrors(t *testing.T) {
+	t.Parallel()
+
+	const secret = "postgres://foreverbull:secret-token@postgres:5432/foreverbull"
+	in := ss.RunInput{ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy"}
+	period := &backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}
+
+	store := new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(period, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(nil, errors.New("insert session: "+secret))
+	launcher := &ss.SessionLauncher{Store: store, Stream: new(stream.MockStream)}
+	_, err := launcher.Run(context.Background(), in)
+	require.EqualError(t, err, usercopy.ExperimentSessionNotCreated("mean-rev", "spy"))
+	require.NotContains(t, err.Error(), "secret-token")
+
+	store = new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(period, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1"}, nil)
+	store.On("GetSession", mock.Anything, "session-1").Return(nil, errors.New("select session: "+secret))
+	eventStream := new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	launcher = &ss.SessionLauncher{Store: store, Stream: eventStream}
+	_, err = launcher.Run(context.Background(), in)
+	require.EqualError(t, err, usercopy.ExperimentSessionNotRead("mean-rev", "spy"))
+	require.NotContains(t, err.Error(), "secret-token")
+
+	port := int64(27001)
+	store = new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(period, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+	store.On("GetSession", mock.Anything, "session-1").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy", Port: &port}, nil)
+	eventStream = new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	client := new(mockSessionClient)
+	client.On("CreateExecution", mock.Anything, mock.Anything).Return(nil, errors.New("error creating execution: "+secret))
+	client.On("Close", mock.Anything).Return(nil)
+	launcher = &ss.SessionLauncher{
+		Store:  store,
+		Stream: eventStream,
+		Dial:   func(context.Context, int64) (ss.SessionClient, error) { return client, nil },
+	}
+	_, err = launcher.Run(context.Background(), in)
+	require.EqualError(t, err, usercopy.ExperimentExecutionNotCreated("mean-rev", "spy"))
+	require.NotContains(t, err.Error(), "secret-token")
+	require.NotContains(t, err.Error(), "error creating execution")
+}
+
 func TestSessionLauncherSessionRunFails(t *testing.T) {
 	t.Parallel()
 
@@ -215,10 +395,9 @@ func TestSessionLauncherSessionRunFails(t *testing.T) {
 		Stream: eventStream,
 	}
 
-	_, err := launcher.Run(context.Background(), ss.RunInput{BacktestName: "spy"})
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "fbull backtest create")
-	require.Contains(t, err.Error(), "no ingestions found")
+	_, err := launcher.Run(context.Background(), ss.RunInput{StrategyName: "mean-rev", BacktestName: "spy"})
+	require.EqualError(t, err, usercopy.ExperimentSessionNotStarted("mean-rev", "spy"))
+	require.NotContains(t, err.Error(), "no ingestions found")
 }
 
 // A session server that can't stop after a run that succeeded fails the

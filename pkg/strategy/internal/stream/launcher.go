@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/container"
@@ -18,6 +19,7 @@ import (
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest/service"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -93,7 +95,8 @@ func (l *SessionLauncher) Run(ctx context.Context, in RunInput) (out *RunOutput,
 
 	session, err = l.Store.GetSession(ctx, session.GetId())
 	if err != nil {
-		return nil, fmt.Errorf("get backtest session: %w", err)
+		log.Error().Err(err).Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("get backtest session")
+		return nil, errors.New(usercopy.ExperimentSessionNotRead(in.StrategyName, in.BacktestName))
 	}
 	if session.Port == nil || session.GetPort() == 0 {
 		return nil, fmt.Errorf("backtest %q session did not start; ingest it first with `fbull backtest create` — experiments do not auto-ingest",
@@ -107,7 +110,9 @@ func (l *SessionLauncher) Run(ctx context.Context, in RunInput) (out *RunOutput,
 		client, err = dial(ctx, session.GetPort())
 	}
 	if err != nil {
-		return nil, fmt.Errorf("dial backtest session: %w", err)
+		// No execution exists yet: create has not run.
+		log.Error().Err(err).Str("experiment", in.ExperimentID).Msg("dial backtest session")
+		return nil, errors.New(usercopy.ExperimentSessionDialFailed(in.StrategyName, in.BacktestName))
 	}
 	// Close stops the session server. When it fails after a run that
 	// succeeded, the run fails with the server's sentence; after a run that
@@ -130,10 +135,12 @@ func (l *SessionLauncher) Run(ctx context.Context, in RunInput) (out *RunOutput,
 		Algorithm: in.Algorithm,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create execution: %w", err)
+		log.Error().Err(err).Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("create execution")
+		return nil, executionCreateError(in.StrategyName, in.BacktestName, err)
 	}
 	if created.GetExecution() == nil || created.GetExecution().GetId() == "" {
-		return nil, fmt.Errorf("create execution: empty execution id")
+		log.Error().Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("create execution returned an empty id")
+		return nil, errors.New(usercopy.ExperimentExecutionNotCreated(in.StrategyName, in.BacktestName))
 	}
 
 	out = &RunOutput{
@@ -172,10 +179,18 @@ func (l *SessionLauncher) Run(ctx context.Context, in RunInput) (out *RunOutput,
 	}
 
 	if err := client.RunExecution(ctx, out.ExecutionID); err != nil {
-		return out, fmt.Errorf("run execution: %w", err)
+		log.Error().Err(err).
+			Str("experiment", in.ExperimentID).
+			Str("execution", out.ExecutionID).
+			Msg("backtest run failed")
+		return out, runExecutionError(in.StrategyName, in.BacktestName, err)
 	}
 	if err := client.StoreResult(ctx, out.ExecutionID); err != nil {
-		return out, fmt.Errorf("store execution result: %w", err)
+		log.Error().Err(err).
+			Str("experiment", in.ExperimentID).
+			Str("execution", out.ExecutionID).
+			Msg("store execution result failed")
+		return out, storeResultError(in.StrategyName, in.BacktestName, err)
 	}
 
 	return out, nil
@@ -206,17 +221,22 @@ func (l *SessionLauncher) loadBacktest(ctx context.Context, in RunInput) (*backt
 		}
 		bt, err := reader.GetBacktestByID(ctx, in.BacktestID)
 		if err != nil {
-			return nil, fmt.Errorf("%w: backtest %q; create and ingest it with `fbull backtest create` — experiments do not auto-ingest: %w",
-				ErrBacktestMissing, in.BacktestName, err)
+			log.Error().Err(err).Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("backtest was not found")
+			return nil, missingBacktest(in.BacktestName)
 		}
 		return bt, nil
 	}
 	bt, err := l.Store.GetBacktest(ctx, in.BacktestName)
 	if err != nil {
-		return nil, fmt.Errorf("%w: backtest %q; create and ingest it with `fbull backtest create` — experiments do not auto-ingest: %w",
-			ErrBacktestMissing, in.BacktestName, err)
+		log.Error().Err(err).Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("backtest was not found")
+		return nil, missingBacktest(in.BacktestName)
 	}
 	return bt, nil
+}
+
+func missingBacktest(name string) error {
+	return fmt.Errorf("%w: backtest %q; create and ingest it with `fbull backtest create` — experiments do not auto-ingest",
+		ErrBacktestMissing, name)
 }
 
 func (l *SessionLauncher) openSession(ctx context.Context, in RunInput) (*backtestpb.Session, string, error) {
@@ -225,9 +245,10 @@ func (l *SessionLauncher) openSession(ctx context.Context, in RunInput) (*backte
 	}
 	session, err := l.Store.CreateSession(ctx, in.BacktestName)
 	if err != nil {
-		return nil, "", fmt.Errorf("create backtest session: %w", err)
+		log.Error().Err(err).Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("create backtest session")
+		return nil, "", errors.New(usercopy.ExperimentSessionNotCreated(in.StrategyName, in.BacktestName))
 	}
-	if err := l.publishSession(ctx, in.StrategyName, in.BacktestName, session.GetId()); err != nil {
+	if err := l.publishSession(ctx, in.ExperimentID, in.StrategyName, in.BacktestName, session.GetId()); err != nil {
 		return nil, "", err
 	}
 	return session, "", nil
@@ -242,13 +263,15 @@ func (l *SessionLauncher) openOwnedSession(ctx context.Context, in RunInput) (*b
 	}
 	session, err := creator.CreateSessionFor(ctx, in.BacktestID)
 	if err != nil {
-		return nil, "", fmt.Errorf("create backtest session: %w", err)
+		log.Error().Err(err).Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("create backtest session")
+		return nil, "", errors.New(usercopy.ExperimentSessionNotCreated(in.StrategyName, in.BacktestName))
 	}
 	secret, err := auth.MintBacktestSecret(session.GetId())
 	if err != nil {
-		return nil, "", err
+		log.Error().Err(err).Str("experiment", in.ExperimentID).Str("session", session.GetId()).Msg("mint backtest secret")
+		return nil, "", errors.New(usercopy.ExperimentSessionNotStarted(in.StrategyName, in.BacktestName))
 	}
-	if err := l.publishSession(ctx, in.StrategyName, in.BacktestName, session.GetId()); err != nil {
+	if err := l.publishSession(ctx, in.ExperimentID, in.StrategyName, in.BacktestName, session.GetId()); err != nil {
 		auth.ForgetBacktestSecret(session.GetId())
 		return nil, "", err
 	}
@@ -264,10 +287,11 @@ func (l *SessionLauncher) retryCommand(strategy, backtest string) string {
 	return usercopy.ExperimentCommand(strategy, backtest)
 }
 
-func (l *SessionLauncher) publishSession(ctx context.Context, strategy, name, sessionID string) error {
+func (l *SessionLauncher) publishSession(ctx context.Context, experimentID, strategy, name, sessionID string) error {
 	msg, err := backtestStream.NewSessionRunCommand(name, sessionID)
 	if err != nil {
-		return fmt.Errorf("create session run command: %w", err)
+		log.Error().Err(err).Str("experiment", experimentID).Str("backtest", name).Str("session", sessionID).Msg("create session run command")
+		return errors.New(usercopy.ExperimentSessionNotStarted(strategy, name))
 	}
 	if err := l.Stream.Publish(ctx, msg, stream.WaitForCompletion()); err != nil {
 		switch {
@@ -280,9 +304,119 @@ func (l *SessionLauncher) publishSession(ctx context.Context, strategy, name, se
 		case errors.Is(err, stream.ErrStateNotRecorded):
 			return errors.New(usercopy.ExperimentQueueFull(strategy))
 		}
-		return fmt.Errorf("start backtest session for %q (ingest it first with `fbull backtest create`): %w", name, err)
+		log.Error().Err(err).Str("experiment", experimentID).Str("backtest", name).Str("session", sessionID).Msg("start backtest session")
+		return errors.New(usercopy.ExperimentSessionNotStarted(strategy, name))
 	}
 	return nil
+}
+
+// runExecutionError keeps a run's own sentence. A transport error, whose
+// text can name addresses, uses the generic sentence.
+func runExecutionError(strategy, backtest string, err error) error {
+	if message, ok := fixedRunStatus(err); ok {
+		return errors.New(usercopy.ExperimentExecutionReported(strategy, message))
+	}
+	return errors.New(usercopy.ExperimentExecutionRunFailed(strategy, backtest))
+}
+
+func storeResultError(strategy, backtest string, err error) error {
+	if message, ok := fixedRunStatus(err); ok {
+		return errors.New(usercopy.ExperimentExecutionReported(strategy, message))
+	}
+	return errors.New(usercopy.ExperimentExecutionResultNotStored(strategy, backtest))
+}
+
+func executionCreateError(strategy, backtest string, err error) error {
+	if message, ok := fixedRunStatus(err); ok {
+		return errors.New(usercopy.ExperimentExecutionReported(strategy, message))
+	}
+	return errors.New(usercopy.ExperimentExecutionNotCreated(strategy, backtest))
+}
+
+// fixedRunStatus is the message of a gRPC status built from a fixed
+// sentence. FailedPrecondition and Canceled are included only for those
+// sentences too: the same codes also carry a raw cause, such as a
+// profiles-file path.
+func fixedRunStatus(err error) (string, bool) {
+	st, ok := status.FromError(err)
+	if !ok {
+		return "", false
+	}
+	message := strings.TrimSpace(st.Message())
+	if message == "" || !fixedRunMessage(message) {
+		return "", false
+	}
+	code := st.Code()
+	if code == codes.FailedPrecondition || code == codes.Canceled ||
+		code == codes.Internal || code == codes.Unavailable || code == codes.DeadlineExceeded {
+		return message, true
+	}
+	return "", false
+}
+
+func fixedRunMessage(message string) bool {
+	switch message {
+	case usercopy.RunWorkerLost(),
+		usercopy.RunEngineLost(),
+		usercopy.RunAlgorithmTypeUnread(),
+		usercopy.RunFailureUnclassified(),
+		usercopy.RunCanceled(),
+		usercopy.StartupNotFinished(),
+		unpaidDividendSentence:
+		return true
+	}
+	if algorithmFaultSentence(message) {
+		return true
+	}
+	if strings.Contains(message, "stopped because the backtest engine hit an unexpected error") &&
+		strings.Contains(message, "This is a bug in foreverbull.") {
+		return true
+	}
+	if strings.Contains(message, "the data service can't read market data") &&
+		strings.Contains(message, "not in your strategy") {
+		return true
+	}
+	if strings.Contains(message, "foreverbull has no record of") &&
+		strings.Contains(message, "can't tell which stock the backtest means") {
+		return true
+	}
+	if strings.Contains(message, "foreverbull couldn't read which stocks it holds") {
+		return true
+	}
+	if strings.Contains(message, "Global markets aren't supported yet.") ||
+		strings.Contains(message, "didn't respond when checking where ") {
+		return true
+	}
+	return strings.Contains(message, "has no data to run") &&
+		strings.Contains(message, "fbull backtest create")
+}
+
+// unpaidDividendSentence is the fixed line the engine returns when a
+// dividend is still unpaid at a close.
+const unpaidDividendSentence = "The backtest run stopped: foreverbull didn't pay a dividend on its ex-date. " +
+	"This is a problem in foreverbull, not in your algo. " +
+	"Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+
+func algorithmFaultSentence(message string) bool {
+	const prefix = "The backtest run stopped because your algorithm raised "
+	const suffix = ", and no result was saved. Running it again will fail the same way. Fix the algorithm, then run the same command again."
+	if !strings.HasPrefix(message, prefix) || !strings.HasSuffix(message, suffix) {
+		return false
+	}
+	name := strings.TrimSuffix(strings.TrimPrefix(message, prefix), suffix)
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if i == 0 && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '_' {
+			return false
+		}
+		if i > 0 && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func periodRange(bt *backtestpb.Backtest) (*common.Date, *common.Date, error) {
