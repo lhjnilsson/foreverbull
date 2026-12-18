@@ -437,12 +437,15 @@ func algorithmOfEncodedSize(t *testing.T, target int) *pb.Algorithm {
 
 func storedAlgorithmBytes(conn *recordingConn) []byte {
 	for _, call := range conn.execs {
-		if !strings.Contains(call.sql, "SET algorithm") {
+		if !strings.Contains(call.sql, "UPDATE service SET algorithm") {
+			continue
+		}
+		if len(call.args) < 2 {
 			continue
 		}
 		raw, ok := call.args[1].([]byte)
 		if !ok {
-			return nil
+			continue
 		}
 		return raw
 	}

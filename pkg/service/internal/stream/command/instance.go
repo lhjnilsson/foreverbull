@@ -24,7 +24,7 @@ func InstanceInterview(ctx context.Context, message stream.Message) error {
 		return err
 	}
 
-	return runInterview(ctx, db, runtime, command.Image, command.ID)
+	return runInterview(ctx, db, runtime, command.Image, command.ID, "")
 }
 
 // InstanceSanityCheck waits until each worker answers GetServiceInfo.

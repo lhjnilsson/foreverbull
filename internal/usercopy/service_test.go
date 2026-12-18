@@ -126,13 +126,57 @@ func TestInterviewSentences(t *testing.T) {
 func TestReregisterRefusals(t *testing.T) {
 	const image = "ghcr.io/acme/algo:local"
 	require.Equal(t,
-		"'ghcr.io/acme/algo:local' is already registered and READY, so it wasn't registered again. To use it, run `fbull strategy version add <strategy> --image ghcr.io/acme/algo:local`. To register a changed algorithm, build it under a new tag and register that tag.",
+		"'ghcr.io/acme/algo:local' is already registered and READY, so it wasn't registered again. To use it, run `fbull strategy version add <strategy> --image ghcr.io/acme/algo:local`. To check a rebuilt image with this same tag, run `fbull service refresh ghcr.io/acme/algo:local`.",
 		usercopy.ServiceAlreadyReady(image),
 	)
 	require.Contains(t, usercopy.ServiceAlreadyReady(image), "fbull strategy version add <strategy> --image "+image)
 	require.Equal(t,
 		"'ghcr.io/acme/algo:local' is still being checked, so it wasn't registered again. The check takes up to about 30 seconds after the image starts. Wait until the Services page shows it as READY or ERROR. Use it if it's READY. If it's in ERROR, read the reason there and register it again.",
 		usercopy.ServiceBeingChecked(image),
+	)
+}
+
+func TestRefreshSentences(t *testing.T) {
+	const image = "ghcr.io/acme/algo:local"
+	require.Equal(t,
+		"'ghcr.io/acme/algo:local' is still being checked, so it wasn't checked again. The check takes up to about 30 seconds after the image starts. Wait until the Services page shows it as READY or ERROR.",
+		usercopy.ServiceRefreshBusy(image),
+	)
+	require.Equal(t,
+		"'ghcr.io/acme/algo:local' is in ERROR, so it wasn't checked again. Read the reason on the Services page, fix the image, then register it again.",
+		usercopy.ServiceRefreshInError(image),
+	)
+	require.Equal(t,
+		"'ghcr.io/acme/algo:local' isn't READY, so it wasn't checked again. Wait until the Services page shows it as READY, then run `fbull service refresh ghcr.io/acme/algo:local` again.",
+		usercopy.ServiceRefreshNotReady(image),
+	)
+	require.Equal(t,
+		"'ghcr.io/acme/algo:local' was checked by another request at the same time, so this one didn't start. Run `fbull service refresh ghcr.io/acme/algo:local` again.",
+		usercopy.ServiceRefreshLost(image),
+	)
+	require.Equal(t,
+		"The image reference isn't valid, so nothing was checked. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then run `fbull service refresh` again.",
+		usercopy.ServiceRefreshImageInvalid(),
+	)
+	require.Equal(t,
+		"The image reference has a username or password in it, so nothing was checked. Remove them and use the plain image name, for example ghcr.io/lhjnilsson/zipline:local. A private registry's credentials belong in the cluster's registry setup, not in the image name. Then run `fbull service refresh` again.",
+		usercopy.ServiceRefreshImageHasCredentials(),
+	)
+	require.Equal(t,
+		"foreverbull isn't set up to start services, so 'ghcr.io/acme/algo:local' wasn't checked again and is still READY. To allow it, set `broker.services.start.enabled: true` in the Helm values and upgrade the release, then run `fbull service refresh ghcr.io/acme/algo:local` again.",
+		usercopy.ServiceRefreshDisabled(image),
+	)
+	require.Equal(t,
+		"Couldn't queue the service for image 'ghcr.io/acme/algo:local' to be checked again, so it's still READY with the algorithm it already has. Check that foreverbull is running (for a local install, run `fbenv status`), then run `fbull service refresh ghcr.io/acme/algo:local` again.",
+		usercopy.ServiceRefreshNotQueued(image),
+	)
+	require.Equal(t,
+		"Couldn't queue the service for image 'ghcr.io/acme/algo:local' to be checked again, and couldn't put it back to READY afterwards, so it may stay on INTERVIEW. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ServiceRefreshNotRestored(image),
+	)
+	require.Equal(t,
+		"foreverbull can't start services because of an internal problem, so the service for image 'ghcr.io/acme/algo:local' wasn't checked again and is still READY. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ServiceRefreshNotWired(image),
 	)
 }
 

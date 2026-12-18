@@ -7,7 +7,9 @@ const alreadyReady =
   `'${image}' is already registered and READY, so it wasn't registered again. ` +
   "To use it, run `fbull strategy version add <strategy> --image " +
   image +
-  "`. To register a changed algorithm, build it under a new tag and register that tag.";
+  "`. To check a rebuilt image with this same tag, run `fbull service refresh " +
+  image +
+  "`.";
 const beingChecked =
   `'${image}' is still being checked, so it wasn't registered again. ` +
   "The check takes up to about 30 seconds after the image starts. " +

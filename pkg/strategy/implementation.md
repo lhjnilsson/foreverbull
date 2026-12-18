@@ -38,7 +38,7 @@ flowchart LR
 
 | Capability | Where | Strategy should |
 | --- | --- | --- |
-| Algorithm image + interview | `pkg/service` (`service.image` text PK, statuses CREATED → INTERVIEW → READY, plus ERROR) | Reference by image; refuse to run if not READY |
+| Algorithm image + interview | `pkg/service` (`service.image` text PK, statuses CREATED → INTERVIEW → READY, plus ERROR) | Reference by image; refuse to run if not READY. Checking a READY image again keeps the row. Versions that have no algorithm of their own copy the current definition first (function names, parameters, and defaults), then the service stores the new definition. That copy is not the container code: a pod still starts from the image tag, so running an old version after a same-tag rebuild runs the new image's code with the old version's definition. Experiment rows and their executions stay as they are |
 | Worker pool | `pkg/service/worker.Pool` | Not own a pool; Backtest/Finance sessions already create one |
 | Universe + periods | `pkg/backtest` Backtest | Reference by name |
 | Simulated fill + metrics | `backtest_execution` (`id text DEFAULT uuid_generate_v4()`) / `backtest_execution_period` (PnL, Sharpe, drawdown, …) | Link to those rows; do not duplicate metrics |

@@ -16,6 +16,7 @@ from foreverbull_cli.bull.auth import login
 from foreverbull_cli.bull.auth import logout
 from foreverbull_cli.bull.backtest import backtest
 from foreverbull_cli.bull.instrument import instrument
+from foreverbull_cli.bull.service import service_app
 from foreverbull_cli.bull.strategy import strategy
 from foreverbull_cli.bull.token import token_app
 from foreverbull_cli.bull.trading import trading
@@ -70,6 +71,7 @@ class _Cli(typer.Typer):
 cli = _Cli()
 
 cli.add_typer(backtest, name="backtest")
+cli.add_typer(service_app, name="service")
 cli.add_typer(instrument, name="instrument")
 cli.add_typer(strategy, name="strategy")
 cli.add_typer(trading, name="trading")

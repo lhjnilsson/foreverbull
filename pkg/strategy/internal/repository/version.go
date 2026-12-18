@@ -15,6 +15,17 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
+// MigrateVersionAlgorithm adds strategy_version.algorithm.
+// A null value means the version still reads the service's current algorithm.
+// A check that replaces that algorithm copies it here first. Calling this twice is safe.
+func MigrateVersionAlgorithm(ctx context.Context, conn postgres.Query) error {
+	_, err := conn.Exec(ctx, `ALTER TABLE strategy_version ADD COLUMN IF NOT EXISTS algorithm jsonb`)
+	if err != nil {
+		return fmt.Errorf("strategy_version: algorithm: %w", err)
+	}
+	return nil
+}
+
 const VersionTable = `
 CREATE TABLE IF NOT EXISTS strategy_version (
 	id text PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -22,6 +33,7 @@ CREATE TABLE IF NOT EXISTS strategy_version (
 	rev int NOT NULL,
 	service_image text NOT NULL REFERENCES service(image),
 	parameters jsonb,
+	algorithm jsonb,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 	UNIQUE (strategy_id, rev)
 );

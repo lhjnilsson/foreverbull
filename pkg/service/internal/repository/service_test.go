@@ -385,6 +385,80 @@ func (test *ServiceTest) TestClaimInterview() {
 	test.Require().Error(err)
 }
 
+func (test *ServiceTest) TestClaimRefresh() {
+	ctx := context.Background()
+	services := &repository.Service{Conn: test.conn}
+	_, err := services.Create(ctx, "image")
+	test.Require().NoError(err)
+	_, err = services.ClaimRefresh(ctx, "image")
+	test.Require().ErrorIs(err, repository.ErrServiceBeingChecked)
+
+	test.Require().NoError(services.UpdateStatus(ctx, "image", pb.Service_Status_ERROR, errors.New("pull failed")))
+	_, err = services.ClaimRefresh(ctx, "image")
+	test.Require().ErrorIs(err, repository.ErrServiceInError)
+
+	test.Require().NoError(services.UpdateStatus(ctx, "image", pb.Service_Status_INTERVIEW, nil))
+	changed, err := services.FinishStatus(ctx, "image", pb.Service_Status_READY, nil)
+	test.Require().NoError(err)
+	test.True(changed)
+
+	got, err := services.ClaimRefresh(ctx, "image")
+	test.Require().NoError(err)
+	test.Equal("image", got.Service.GetImage())
+	var status int32
+	var reason *string
+	err = test.conn.QueryRow(ctx, `SELECT status, error FROM service WHERE image = 'image'`).Scan(&status, &reason)
+	test.Require().NoError(err)
+	test.Equal(int32(pb.Service_Status_INTERVIEW), status)
+	test.Nil(reason)
+
+	_, err = services.ClaimRefresh(ctx, "image")
+	test.Require().ErrorIs(err, repository.ErrServiceBeingChecked)
+
+	err = services.RestoreReady(ctx, "image")
+	test.Require().NoError(err)
+	err = test.conn.QueryRow(ctx, `SELECT status, error FROM service WHERE image = 'image'`).Scan(&status, &reason)
+	test.Require().NoError(err)
+	test.Equal(int32(pb.Service_Status_READY), status)
+	test.Nil(reason)
+
+	err = services.RestoreReady(ctx, "image")
+	test.Require().Error(err)
+}
+
+func (test *ServiceTest) TestClaimRefreshOneWinner() {
+	ctx := context.Background()
+	services := &repository.Service{Conn: test.conn}
+	_, err := services.Create(ctx, "image")
+	test.Require().NoError(err)
+	test.Require().NoError(services.UpdateStatus(ctx, "image", pb.Service_Status_INTERVIEW, nil))
+	changed, err := services.FinishStatus(ctx, "image", pb.Service_Status_READY, nil)
+	test.Require().NoError(err)
+	test.True(changed)
+
+	var wins atomic.Int32
+	var started sync.WaitGroup
+	var finished sync.WaitGroup
+	started.Add(2)
+	finished.Add(2)
+	release := make(chan struct{})
+	for range 2 {
+		go func() {
+			started.Done()
+			<-release
+			defer finished.Done()
+			_, claimErr := services.ClaimRefresh(context.Background(), "image")
+			if claimErr == nil {
+				wins.Add(1)
+			}
+		}()
+	}
+	started.Wait()
+	close(release)
+	finished.Wait()
+	test.Equal(int32(1), wins.Load())
+}
+
 func (test *ServiceTest) TestClaimInterviewOneWinner() {
 	ctx := context.Background()
 	services := &repository.Service{Conn: test.conn}

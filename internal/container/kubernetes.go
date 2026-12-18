@@ -461,10 +461,9 @@ func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {
 			EnableServiceLinks:            &links,
 			SecurityContext:               servicePodSecurity(),
 			Containers: []corev1.Container{{
-				Name:  "service",
-				Image: image,
-				// IfNotPresent: the Kind e2e loads :local images into the node.
-				ImagePullPolicy: corev1.PullIfNotPresent,
+				Name:            "service",
+				Image:           image,
+				ImagePullPolicy: servicePullPolicy(image),
 				SecurityContext: serviceContainerSecurity(),
 				Env:             serviceEnv(provider),
 				Resources:       e.resources,
@@ -497,6 +496,15 @@ func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {
 	}
 
 	return pod
+}
+
+// servicePullPolicy pulls a remote tag on every start. A :local tag is the
+// image Kind already loaded onto the node, and the cluster cannot pull it.
+func servicePullPolicy(image string) corev1.PullPolicy {
+	if strings.HasSuffix(strings.TrimSpace(image), ":local") {
+		return corev1.PullIfNotPresent
+	}
+	return corev1.PullAlways
 }
 
 func (e *engine) Remove(ctx context.Context, name string) error {

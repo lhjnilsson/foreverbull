@@ -22,6 +22,9 @@ type ServiceStartCommand struct {
 	OHLCProvider string
 	Backtest     string
 	BacktestID   string
+	// OwnerID is the account that registered the image. Empty while
+	// authentication is off, when the image is the row.
+	OwnerID string
 }
 
 func NewUpdateServiceStatusCommand(image string, status pb.Service_Status_Status, reason string) (stream.Message, error) {
@@ -44,9 +47,19 @@ func NewInstanceID() string {
 }
 
 func NewServiceStartCommand(image, instanceID string) (stream.Message, error) {
+	return newServiceStart(image, instanceID, "")
+}
+
+// NewServiceStartForOwner is NewServiceStartCommand for one account's row.
+func NewServiceStartForOwner(image, instanceID, ownerID string) (stream.Message, error) {
+	return newServiceStart(image, instanceID, ownerID)
+}
+
+func newServiceStart(image, instanceID, ownerID string) (stream.Message, error) {
 	entity := &ServiceStartCommand{
 		Image:      image,
 		InstanceID: instanceID,
+		OwnerID:    ownerID,
 	}
 
 	msg, err := stream.NewMessage("service", "service", "start", entity)
