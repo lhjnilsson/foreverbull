@@ -18,6 +18,7 @@ import {
   rowActive,
   rowClass,
 } from "../components/fb";
+import { refreshButtonLabel, refreshNote, refreshTarget, showRefresh } from "../service-refresh";
 import type { Service } from "../types";
 import { postJson, readString, useJson } from "../useJson";
 
@@ -93,7 +94,11 @@ export function ServicesPage() {
           <p className="text-muted-foreground">{detail.message || "not found"}</p>
         </Detail>
       ) : selected?.Image ? (
-        <ServiceDetail service={selected} />
+        <ServiceDetail
+          service={selected}
+          allowRefresh={canCreate(state.status, state.status === "in" ? state.account.role : undefined)}
+          onRefreshed={() => setRevision((current) => current + 1)}
+        />
       ) : (
         <Detail k="none">
           <p className="text-muted-foreground">Select a service.</p>
@@ -103,15 +108,24 @@ export function ServicesPage() {
   );
 }
 
-function ServiceDetail({ service }: { service: Service }) {
+function ServiceDetail({
+  service,
+  allowRefresh,
+  onRefreshed,
+}: {
+  service: Service;
+  allowRefresh: boolean;
+  onRefreshed: () => void;
+}) {
   const names = service.algorithm?.functions
     ?.map((fn) => fn.name)
     .filter((name): name is string => Boolean(name))
     .join(", ");
+  const status = service.statuses?.at(-1)?.status;
   return (
     <Detail k={service.Image ?? "service"}>
       <DetailHeading title={service.Image ?? ""} subtitle="Service">
-        <StatusText s={service.statuses?.at(-1)?.status} />
+        <StatusText s={status} />
       </DetailHeading>
       <dl>
         <Field label="Image">{service.Image}</Field>
@@ -119,6 +133,9 @@ function ServiceDetail({ service }: { service: Service }) {
         <Field label="File path">{service.algorithm?.filePath || "—"}</Field>
         <Field label="Functions">{names || "—"}</Field>
       </dl>
+      {service.Image && showRefresh(status, allowRefresh) ? (
+        <RefreshService image={service.Image} onRefreshed={onRefreshed} />
+      ) : null}
       <H2>Status history</H2>
       <ul>
         {(service.statuses ?? []).map((st, i) => (
@@ -133,6 +150,35 @@ function ServiceDetail({ service }: { service: Service }) {
       </ul>
       {service.Image ? <Grants kind="service" name={service.Image} ownerLogin={service.ownerLogin} /> : null}
     </Detail>
+  );
+}
+
+function RefreshService({ image, onRefreshed }: { image: string; onRefreshed: () => void }) {
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+
+  async function onClick() {
+    if (pending) return;
+    setError("");
+    setPending(true);
+    const target = refreshTarget(image);
+    const result = await postJson(target.url, target.body);
+    setPending(false);
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    onRefreshed();
+  }
+
+  return (
+    <div className="mt-6 max-w-xl">
+      <button className={buttonClass} type="button" disabled={pending} onClick={onClick}>
+        {refreshButtonLabel}
+      </button>
+      <p className="mt-2 text-muted-foreground">{refreshNote}</p>
+      <FormError message={error} />
+    </div>
   );
 }
 

@@ -168,5 +168,8 @@ func CreateTables(ctx context.Context, conn *pgxpool.Pool) error {
 		return fmt.Errorf("strategy_experiment pod_name: %w", err)
 	}
 
+	if err := MigrateVersionAlgorithm(ctx, conn); err != nil {
+		return err
+	}
 	return MigrateExperimentBacktest(ctx, conn)
 }

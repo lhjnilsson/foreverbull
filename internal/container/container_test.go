@@ -96,6 +96,27 @@ func TestStartCreatesLabeledPodWithBrokerEnv(t *testing.T) {
 	}
 }
 
+func TestStartPullPolicy(t *testing.T) {
+	environment.SetupForTest(t)
+	eng := testEngine(t)
+
+	_, err := eng.Start(context.Background(), "lhjnilsson/strategy:local", "worker-local")
+	require.NoError(t, err)
+	local, err := eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-local", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, corev1.PullIfNotPresent, local.Spec.Containers[0].ImagePullPolicy)
+
+	_, err = eng.Start(context.Background(), "ghcr.io/acme/algo:v1", "worker-remote")
+	require.NoError(t, err)
+	remote, err := eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-remote", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, corev1.PullAlways, remote.Spec.Containers[0].ImagePullPolicy)
+}
+
 func TestStartSetsOHLCProviderFromContext(t *testing.T) {
 	environment.SetupForTest(t)
 

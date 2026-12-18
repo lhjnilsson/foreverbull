@@ -108,35 +108,43 @@ func serviceConnection(started container.Container) (string, int, error) {
 // runInterview waits until the worker answers, stores its algorithm, stops
 // the worker, and marks the service READY. A failure marks ERROR, stops
 // the worker, and does not mark READY. The returned text is the sentence.
-func runInterview(ctx context.Context, db postgres.Query, runtime container.Engine, image, instanceID string) error {
+func runInterview(ctx context.Context, db postgres.Query, runtime container.Engine, image, instanceID, ownerID string) error {
 	image = strings.TrimSpace(image)
 	instanceID = strings.TrimSpace(instanceID)
+	ownerID = strings.TrimSpace(ownerID)
 	if image == "" || instanceID == "" {
-		return failRegistration(ctx, db, runtime, image, usercopy.InterviewInstanceMissing(), errors.New("service image or instance id is empty"), instanceID)
+		return failRegistration(ctx, db, runtime, image, ownerID, usercopy.InterviewInstanceMissing(), errors.New("service image or instance id is empty"), instanceID)
 	}
 
 	algo, err := waitUntilOnline(ctx, db, instanceID)
 	if err != nil {
-		return failRegistration(ctx, db, runtime, image, interviewSentence(err), interviewCause(err), instanceID)
+		return failRegistration(ctx, db, runtime, image, ownerID, interviewSentence(err), interviewCause(err), instanceID)
 	}
 	if algo == nil {
-		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNoInfo(), errors.New("worker returned no algorithm"), instanceID)
+		return failRegistration(ctx, db, runtime, image, ownerID, usercopy.InterviewNoInfo(), errors.New("worker returned no algorithm"), instanceID)
 	}
 	if !algorithmHasFunction(algo) {
-		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNoFunctions(), errors.New("algorithm has no functions"), instanceID)
+		return failRegistration(ctx, db, runtime, image, ownerID, usercopy.InterviewNoFunctions(), errors.New("algorithm has no functions"), instanceID)
 	}
 	// Field caps, then the stored encoding. The first limit broken is the
 	// sentence. Nothing is stored, and failRegistration stops the pod.
 	sentence, err := algorithmLimit(image, algo)
 	if err != nil {
-		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNotStored(), err, instanceID)
+		return failRegistration(ctx, db, runtime, image, ownerID, usercopy.InterviewNotStored(), err, instanceID)
 	}
 	if sentence != "" {
-		return failRegistration(ctx, db, runtime, image, sentence, errors.New("algorithm is over a register limit"), instanceID)
+		return failRegistration(ctx, db, runtime, image, ownerID, sentence, errors.New("algorithm is over a register limit"), instanceID)
 	}
 	services := repository.Service{Conn: db}
-	if err = services.SetAlgorithm(ctx, image, algo); err != nil {
-		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNotStored(), err, instanceID)
+	// One statement copies the current definition onto versions that have
+	// none, then stores the new definition, and only while the row is still
+	// INTERVIEW. A version created after that statement reads the new one.
+	changed, err := services.PinAndSetAlgorithm(ctx, image, ownerID, algo)
+	if err != nil {
+		return failRegistration(ctx, db, runtime, image, ownerID, usercopy.InterviewNotStored(), err, instanceID)
+	}
+	if !changed {
+		log.Info().Str("image", image).Msg("service algorithm was left as it is")
 	}
 	// Stop before READY. A worker that is still running is not a finished register.
 	// waitPodGone would loop for as long as the caller allows, so this stop
@@ -145,11 +153,11 @@ func runInterview(ctx context.Context, db postgres.Query, runtime container.Engi
 	err = stopInstance(stopCtx, db, runtime, instanceID)
 	stopCancel()
 	if err != nil {
-		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNotStopped(), err, instanceID)
+		return failRegistration(ctx, db, runtime, image, ownerID, usercopy.InterviewNotStopped(), err, instanceID)
 	}
-	changed, err := services.FinishStatus(ctx, image, pb.Service_Status_READY, nil)
+	changed, err = services.FinishStatusFor(ctx, image, ownerID, pb.Service_Status_READY, nil)
 	if err != nil {
-		return failRegistration(ctx, db, runtime, image, usercopy.InterviewNotReady(), err, instanceID)
+		return failRegistration(ctx, db, runtime, image, ownerID, usercopy.InterviewNotReady(), err, instanceID)
 	}
 	if !changed {
 		log.Info().Str("image", image).Msg("service status was left as it is")
@@ -162,11 +170,11 @@ func runInterview(ctx context.Context, db postgres.Query, runtime container.Engi
 func sanityCheck(ctx context.Context, db postgres.Query, runtime container.Engine, image string, ids []string) error {
 	image = strings.TrimSpace(image)
 	if len(ids) == 0 {
-		return failRegistration(ctx, db, runtime, image, usercopy.InterviewInstanceMissing(), errors.New("instance id is empty"))
+		return failRegistration(ctx, db, runtime, image, "", usercopy.InterviewInstanceMissing(), errors.New("instance id is empty"))
 	}
 	for _, id := range ids {
 		if strings.TrimSpace(id) == "" {
-			return failRegistration(ctx, db, runtime, image, usercopy.InterviewInstanceMissing(), errors.New("instance id is empty"), ids...)
+			return failRegistration(ctx, db, runtime, image, "", usercopy.InterviewInstanceMissing(), errors.New("instance id is empty"), ids...)
 		}
 	}
 
@@ -178,7 +186,7 @@ func sanityCheck(ctx context.Context, db postgres.Query, runtime container.Engin
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return failRegistration(ctx, db, runtime, image, interviewSentence(err), interviewCause(err), ids...)
+		return failRegistration(ctx, db, runtime, image, "", interviewSentence(err), interviewCause(err), ids...)
 	}
 	return nil
 }
@@ -336,7 +344,7 @@ func algorithmHasFunction(algo *pb.Algorithm) bool {
 // failRegistration stores ERROR, stops every id, and returns the sentence.
 // cause is logged. The sentence is the only text the status and the
 // returned error carry, so a dial address or a database error stays in the log.
-func failRegistration(ctx context.Context, db postgres.Query, runtime container.Engine, image, sentence string, cause error, ids ...string) error {
+func failRegistration(ctx context.Context, db postgres.Query, runtime container.Engine, image, ownerID, sentence string, cause error, ids ...string) error {
 	if cause == nil {
 		cause = errors.New(sentence)
 	}
@@ -348,7 +356,7 @@ func failRegistration(ctx context.Context, db postgres.Query, runtime container.
 	stored := true
 	if strings.TrimSpace(image) != "" {
 		services := repository.Service{Conn: db}
-		changed, err := services.FinishStatus(writeCtx, image, pb.Service_Status_ERROR, errors.New(sentence))
+		changed, err := services.FinishStatusFor(writeCtx, image, ownerID, pb.Service_Status_ERROR, errors.New(sentence))
 		if err != nil {
 			log.Error().Err(err).Str("image", image).Msg("service interview status was not stored")
 		}

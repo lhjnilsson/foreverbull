@@ -76,6 +76,11 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 	}
 
 	services := repository.Service{Conn: postgres}
+	ownerID := strings.TrimSpace(command.OwnerID)
+	if environment.GetAuthEnabled() && ownerID == "" {
+		log.Error().Str("image", command.Image).Msg("service start has no owner")
+		return fmt.Errorf("service owner is empty")
+	}
 
 	// The flag is checked before any create or backtest read. A disabled
 	// broker with no row stores nothing. A row that already exists keeps
@@ -89,7 +94,7 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 			return fmt.Errorf("error getting service: %w", err)
 		}
 
-		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, false, errServicesStartDisabled)
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, false, errServicesStartDisabled)
 	}
 
 	_, err = services.Get(ctx, command.Image)
@@ -115,40 +120,40 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 			return err
 		}
 
-		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, false, err)
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, false, err)
 	}
 
 	if err = runtime.WaitRunning(ctx, command.InstanceID); err != nil {
-		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
 	}
 
 	instances := repository.Instance{Conn: postgres}
 
 	_, err = instances.Create(ctx, command.InstanceID, &command.Image)
 	if err != nil {
-		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
 	}
 
 	host, port, err := serviceConnection(started)
 	if err != nil {
-		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
 	}
 	if err = instances.UpdateHostPort(ctx, command.InstanceID, host, port); err != nil {
-		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
 	}
 
 	// INTERVIEW is the status while the worker is asked for its algorithm.
 	// READY is written only after that algorithm is stored. A parallel
 	// status message could replace a start failure, so the write is here,
 	// after the pod is up.
-	if err = services.UpdateStatus(ctx, command.Image, pb.Service_Status_INTERVIEW, nil); err != nil {
-		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, true, err)
+	if err = services.UpdateStatusFor(ctx, command.Image, ownerID, pb.Service_Status_INTERVIEW, nil); err != nil {
+		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
 	}
 
 	// The order is the interview plan: sanity check, store the algorithm,
 	// stop the worker, then READY. A failure stores its own sentence and
 	// stops the pod. Wrapping it as a start fault would replace that sentence.
-	return runInterview(ctx, postgres, runtime, command.Image, command.InstanceID)
+	return runInterview(ctx, postgres, runtime, command.Image, command.InstanceID, ownerID)
 }
 
 func serviceStartProvider(ctx context.Context, db postgres.Query, command ss.ServiceStartCommand) (string, error) {
@@ -185,7 +190,7 @@ func serviceStartProvider(ctx context.Context, db postgres.Query, command ss.Ser
 // The returned error keeps the cause, which the command log records.
 // Remove runs only after this call's Start succeeded, so a redelivered
 // message that finds the pod already there does not delete it.
-func failServiceStart(ctx context.Context, services repository.Service, runtime container.Engine, image, podName string, started bool, cause error) error {
+func failServiceStart(ctx context.Context, services repository.Service, runtime container.Engine, image, podName, ownerID string, started bool, cause error) error {
 	text := usercopy.ServiceStartInternal(image)
 	var pull *container.ImagePullError
 	var waiting *container.NotRunningError
@@ -203,7 +208,7 @@ func failServiceStart(ctx context.Context, services repository.Service, runtime 
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interviewStopWait)
 	defer cancel()
 
-	wrote, updateErr := services.MarkStartError(writeCtx, image, text)
+	wrote, updateErr := services.MarkStartErrorFor(writeCtx, image, ownerID, text)
 	if updateErr != nil {
 		updateErr = fmt.Errorf("error updating service status: %w", updateErr)
 	} else if !wrote {

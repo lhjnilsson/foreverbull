@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/container"
+	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
@@ -24,6 +25,45 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+func TestRunInterviewPinsAndStoresInOneTransaction(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/acme/algo:local"
+	algo := &pb.Algorithm{
+		FilePath:  "crossover.py",
+		Functions: []*pb.Algorithm_Function{{Name: "rebalance"}},
+	}
+	host, port := startInfoServer(t, algo, nil)
+	conn := &recordingConn{image: image, host: host, port: port}
+	eng := new(container.MockEngine)
+	pod := new(container.MockContainer)
+	pod.On("GetConnectionString").Return(net.JoinHostPort(host, strconv.Itoa(int(port))), nil)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(pod, nil)
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(nil)
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
+
+	require.NoError(t, command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1")))
+
+	var combined int
+	var algorithmOnly int
+	for _, call := range conn.execs {
+		pins := strings.Contains(call.sql, "UPDATE strategy_version")
+		stores := strings.Contains(call.sql, "UPDATE service SET algorithm")
+		if pins && stores {
+			combined++
+			require.Contains(t, call.sql, "AND status=$")
+			require.Equal(t, pb.Service_Status_INTERVIEW, call.args[len(call.args)-1])
+		}
+		if stores && !pins {
+			algorithmOnly++
+		}
+	}
+	require.Equal(t, 1, combined)
+	require.Zero(t, algorithmOnly)
+	stored := conn.storedAlgorithm()
+	require.NotNil(t, stored)
+	require.Equal(t, "rebalance", stored.GetFunctions()[0].GetName())
+}
 
 func TestInstanceInterviewStoresTheAlgorithmThenMarksReady(t *testing.T) {
 	const image = "ghcr.io/acme/algo:local"
@@ -331,7 +371,7 @@ func startInfoServer(t *testing.T, algo *pb.Algorithm, callErr error) (string, i
 
 func algorithmExecIndex(conn *recordingConn) int {
 	for i, call := range conn.execs {
-		if strings.Contains(call.sql, "SET algorithm") {
+		if strings.Contains(call.sql, "UPDATE service SET algorithm") {
 			return i
 		}
 	}

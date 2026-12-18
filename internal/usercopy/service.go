@@ -203,7 +203,59 @@ func AlgorithmFilePathTooLong(image string, n, max int) string {
 // ServiceAlreadyReady is the 409 text when the image is already READY.
 // <strategy> stays literal: this call does not know which strategy will use the image.
 func ServiceAlreadyReady(image string) string {
-	return "'" + image + "' is already registered and READY, so it wasn't registered again. To use it, run `fbull strategy version add <strategy> --image " + image + "`. To register a changed algorithm, build it under a new tag and register that tag."
+	return "'" + image + "' is already registered and READY, so it wasn't registered again. To use it, run `fbull strategy version add <strategy> --image " + image + "`. To check a rebuilt image with this same tag, run `fbull service refresh " + image + "`."
+}
+
+// ServiceRefreshBusy is the 409 text when a check of this image is already in progress.
+func ServiceRefreshBusy(image string) string {
+	return "'" + image + "' is still being checked, so it wasn't checked again. The check takes up to about 30 seconds after the image starts. Wait until the Services page shows it as READY or ERROR."
+}
+
+// ServiceRefreshInError is the 409 text when the image's latest check failed.
+func ServiceRefreshInError(image string) string {
+	return "'" + image + "' is in ERROR, so it wasn't checked again. Read the reason on the Services page, fix the image, then register it again."
+}
+
+// ServiceRefreshImageInvalid is the 400 text when a refresh image is not a reference.
+// It takes no reference: the submitted string is not repeated.
+func ServiceRefreshImageInvalid() string {
+	return "The image reference isn't valid, so nothing was checked. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then run `fbull service refresh` again."
+}
+
+// ServiceRefreshImageHasCredentials is the 400 text when a refresh image carries
+// a username or password. It does not repeat that string.
+func ServiceRefreshImageHasCredentials() string {
+	return "The image reference has a username or password in it, so nothing was checked. Remove them and use the plain image name, for example ghcr.io/lhjnilsson/zipline:local. A private registry's credentials belong in the cluster's registry setup, not in the image name. Then run `fbull service refresh` again."
+}
+
+// ServiceRefreshNotReady is the 409 text when the image is not READY.
+func ServiceRefreshNotReady(image string) string {
+	return "'" + image + "' isn't READY, so it wasn't checked again. Wait until the Services page shows it as READY, then run `fbull service refresh " + image + "` again."
+}
+
+// ServiceRefreshLost is the 409 text when another check finished as this one started.
+func ServiceRefreshLost(image string) string {
+	return "'" + image + "' was checked by another request at the same time, so this one didn't start. Run `fbull service refresh " + image + "` again."
+}
+
+// ServiceRefreshDisabled is the 409 text when the broker is not allowed to start services.
+func ServiceRefreshDisabled(image string) string {
+	return "foreverbull isn't set up to start services, so '" + image + "' wasn't checked again and is still READY. To allow it, set `" + ServiceStartHelmKey + ": true` in the Helm values and upgrade the release, then run `fbull service refresh " + image + "` again."
+}
+
+// ServiceRefreshNotQueued is the 500 text when the check could not be queued and the row was put back to READY.
+func ServiceRefreshNotQueued(image string) string {
+	return "Couldn't queue the service for image '" + image + "' to be checked again, so it's still READY with the algorithm it already has. Check that foreverbull is running (for a local install, run `fbenv status`), then run `fbull service refresh " + image + "` again."
+}
+
+// ServiceRefreshNotRestored is the 500 text when the check could not be queued and the row could not be put back to READY.
+func ServiceRefreshNotRestored(image string) string {
+	return "Couldn't queue the service for image '" + image + "' to be checked again, and couldn't put it back to READY afterwards, so it may stay on INTERVIEW. " + ReportIt
+}
+
+// ServiceRefreshNotWired is the 500 text when the broker has no way to queue a check.
+func ServiceRefreshNotWired(image string) string {
+	return "foreverbull can't start services because of an internal problem, so the service for image '" + image + "' wasn't checked again and is still READY. " + ReportIt
 }
 
 // ServiceBeingChecked is the 409 text when a check of this image is already in progress.

@@ -28,22 +28,27 @@ import (
 )
 
 type fakeServices struct {
-	items      []*pb.Service
-	err        error
-	got        string
-	listed     bool
-	created    string
-	owner      string
-	createErr  error
-	stored     *pb.Service
-	deleted    string
-	deleteErr  error
-	duplicate  bool
-	claimErr   error
-	claimed    int
-	claimOwner string
-	previous   string
-	restored   string
+	items         []*pb.Service
+	err           error
+	got           string
+	listed        bool
+	created       string
+	owner         string
+	createErr     error
+	stored        *pb.Service
+	deleted       string
+	deleteErr     error
+	duplicate     bool
+	claimErr      error
+	claimed       int
+	claimOwner    string
+	previous      string
+	restored      string
+	refreshErr    error
+	refreshStored *pb.Service
+	refreshed     int
+	refreshOwner  string
+	restoredReady string
 }
 
 func (f *fakeServices) List(context.Context) ([]*pb.Service, error) {
@@ -109,6 +114,45 @@ func (f *fakeServices) RestoreOwnedInterviewError(_ context.Context, ownerID, im
 	return nil
 }
 
+func (f *fakeServices) ClaimRefresh(context.Context, string) (*repository.InterviewRestart, error) {
+	f.refreshed++
+	if f.refreshErr != nil {
+		return nil, f.refreshErr
+	}
+	return &repository.InterviewRestart{Service: f.refreshStored}, nil
+}
+
+func (f *fakeServices) ClaimOwnedRefresh(_ context.Context, ownerID, image string) (*repository.InterviewRestart, error) {
+	f.refreshOwner = ownerID
+	f.refreshed++
+	if f.refreshErr != nil {
+		return nil, f.refreshErr
+	}
+	if ownerID != "owner-1" {
+		return nil, repository.ErrServiceNotFound
+	}
+	if image == "" {
+		return nil, repository.ErrServiceNotFound
+	}
+	return &repository.InterviewRestart{Service: f.refreshStored}, nil
+}
+
+func (f *fakeServices) RestoreReady(ctx context.Context, image string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.restoredReady = image
+	return nil
+}
+
+func (f *fakeServices) RestoreOwnedReady(ctx context.Context, ownerID, image string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.restoredReady = ownerID + " " + image
+	return nil
+}
+
 func (f *fakeServices) Delete(_ context.Context, image string) error {
 	f.deleted = image
 	return f.deleteErr
@@ -116,6 +160,7 @@ func (f *fakeServices) Delete(_ context.Context, image string) error {
 
 type recordingPublisher struct {
 	images []string
+	owners []string
 	err    error
 }
 
@@ -128,6 +173,7 @@ func (p *recordingPublisher) Publish(_ context.Context, message stream.Message, 
 		return err
 	}
 	p.images = append(p.images, command.Image)
+	p.owners = append(p.owners, command.OwnerID)
 	return nil
 }
 
@@ -596,6 +642,218 @@ func TestRegisterAgain(t *testing.T) {
 		require.Equal(t, 0, fake.claimed)
 		require.Equal(t, []string{image}, published.images)
 	})
+}
+
+func TestRefresh(t *testing.T) {
+	const image = "ghcr.io/acme/algo:local"
+	restarted := &pb.Service{
+		Image:    image,
+		Statuses: []*pb.Service_Status{{Status: pb.Service_Status_INTERVIEW}},
+	}
+	body, err := web.Marshal(restarted)
+	require.NoError(t, err)
+
+	t.Run("ready image is checked again", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{refreshStored: restarted}
+		published := &recordingPublisher{}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, published)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, string(body), rec.Body.String())
+		require.Equal(t, 1, fake.refreshed)
+		require.Equal(t, []string{image}, published.images)
+		require.Empty(t, fake.restoredReady)
+	})
+
+	t.Run("an error image is refused", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{refreshErr: repository.ErrServiceInError}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceRefreshInError(image)), rec.Body.String())
+	})
+
+	t.Run("a check in progress is refused", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{refreshErr: repository.ErrServiceBeingChecked}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusConflict, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceRefreshBusy(image)), rec.Body.String())
+	})
+
+	t.Run("a failed queue restores ready", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{refreshStored: restarted}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{err: errors.New("nats is down")})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceRefreshNotQueued(image)), rec.Body.String())
+		require.Equal(t, image, fake.restoredReady)
+		require.NotContains(t, rec.Body.String(), "nats is down")
+	})
+
+	t.Run("the owner checks their image again", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{refreshStored: restarted}
+		published := &recordingPublisher{}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, published)
+		req := jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "owner-1", Role: auth.RoleEditor}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, string(body), rec.Body.String())
+		require.Equal(t, "owner-1", fake.refreshOwner)
+		require.Equal(t, []string{image}, published.images)
+		require.Equal(t, []string{"owner-1"}, published.owners)
+	})
+
+	t.Run("another editor is not found", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{refreshStored: restarted, previous: "secret-reason"}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		req := jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "editor-2", Role: auth.RoleEditor}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		require.JSONEq(t, `{"error":"not found"}`, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "secret-reason")
+		require.Equal(t, "editor-2", fake.refreshOwner)
+		require.Empty(t, fake.restoredReady)
+	})
+
+	t.Run("a viewer is refused", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{previous: "secret-reason"}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		req := jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "viewer-1", Role: auth.RoleViewer}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.JSONEq(t, `{"error":"forbidden"}`, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "secret-reason")
+		require.Equal(t, 0, fake.refreshed)
+	})
+
+	t.Run("no account is refused", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.JSONEq(t, `{"error":"unauthorized"}`, rec.Body.String())
+		require.Equal(t, 0, fake.refreshed)
+	})
+
+	t.Run("no account is refused before the body is read", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services/refresh", `{`))
+
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.JSONEq(t, `{"error":"unauthorized"}`, rec.Body.String())
+		require.Equal(t, 0, fake.refreshed)
+	})
+
+	t.Run("a viewer is refused before the image is checked", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		t.Setenv(environment.AuthEnabled, "true")
+		fake := &fakeServices{}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithAccess(mux, fake, nil, &recordingPublisher{})
+		req := jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"not an image"}`)
+		req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "viewer-1", Role: auth.RoleViewer}))
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.NotContains(t, rec.Body.String(), usercopy.ServiceRefreshImageInvalid())
+		require.Equal(t, 0, fake.refreshed)
+	})
+
+	t.Run("an invalid reference is not checked", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"not an image"}`))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceRefreshImageInvalid()), rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "not an image")
+		require.Equal(t, 0, fake.refreshed)
+	})
+
+	t.Run("credentials in the reference are not checked", func(t *testing.T) {
+		t.Setenv(environment.ServicesStartEnabled, "true")
+		fake := &fakeServices{}
+		mux := http.NewServeMux()
+		service.RegisterHTTP(mux, fake, &recordingPublisher{})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"user:secret@ghcr.io/acme/algo:local"}`))
+
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, sentenceBody(t, usercopy.ServiceRefreshImageHasCredentials()), rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "secret")
+		require.Equal(t, 0, fake.refreshed)
+	})
+
+}
+
+func TestServiceRefreshRestoresReadyAfterRequestCanceled(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/acme/algo:local"
+	fake := &fakeServices{refreshStored: &pb.Service{
+		Image:    image,
+		Statuses: []*pb.Service_Status{{Status: pb.Service_Status_INTERVIEW}},
+	}}
+	mux := http.NewServeMux()
+	service.RegisterHTTP(mux, fake, &recordingPublisher{err: errors.New("nats is down")})
+	req := jsonRequest(http.MethodPost, "/api/services/refresh", `{"image":"ghcr.io/acme/algo:local"}`)
+	ctx, cancel := context.WithCancel(req.Context())
+	cancel()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req.WithContext(ctx))
+
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Equal(t, sentenceBody(t, usercopy.ServiceRefreshNotQueued(image)), rec.Body.String())
+	require.Equal(t, image, fake.restoredReady)
+	require.NotContains(t, rec.Body.String(), "nats is down")
 }
 
 func captureLog(t *testing.T) *bytes.Buffer {

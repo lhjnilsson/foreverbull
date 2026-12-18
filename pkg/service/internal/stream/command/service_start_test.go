@@ -406,7 +406,7 @@ func (c *recordingConn) Exec(ctx context.Context, sql string, args ...any) (pgco
 	if c.failReady && strings.Contains(sql, "UPDATE service SET status") && !strings.Contains(sql, "error=") {
 		return pgconn.CommandTag{}, errors.New("status update failed")
 	}
-	if c.failAlgorithm && strings.Contains(sql, "SET algorithm") {
+	if c.failAlgorithm && strings.Contains(sql, "UPDATE service SET algorithm") {
 		return pgconn.CommandTag{}, errors.New("disk full")
 	}
 	if strings.Contains(sql, "status=$4 OR status=$5") {
@@ -472,12 +472,12 @@ func (c *recordingConn) statusUpdate() (pb.Service_Status_Status, string, bool) 
 
 func (c *recordingConn) storedAlgorithm() *pb.Algorithm {
 	for _, call := range c.execs {
-		if !strings.Contains(call.sql, "SET algorithm") {
+		if !strings.Contains(call.sql, "UPDATE service SET algorithm") {
 			continue
 		}
 		raw, ok := call.args[1].([]byte)
 		if !ok {
-			return nil
+			continue
 		}
 		algo := &pb.Algorithm{}
 		if err := json.Unmarshal(raw, algo); err != nil {

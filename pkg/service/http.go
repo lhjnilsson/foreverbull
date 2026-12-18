@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/lhjnilsson/foreverbull/internal/auth"
@@ -61,6 +62,7 @@ func mountServiceHTTP(mux *http.ServeMux, routes serviceRoutes) {
 	}
 	mux.HandleFunc("GET /api/services", routes.serve)
 	mux.HandleFunc("POST /api/services", routes.create)
+	mux.HandleFunc("POST /api/services/refresh", routes.refresh)
 }
 
 type serviceCreateBody struct {
@@ -98,10 +100,70 @@ func (h serviceRoutes) create(w http.ResponseWriter, r *http.Request) {
 		web.WriteError(w, errors.New("create service returned nothing"))
 		return
 	}
-	if !h.queueStart(w, r, image, nil) {
+	if !h.queueStart(w, r, image, "", nil, false) {
 		return
 	}
 	web.WriteMessage(w, item)
+}
+
+func (h serviceRoutes) refresh(w http.ResponseWriter, r *http.Request) {
+	ownerID := ""
+	if environment.GetAuthEnabled() {
+		account, ok := h.account(w, r)
+		if !ok {
+			return
+		}
+		if err := auth.MayCreate(account); err != nil {
+			auth.WriteHTTP(w, err)
+			return
+		}
+		ownerID = account.ID
+	}
+	var body serviceCreateBody
+	if err := web.ReadJSON(r, &body); err != nil {
+		web.BadRequest(w)
+		return
+	}
+	image := strings.TrimSpace(body.Image)
+	if image == "" {
+		web.BadRequest(w)
+		return
+	}
+	if !h.acceptRefreshImage(w, image) {
+		return
+	}
+	claimer, ok := h.store.(refreshClaimer)
+	if !ok {
+		web.WriteError(w, errors.New("service store cannot refresh"))
+		return
+	}
+	var restart *repository.InterviewRestart
+	var err error
+	if ownerID == "" {
+		restart, err = claimer.ClaimRefresh(r.Context(), image)
+	} else {
+		restart, err = claimer.ClaimOwnedRefresh(r.Context(), ownerID, image)
+	}
+	if err != nil {
+		h.writeRefreshError(w, image, err)
+		return
+	}
+	if restart == nil || restart.Service == nil {
+		web.WriteError(w, errors.New("refresh returned nothing"))
+		return
+	}
+	restore := func() error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), refreshRestoreWait)
+		defer cancel()
+		if ownerID == "" {
+			return claimer.RestoreReady(ctx, image)
+		}
+		return claimer.RestoreOwnedReady(ctx, ownerID, image)
+	}
+	if !h.queueStart(w, r, image, ownerID, restore, true) {
+		return
+	}
+	web.WriteMessage(w, restart.Service)
 }
 
 func (h serviceRoutes) serve(w http.ResponseWriter, r *http.Request) {
@@ -176,7 +238,7 @@ func (h serviceRoutes) createOwned(w http.ResponseWriter, r *http.Request, image
 		web.WriteError(w, errors.New("create service returned nothing"))
 		return
 	}
-	if !h.queueStart(w, r, image, nil) {
+	if !h.queueStart(w, r, image, account.ID, nil, false) {
 		return
 	}
 	web.WriteMessage(w, item)
@@ -201,20 +263,52 @@ func (h serviceRoutes) acceptImage(w http.ResponseWriter, image string) bool {
 	return true
 }
 
+// acceptRefreshImage applies the same reference checks as register, then
+// whether this broker is allowed to start a pod. A refusal writes the
+// response and does not claim the row.
+func (h serviceRoutes) acceptRefreshImage(w http.ResponseWriter, image string) bool {
+	if imageHasUserinfo(image) {
+		web.BadRequestSentence(w, usercopy.ServiceRefreshImageHasCredentials())
+		return false
+	}
+	if !validImageReference(image) {
+		web.BadRequestSentence(w, usercopy.ServiceRefreshImageInvalid())
+		return false
+	}
+	if !environment.GetServicesStartEnabled() {
+		web.Conflict(w, usercopy.ServiceRefreshDisabled(image))
+		return false
+	}
+	return true
+}
+
+// refreshRestoreWait is how long a failed queue may take to put the row
+// back to READY. The request may already be canceled, so this wait does
+// not use that context.
+const refreshRestoreWait = 30 * time.Second
+
 var errServiceStartNotWired = errors.New("service start is not configured")
 
 // queueStart publishes the start. The response is the sentence. The log
 // keeps the cause, including both failures when the row cannot be removed.
-// restore, when set, puts an existing row back to ERROR instead of deleting it.
-func (h serviceRoutes) queueStart(w http.ResponseWriter, r *http.Request, image string, restore func() error) bool {
-	err := h.publishStart(r.Context(), image)
+// restore, when set, puts an existing row back instead of deleting it.
+// refresh selects the sentences for a check of a READY image.
+func (h serviceRoutes) queueStart(w http.ResponseWriter, r *http.Request, image, ownerID string, restore func() error, refresh bool) bool {
+	err := h.publishStart(r.Context(), image, ownerID)
 	if err == nil {
 		return true
 	}
 	cause := err
 	sentence := usercopy.ServiceStartNotQueued(image)
+	wired := usercopy.ServiceStartNotWired(image)
+	undone := usercopy.ServiceStartNotRemoved(image)
+	if refresh {
+		sentence = usercopy.ServiceRefreshNotQueued(image)
+		wired = usercopy.ServiceRefreshNotWired(image)
+		undone = usercopy.ServiceRefreshNotRestored(image)
+	}
 	if errors.Is(err, errServiceStartNotWired) {
-		sentence = usercopy.ServiceStartNotWired(image)
+		sentence = wired
 	}
 	var undoErr error
 	if restore != nil {
@@ -224,7 +318,7 @@ func (h serviceRoutes) queueStart(w http.ResponseWriter, r *http.Request, image 
 	}
 	if undoErr != nil {
 		cause = errors.Join(err, undoErr)
-		sentence = usercopy.ServiceStartNotRemoved(image)
+		sentence = undone
 	}
 	log.Error().Err(cause).Str("image", image).Msg("service start was not queued")
 	web.ServerSentence(w, sentence)
@@ -270,7 +364,7 @@ func (h serviceRoutes) registerAgain(w http.ResponseWriter, r *http.Request, ima
 		}
 		return claimer.RestoreOwnedInterviewError(r.Context(), ownerID, image, restart.PreviousError)
 	}
-	if !h.queueStart(w, r, image, restore) {
+	if !h.queueStart(w, r, image, ownerID, restore, false) {
 		return
 	}
 	web.WriteMessage(w, restart.Service)
@@ -291,12 +385,44 @@ func (h serviceRoutes) writeClaimError(w http.ResponseWriter, image string, err 
 	}
 }
 
-func (h serviceRoutes) publishStart(ctx context.Context, image string) error {
+type refreshClaimer interface {
+	ClaimRefresh(ctx context.Context, image string) (*repository.InterviewRestart, error)
+	ClaimOwnedRefresh(ctx context.Context, ownerID, image string) (*repository.InterviewRestart, error)
+	RestoreReady(ctx context.Context, image string) error
+	RestoreOwnedReady(ctx context.Context, ownerID, image string) error
+}
+
+func (h serviceRoutes) writeRefreshError(w http.ResponseWriter, image string, err error) {
+	switch {
+	case errors.Is(err, repository.ErrServiceInError):
+		web.Conflict(w, usercopy.ServiceRefreshInError(image))
+	case errors.Is(err, repository.ErrServiceBeingChecked):
+		web.Conflict(w, usercopy.ServiceRefreshBusy(image))
+	case errors.Is(err, repository.ErrServiceRefreshLost):
+		web.Conflict(w, usercopy.ServiceRefreshLost(image))
+	case errors.Is(err, repository.ErrServiceNotReady):
+		web.Conflict(w, usercopy.ServiceRefreshNotReady(image))
+	case errors.Is(err, repository.ErrServiceNotFound), errors.Is(err, auth.ErrNotFound):
+		web.NotFound(w)
+	case errors.Is(err, auth.ErrForbidden):
+		web.Forbidden(w)
+	default:
+		web.WriteError(w, err)
+	}
+}
+
+func (h serviceRoutes) publishStart(ctx context.Context, image, ownerID string) error {
 	if h.publisher == nil {
 		return errServiceStartNotWired
 	}
 
-	msg, err := servicestream.NewServiceStartCommand(image, servicestream.NewInstanceID())
+	var msg stream.Message
+	var err error
+	if ownerID == "" {
+		msg, err = servicestream.NewServiceStartCommand(image, servicestream.NewInstanceID())
+	} else {
+		msg, err = servicestream.NewServiceStartForOwner(image, servicestream.NewInstanceID(), ownerID)
+	}
 	if err != nil {
 		return err
 	}
