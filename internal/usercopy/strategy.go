@@ -383,7 +383,10 @@ func VersionImageAmbiguous(name, image string) string {
 // ExecutionBacktestCheckFailed is the sentence when the check that the
 // caller may read the backtest of an execution errored. A denied read is an
 // answer, not this sentence. It surfaces only on the GetExperiment API,
-// which no fbull command calls.
+// which no fbull command calls, so the step is to open the experiment
+// again after checking the environment.
 func ExecutionBacktestCheckFailed(executionID, backtest string) string {
-	return fmt.Sprintf("Couldn't check your access to backtest '%s' for execution %s. %s", backtest, executionID, RetryStep(""))
+	return fmt.Sprintf("Couldn't check your access to backtest '%s' for execution %s. "+
+		"Run `fbenv status` to check that the environment is running, then open the experiment again.",
+		backtest, executionID)
 }
