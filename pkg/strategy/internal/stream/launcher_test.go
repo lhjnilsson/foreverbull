@@ -454,6 +454,28 @@ func TestSessionLauncherServicesUnreachable(t *testing.T) {
 		"`fbull strategy experiment mean-rev --backtest spy` again.")
 }
 
+// A session run with no strategy is a backtest run, not an experiment, so
+// the step does not invent an experiment command and does not say to try
+// again.
+func TestSessionLauncherServicesUnreachableWithoutStrategy(t *testing.T) {
+	t.Parallel()
+
+	store := new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{
+		Name:    "spy",
+		Periods: []*backtestpb.Backtest_Period{spyPeriod()},
+	}, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1"}, nil)
+	eventStream := new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(stream.ErrServicesUnreachable)
+
+	launcher := &ss.SessionLauncher{Store: store, Stream: eventStream}
+	_, err := launcher.Run(context.Background(), ss.RunInput{BacktestName: "spy"})
+	require.EqualError(t, err, "Couldn't run backtest 'spy': foreverbull's services couldn't reach each other. "+
+		"Run `fbenv status` to check that the environment is running, then run the backtest again with the same options.")
+	require.NotContains(t, err.Error(), "try again")
+}
+
 // A session run on a full task queue fails with its own sentence, without the
 // ingest hint, which wouldn't help.
 func TestSessionLauncherQueueFull(t *testing.T) {

@@ -4,7 +4,10 @@
 // user gets a plain cause and the next step.
 package usercopy
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // IssuesURL is where a sentence asks for a report.
 const IssuesURL = "https://github.com/lhjnilsson/foreverbull/issues"
@@ -13,11 +16,12 @@ const IssuesURL = "https://github.com/lhjnilsson/foreverbull/issues"
 const ReportIt = "Please report it at " + IssuesURL + " with this message."
 
 // RetryStep is the step after a fault the environment may have caused:
-// check it, then run command again. With no command, the step is to try
-// again.
+// check it, then run command again. command is that command. An empty or
+// blank command panics: a step that does not name a command is a
+// programmer error, and "try again" is not a step.
 func RetryStep(command string) string {
-	if command == "" {
-		return "Run `fbenv status` to check that the environment is running, then try again."
+	if strings.TrimSpace(command) == "" {
+		panic("RetryStep called with no command")
 	}
 	return fmt.Sprintf("Run `fbenv status` to check that the environment is running, then run `%s` again.", command)
 }
