@@ -493,6 +493,33 @@ if grep -E 'port: 5432|name: postgres' "${service_policy}"; then
   echo "service pods must not reach Postgres" >&2
   exit 1
 fi
+if ! grep -q -- '- Ingress' "${service_policy}"; then
+  echo "service pod NetworkPolicy must set policyTypes Ingress" >&2
+  exit 1
+fi
+ingress_doc="$(awk '
+  /^  ingress:$/ { grab=1 }
+  /^  egress:$/ { grab=0 }
+  grab { print }
+' "${service_policy}")"
+if [[ -z "${ingress_doc}" ]]; then
+  echo "service pods must have an ingress policy" >&2
+  exit 1
+fi
+if ! grep -q 'app.kubernetes.io/name: foreverbull' <<<"${ingress_doc}"; then
+  echo "service pod ingress must allow the broker" >&2
+  exit 1
+fi
+if ! grep -q 'protocol: TCP' <<<"${ingress_doc}" || ! grep -q 'port: 50055' <<<"${ingress_doc}"; then
+  echo "service pod ingress must allow TCP 50055" >&2
+  exit 1
+fi
+ingress_ports="$(grep -c 'port:' <<<"${ingress_doc}" || true)"
+ingress_from="$(grep -c 'from:' <<<"${ingress_doc}" || true)"
+if [[ "${ingress_ports}" != "1" || "${ingress_from}" != "1" ]]; then
+  echo "service pod ingress must allow only TCP 50055 from the broker" >&2
+  exit 1
+fi
 grafana_policy="$(mktemp)"
 awk '
   function flush() {
