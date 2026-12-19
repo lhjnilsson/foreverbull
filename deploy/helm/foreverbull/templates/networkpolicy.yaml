@@ -11,7 +11,17 @@ spec:
       platform: foreverbull
       type: service
   policyTypes:
+    - Ingress
     - Egress
+  # Service pods listen on 50055. Only the broker dials that port.
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: foreverbull
+      ports:
+        - protocol: TCP
+          port: 50055
   egress:
     {{- include "foreverbull.dnsEgress" . | nindent 4 }}
     - to:
