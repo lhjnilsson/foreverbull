@@ -2,6 +2,7 @@ package repository_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -138,6 +139,30 @@ func (test *InstanceTest) TestListByImage() {
 	storedInstances, err := instances.ListByImage(ctx, image)
 	test.Require().NoError(err)
 	test.Len(storedInstances, 1)
+}
+
+func (test *InstanceTest) TestActiveIDsByImageSkipsFinishedInstances() {
+	ctx := context.Background()
+	image := "test_image"
+	other := "other_image"
+	instances := &repository.Instance{Conn: test.conn}
+	_, err := instances.Create(ctx, "running", &image)
+	test.Require().NoError(err)
+	_, err = instances.Create(ctx, "done", &image)
+	test.Require().NoError(err)
+	_, err = instances.Create(ctx, "failed", &image)
+	test.Require().NoError(err)
+	_, err = instances.Create(ctx, "other", &other)
+	test.Require().NoError(err)
+	test.Require().NoError(instances.UpdateStatus(ctx, "done", pb.Instance_Status_COMPLETED, nil))
+	test.Require().NoError(instances.UpdateStatus(ctx, "failed", pb.Instance_Status_ERROR, errors.New("down")))
+
+	ids, err := instances.ActiveIDsByImage(ctx, image)
+	test.Require().NoError(err)
+	test.Equal([]string{"running"}, ids)
+
+	_, err = instances.ActiveIDsByImage(ctx, "  ")
+	test.EqualError(err, "service image is empty")
 }
 
 func (test *InstanceTest) TestInstanceStatusPrimaryKey() {

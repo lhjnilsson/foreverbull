@@ -37,10 +37,17 @@ type ServicePublisher interface {
 	Publish(ctx context.Context, message stream.Message, opts ...stream.PublishOpt) error
 }
 
+// RunningPods counts service pods that are up or starting.
+// A nil count skips the HTTP check. The pod client still refuses the start.
+type RunningPods interface {
+	CountRunning(context.Context) (int, error)
+}
+
 type serviceRoutes struct {
 	store     ServiceStore
 	db        postgres.Query
 	publisher ServicePublisher
+	pods      RunningPods
 }
 
 // RegisterHTTP mounts service reads and create on mux.
@@ -56,6 +63,12 @@ func RegisterHTTPWithAccess(mux *http.ServeMux, store ServiceStore, db postgres.
 	mountServiceHTTP(mux, serviceRoutes{store: store, db: db, publisher: publisher})
 }
 
+// RegisterHTTPWithPods is RegisterHTTPWithAccess plus the running-pod count.
+// The count is checked before a start is queued.
+func RegisterHTTPWithPods(mux *http.ServeMux, store ServiceStore, db postgres.Query, publisher ServicePublisher, pods RunningPods) {
+	mountServiceHTTP(mux, serviceRoutes{store: store, db: db, publisher: publisher, pods: pods})
+}
+
 func mountServiceHTTP(mux *http.ServeMux, routes serviceRoutes) {
 	if mux == nil || routes.store == nil {
 		return
@@ -63,6 +76,7 @@ func mountServiceHTTP(mux *http.ServeMux, routes serviceRoutes) {
 	mux.HandleFunc("GET /api/services", routes.serve)
 	mux.HandleFunc("POST /api/services", routes.create)
 	mux.HandleFunc("POST /api/services/refresh", routes.refresh)
+	mux.HandleFunc("POST /api/services/stop", routes.stop)
 }
 
 type serviceCreateBody struct {
@@ -81,6 +95,9 @@ func (h serviceRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.acceptImage(w, image) {
+		return
+	}
+	if !h.admitPod(w, r, image) {
 		return
 	}
 	if environment.GetAuthEnabled() {
@@ -130,6 +147,9 @@ func (h serviceRoutes) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.acceptRefreshImage(w, image) {
+		return
+	}
+	if !h.admitPod(w, r, image) {
 		return
 	}
 	claimer, ok := h.store.(refreshClaimer)
@@ -282,12 +302,40 @@ func (h serviceRoutes) acceptRefreshImage(w http.ResponseWriter, image string) b
 	return true
 }
 
+// admitPod refuses a start when the running-pod count is already at the
+// limit, or when the count cannot be read. A nil counter leaves the check
+// to the pod client, which still refuses before it creates a pod.
+func (h serviceRoutes) admitPod(w http.ResponseWriter, r *http.Request, image string) bool {
+	if h.pods == nil {
+		return true
+	}
+	limit, err := environment.GetServicePodMaxRunning()
+	if err != nil {
+		log.Error().Err(err).Str("image", image).Msg("service pod limit is not configured")
+		web.ServerSentence(w, usercopy.ServicePodCapInvalid(image, environment.ServicePodMaxRunningMax))
+		return false
+	}
+	running, err := h.pods.CountRunning(r.Context())
+	if err != nil {
+		log.Error().Err(err).Str("image", image).Msg("service pods were not counted")
+		web.ServerSentence(w, usercopy.ServicePodsUncounted(image))
+		return false
+	}
+	if running >= limit {
+		web.Conflict(w, usercopy.ServicePodsAtCap(image, limit))
+		return false
+	}
+	return true
+}
+
 // refreshRestoreWait is how long a failed queue may take to put the row
 // back to READY. The request may already be canceled, so this wait does
 // not use that context.
 const refreshRestoreWait = 30 * time.Second
 
 var errServiceStartNotWired = errors.New("service start is not configured")
+
+var errServiceStopNotWired = errors.New("service stop is not configured")
 
 // queueStart publishes the start. The response is the sentence. The log
 // keeps the cause, including both failures when the row cannot be removed.
@@ -338,6 +386,9 @@ type interviewClaimer interface {
 }
 
 func (h serviceRoutes) registerAgain(w http.ResponseWriter, r *http.Request, image, ownerID string) {
+	if !h.admitPod(w, r, image) {
+		return
+	}
 	claimer, ok := h.store.(interviewClaimer)
 	if !ok {
 		web.WriteError(w, errors.New("service store cannot register again"))
@@ -496,6 +547,189 @@ func (h serviceRoutes) oneOwned(w http.ResponseWriter, r *http.Request, image st
 		return
 	}
 	web.WriteMessage(w, item)
+}
+
+// stop queues service.instance.stop for each running instance of the image.
+// The account check is before the body, the same way a refresh is.
+func (h serviceRoutes) stop(w http.ResponseWriter, r *http.Request) {
+	ownerID := ""
+	if environment.GetAuthEnabled() {
+		account, ok := h.account(w, r)
+		if !ok {
+			return
+		}
+		if err := auth.MayCreate(account); err != nil {
+			auth.WriteHTTP(w, err)
+			return
+		}
+		ownerID = account.ID
+	}
+	var body serviceCreateBody
+	if err := web.ReadJSON(r, &body); err != nil {
+		web.BadRequest(w)
+		return
+	}
+	image := strings.TrimSpace(body.Image)
+	if image == "" {
+		web.BadRequestSentence(w, usercopy.ServiceStopImageInvalid())
+		return
+	}
+	if !h.acceptStopImage(w, image) {
+		return
+	}
+	item, err := h.loadForStop(r.Context(), ownerID, image)
+	if err != nil {
+		h.writeStopLookup(w, image, err)
+		return
+	}
+	if item == nil {
+		web.NotFound(w)
+		return
+	}
+	ids, err := h.runningInstances(r.Context(), ownerID, image)
+	if err != nil {
+		h.writeStopList(w, image, err)
+		return
+	}
+	ids, err = normalizeStopIDs(ids)
+	if err != nil {
+		log.Error().Err(err).Str("image", image).Msg("service stop ids are not usable")
+		web.ServerSentence(w, usercopy.ServiceStopNotWired(image))
+		return
+	}
+	if len(ids) == 0 {
+		web.Conflict(w, usercopy.ServiceNotRunning(image))
+		return
+	}
+	if err = h.publishStops(r.Context(), ids); err != nil {
+		log.Error().Err(err).Str("image", image).Msg("service stop was not queued")
+		sentence := usercopy.ServiceStopNotQueued(image)
+		if errors.Is(err, errServiceStopNotWired) {
+			sentence = usercopy.ServiceStopNotWired(image)
+		}
+		web.ServerSentence(w, sentence)
+		return
+	}
+	web.WriteMessage(w, item)
+}
+
+// acceptStopImage applies the reference checks. A refusal writes the
+// response. Starting services can be off: a pod from before that may still be up.
+func (h serviceRoutes) acceptStopImage(w http.ResponseWriter, image string) bool {
+	if imageHasUserinfo(image) {
+		web.BadRequestSentence(w, usercopy.ServiceStopImageHasCredentials())
+		return false
+	}
+	if !validImageReference(image) {
+		web.BadRequestSentence(w, usercopy.ServiceStopImageInvalid())
+		return false
+	}
+	return true
+}
+
+func (h serviceRoutes) loadForStop(ctx context.Context, ownerID, image string) (*pb.Service, error) {
+	if ownerID == "" {
+		return h.store.Get(ctx, image)
+	}
+	type ownedReader interface {
+		GetOwned(context.Context, string, string) (*pb.Service, error)
+	}
+	owned, ok := h.store.(ownedReader)
+	if !ok {
+		if h.db == nil {
+			return nil, errServiceStopNotWired
+		}
+		owned = &repository.Service{Conn: h.db}
+	}
+	return owned.GetOwned(ctx, ownerID, image)
+}
+
+func (h serviceRoutes) writeStopLookup(w http.ResponseWriter, image string, err error) {
+	switch {
+	case errors.Is(err, errServiceStopNotWired):
+		web.ServerSentence(w, usercopy.ServiceStopNotWired(image))
+	case IsNotFound(err), errors.Is(err, auth.ErrNotFound):
+		web.NotFound(w)
+	case errors.Is(err, auth.ErrForbidden):
+		web.Forbidden(w)
+	default:
+		log.Error().Err(err).Str("image", image).Msg("service stop could not read the service")
+		web.WriteError(w, err)
+	}
+}
+
+func (h serviceRoutes) runningInstances(ctx context.Context, ownerID, image string) ([]string, error) {
+	if ownerID != "" {
+		if lister, ok := h.store.(interface {
+			ActiveOwnedInstanceIDs(context.Context, string, string) ([]string, error)
+		}); ok {
+			return lister.ActiveOwnedInstanceIDs(ctx, ownerID, image)
+		}
+		if h.db == nil {
+			return nil, errServiceStopNotWired
+		}
+		return (&repository.Instance{Conn: h.db}).ActiveIDsByOwner(ctx, ownerID, image)
+	}
+	if lister, ok := h.store.(interface {
+		ActiveInstanceIDs(context.Context, string) ([]string, error)
+	}); ok {
+		return lister.ActiveInstanceIDs(ctx, image)
+	}
+	if h.db == nil {
+		return nil, errServiceStopNotWired
+	}
+	return (&repository.Instance{Conn: h.db}).ActiveIDsByImage(ctx, image)
+}
+
+func (h serviceRoutes) writeStopList(w http.ResponseWriter, image string, err error) {
+	switch {
+	case errors.Is(err, errServiceStopNotWired):
+		web.ServerSentence(w, usercopy.ServiceStopNotWired(image))
+	case errors.Is(err, repository.ErrTooManyActiveInstances):
+		log.Error().Err(err).Str("image", image).Msg("service stop list was too long")
+		web.ServerSentence(w, usercopy.ServiceStopTooMany(image))
+	default:
+		log.Error().Err(err).Str("image", image).Msg("service stop could not list instances")
+		web.ServerSentence(w, usercopy.ServiceStopUnlisted(image))
+	}
+}
+
+func normalizeStopIDs(ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil, errors.New("instance id is empty")
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func (h serviceRoutes) publishStops(ctx context.Context, ids []string) error {
+	if h.publisher == nil {
+		return errServiceStopNotWired
+	}
+	var errs []error
+	for _, id := range ids {
+		msg, err := servicestream.NewInstanceStopCommand(id)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err = h.publisher.Publish(ctx, msg); err != nil {
+			errs = append(errs, fmt.Errorf("error publishing instance stop: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (h serviceRoutes) account(w http.ResponseWriter, r *http.Request) (auth.Account, bool) {

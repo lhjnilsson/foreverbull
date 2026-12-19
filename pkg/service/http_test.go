@@ -49,6 +49,10 @@ type fakeServices struct {
 	refreshed     int
 	refreshOwner  string
 	restoredReady string
+	activeIDs     []string
+	ownedActive   []string
+	activeErr     error
+	ownedErr      error
 }
 
 func (f *fakeServices) List(context.Context) ([]*pb.Service, error) {
@@ -151,6 +155,37 @@ func (f *fakeServices) RestoreOwnedReady(ctx context.Context, ownerID, image str
 	}
 	f.restoredReady = ownerID + " " + image
 	return nil
+}
+
+func (f *fakeServices) ActiveInstanceIDs(context.Context, string) ([]string, error) {
+	if f.activeErr != nil {
+		return nil, f.activeErr
+	}
+	return f.activeIDs, nil
+}
+
+func (f *fakeServices) ActiveOwnedInstanceIDs(_ context.Context, ownerID, image string) ([]string, error) {
+	f.owner = ownerID
+	f.got = image
+	if f.activeErr != nil {
+		return nil, f.activeErr
+	}
+	if ownerID != "owner-1" {
+		return nil, repository.ErrServiceNotFound
+	}
+	return f.ownedActive, nil
+}
+
+func (f *fakeServices) GetOwned(_ context.Context, ownerID, image string) (*pb.Service, error) {
+	f.owner = ownerID
+	f.got = image
+	if f.ownedErr != nil {
+		return nil, f.ownedErr
+	}
+	if ownerID != "owner-1" {
+		return nil, repository.ErrServiceNotFound
+	}
+	return f.Get(context.Background(), image)
 }
 
 func (f *fakeServices) Delete(_ context.Context, image string) error {

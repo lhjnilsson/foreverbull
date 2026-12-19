@@ -103,6 +103,26 @@ This broker isn't set up to start services, so the service for image '<image>' w
 
 On local Kind the page is [http://localhost:8080](http://localhost:8080). Open Services, choose New service, enter the image, and press `Register this image.` The status goes to `INTERVIEW`, then `READY` or `ERROR`. The check takes up to about 30 seconds after the image starts. The page shows the reason on `ERROR`.
 
+`fbull service stop <image>` stops that image's running service. The service stays registered, with the algorithm it already has. A service that isn't running is left as it is:
+
+```text
+'<image>' isn't running, so it wasn't stopped. A READY or ERROR service only runs during a check or strategy run. If a check is in progress, the Services page shows INTERVIEW.
+```
+
+From `client/`:
+
+```bash
+uv run fbull service stop lhjnilsson/my-algo:local
+```
+
+A queued stop prints: `Stopping '<image>'. The service stays registered, with the algorithm it already has.`
+
+foreverbull runs at most 8 service pods at once unless `broker.services.maxRunning` sets another whole number from 1 to 64. Register and refresh both refuse when that many are already up:
+
+```text
+foreverbull is already running its limit of 8 services, so the service for image '<image>' wasn't started. Stop one you aren't using with `fbull service stop <image>`, or wait until a running check or strategy run finishes, then start the service again.
+```
+
 Register the image on that page and wait until it shows `READY`. `fbull strategy version add` for an image that is not registered says:
 
 ```text

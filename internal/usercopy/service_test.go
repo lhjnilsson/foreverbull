@@ -281,6 +281,57 @@ func TestAlgorithmLimitSentencesClipNamesPastFortyCharacters(t *testing.T) {
 	)
 }
 
+func TestServiceStopSentences(t *testing.T) {
+	const image = "ghcr.io/acme/algo:local"
+	require.Equal(t,
+		"The image reference isn't valid, so nothing was stopped. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then run `fbull service stop` again.",
+		usercopy.ServiceStopImageInvalid(),
+	)
+	credentials := usercopy.ServiceStopImageHasCredentials()
+	require.Equal(t,
+		"The image reference has a username or password in it, so nothing was stopped. Remove them and use the plain image name, for example ghcr.io/lhjnilsson/zipline:local. A private registry's credentials belong in the cluster's registry setup, not in the image name. Then run `fbull service stop` again.",
+		credentials,
+	)
+	require.NotContains(t, credentials, "user:secret")
+	require.Equal(t,
+		"'"+image+"' isn't running, so it wasn't stopped. A READY or ERROR service only runs during a check or strategy run. If a check is in progress, the Services page shows INTERVIEW.",
+		usercopy.ServiceNotRunning(image),
+	)
+	require.Equal(t,
+		"Couldn't tell whether '"+image+"' is running, so it wasn't stopped. Check that foreverbull is running (for a local install, run `fbenv status`), then run `fbull service stop "+image+"` again.",
+		usercopy.ServiceStopUnlisted(image),
+	)
+	require.Equal(t,
+		"'"+image+"' has too many running instances to stop in one request, so none were stopped. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ServiceStopTooMany(image),
+	)
+	require.Equal(t,
+		"Couldn't queue the stop for '"+image+"', so it may still be running. Check that foreverbull is running (for a local install, run `fbenv status`), then run `fbull service stop "+image+"` again.",
+		usercopy.ServiceStopNotQueued(image),
+	)
+	require.Equal(t,
+		"foreverbull can't stop services because of an internal problem, so '"+image+"' wasn't stopped. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ServiceStopNotWired(image),
+	)
+}
+
+func TestServicePodCapSentences(t *testing.T) {
+	const image = "ghcr.io/acme/algo:local"
+	require.Equal(t, "broker.services.maxRunning", usercopy.ServicePodMaxHelmKey)
+	require.Equal(t,
+		"foreverbull is already running its limit of 8 services, so the service for image 'ghcr.io/acme/algo:local' wasn't started. Stop one you aren't using with `fbull service stop <image>`, or wait until a running check or strategy run finishes, then start the service again.",
+		usercopy.ServicePodsAtCap(image, 8),
+	)
+	require.Equal(t,
+		"Couldn't tell how many services are already running, so the service for image 'ghcr.io/acme/algo:local' wasn't started. Check that foreverbull is running (for a local install, run `fbenv status`), then start the service again.",
+		usercopy.ServicePodsUncounted(image),
+	)
+	require.Equal(t,
+		"foreverbull's limit on running services isn't a whole number from 1 to 64, so the service for image 'ghcr.io/acme/algo:local' wasn't started. Set `broker.services.maxRunning` to a number in that range and upgrade the release, then start the service again.",
+		usercopy.ServicePodCapInvalid(image, 64),
+	)
+}
+
 func TestServiceImageHasCredentialsDoesNotEchoTheReference(t *testing.T) {
 	sentence := usercopy.ServiceImageHasCredentials()
 	require.Equal(t,

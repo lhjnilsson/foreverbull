@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +12,15 @@ import (
 	internal_pb "github.com/lhjnilsson/foreverbull/pkg/pb"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 )
+
+// activeInstanceReadCap is how many running instances one stop may list.
+// The query asks for one more. That extra row means the list is incomplete,
+// and the caller stops none of them.
+const activeInstanceReadCap = 256
+
+// ErrTooManyActiveInstances is a running-instance list that did not fit
+// in activeInstanceReadCap. The ids are not returned.
+var ErrTooManyActiveInstances = errors.New("too many running instances")
 
 // instanceStatusNotify writes one history row and omits id so the identity value is generated.
 const instanceStatusNotify = `CREATE OR REPLACE FUNCTION notify_service_instance_status() RETURNS TRIGGER AS $$
@@ -109,15 +119,98 @@ type Instance struct {
 }
 
 func (db *Instance) Create(ctx context.Context, instanceID string, image *string) (*pb.Instance, error) {
-	_, err := db.Conn.Exec(ctx,
-		`INSERT INTO service_instance (id, image) VALUES ($1, $2)`,
-		instanceID, image,
-	)
+	return db.insert(ctx, instanceID, image, "")
+}
+
+// CreateForService is Create that records the owned service row.
+// service_id is the service primary key from the auth migration. An empty
+// id inserts the row the same way Create does, which is the path while
+// authentication is off and that column is absent.
+func (db *Instance) CreateForService(ctx context.Context, instanceID string, image *string, serviceID string) (*pb.Instance, error) {
+	return db.insert(ctx, instanceID, image, strings.TrimSpace(serviceID))
+}
+
+func (db *Instance) insert(ctx context.Context, instanceID string, image *string, serviceID string) (*pb.Instance, error) {
+	var err error
+	if serviceID == "" {
+		_, err = db.Conn.Exec(ctx,
+			`INSERT INTO service_instance (id, image) VALUES ($1, $2)`,
+			instanceID, image,
+		)
+	} else {
+		_, err = db.Conn.Exec(ctx,
+			`INSERT INTO service_instance (id, image, service_id) VALUES ($1, $2, $3)`,
+			instanceID, image, serviceID,
+		)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("error creating instance: %w", err)
 	}
 
 	return db.Get(ctx, instanceID)
+}
+
+// ActiveIDsByImage returns instances of image whose status is not completed
+// or error, in id order. A missing pod is not known here: the status column
+// is what a stop writes when the pod is gone.
+func (db *Instance) ActiveIDsByImage(ctx context.Context, image string) ([]string, error) {
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return nil, errors.New("service image is empty")
+	}
+	return db.readActiveIDs(ctx, `
+		SELECT id
+		FROM service_instance
+		WHERE image = $1 AND status <> $2 AND status <> $3
+		ORDER BY id
+		LIMIT $4`,
+		image, pb.Instance_Status_COMPLETED, pb.Instance_Status_ERROR, activeInstanceReadCap+1)
+}
+
+// ActiveIDsByOwner is ActiveIDsByImage for one account's service row.
+// service_id is that row. Another owner's instance of the same image is left out.
+func (db *Instance) ActiveIDsByOwner(ctx context.Context, ownerID, image string) ([]string, error) {
+	ownerID = strings.TrimSpace(ownerID)
+	image = strings.TrimSpace(image)
+	if ownerID == "" {
+		return nil, errors.New("account id is empty")
+	}
+	if image == "" {
+		return nil, errors.New("service image is empty")
+	}
+	return db.readActiveIDs(ctx, `
+		SELECT instance.id
+		FROM service_instance AS instance
+		INNER JOIN service ON service.id = instance.service_id
+		WHERE service.owner_id = $1 AND service.image = $2
+		  AND instance.status <> $3 AND instance.status <> $4
+		ORDER BY instance.id
+		LIMIT $5`,
+		ownerID, image, pb.Instance_Status_COMPLETED, pb.Instance_Status_ERROR, activeInstanceReadCap+1)
+}
+
+func (db *Instance) readActiveIDs(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := db.Conn.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("error listing running instances: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("error scanning instance: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read instances: %w", err)
+	}
+	if len(ids) > activeInstanceReadCap {
+		return nil, ErrTooManyActiveInstances
+	}
+	return ids, nil
 }
 
 func (db *Instance) Get(ctx context.Context, instanceID string) (*pb.Instance, error) {

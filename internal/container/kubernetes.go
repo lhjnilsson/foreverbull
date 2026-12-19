@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
@@ -59,6 +60,9 @@ type engine struct {
 	serviceAccount string
 	ownerName      string
 	ownerUID       types.UID
+	// startMu keeps a count and the create that follows it one step, so two
+	// starts in this process cannot both pass the cap.
+	startMu sync.Mutex
 }
 
 type container struct {
@@ -429,6 +433,21 @@ func (e *engine) Start(ctx context.Context, image, name string) (Container, erro
 		return nil, fmt.Errorf("name is empty")
 	}
 
+	e.startMu.Lock()
+	defer e.startMu.Unlock()
+
+	limit, err := environment.GetServicePodMaxRunning()
+	if err != nil {
+		return nil, err
+	}
+	running, err := e.countServicePods(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	if running >= limit {
+		return nil, &PodCapError{Running: running, Limit: limit}
+	}
+
 	pod := e.newServicePod(image, name, ohlcProviderFromContext(ctx))
 
 	created, err := e.client.CoreV1().Pods(e.namespace).Create(ctx, pod, metav1.CreateOptions{})
@@ -437,6 +456,73 @@ func (e *engine) Start(ctx context.Context, image, name string) (Container, erro
 	}
 
 	return e.wrap(created), nil
+}
+
+// CountRunning reports service pods that are up or still starting.
+// A succeeded or failed pod does not count. The lock is the same one Start
+// holds across the count and the create.
+func (e *engine) CountRunning(ctx context.Context) (int, error) {
+	e.startMu.Lock()
+	defer e.startMu.Unlock()
+	return e.countServicePods(ctx, 0)
+}
+
+const (
+	servicePodListLimit = 128
+	servicePodListPages = 8
+)
+
+// countServicePods lists service pods. stopAt above zero returns once that
+// many occupy a slot, which is enough to refuse a start. A list that does
+// not finish is an error: guessing under the cap would start another pod.
+func (e *engine) countServicePods(ctx context.Context, stopAt int) (int, error) {
+	selector := labels.Set{
+		LabelPlatform: LabelPlatformValue,
+		LabelType:     LabelTypeService,
+	}.String()
+	pods := e.client.CoreV1().Pods(e.namespace)
+	var n int
+	var cont string
+	for page := 0; page < servicePodListPages; page++ {
+		list, err := pods.List(ctx, metav1.ListOptions{
+			LabelSelector: selector,
+			Limit:         servicePodListLimit,
+			Continue:      cont,
+		})
+		if err != nil {
+			return 0, &PodCountError{Err: fmt.Errorf("error listing service pods: %w", err)}
+		}
+		for i := range list.Items {
+			if servicePodOccupiesSlot(&list.Items[i]) {
+				n++
+			}
+		}
+		if stopAt > 0 && n >= stopAt {
+			return n, nil
+		}
+		if list.Continue == "" {
+			return n, nil
+		}
+		cont = list.Continue
+	}
+	return 0, &PodCountError{Err: fmt.Errorf("service pod list did not finish")}
+}
+
+// servicePodOccupiesSlot is a service pod that is not finished. Pending,
+// running, and a pod that is still being deleted all count. Succeeded and
+// Failed do not.
+func servicePodOccupiesSlot(pod *corev1.Pod) bool {
+	if !isServicePod(pod) {
+		return false
+	}
+	switch pod.Status.Phase {
+	case corev1.PodSucceeded, corev1.PodFailed:
+		return false
+	case corev1.PodPending, corev1.PodRunning, corev1.PodUnknown:
+		return true
+	default:
+		return true
+	}
 }
 
 func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {

@@ -129,7 +129,20 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 
 	instances := repository.Instance{Conn: postgres}
 
-	_, err = instances.Create(ctx, command.InstanceID, &command.Image)
+	serviceID := ""
+	if ownerID != "" {
+		// The pod name is the instance id. The service row's id is what a
+		// later stop uses to tell this account's pod from another owner's.
+		serviceID, err = services.OwnedID(ctx, ownerID, command.Image)
+		if err != nil {
+			return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
+		}
+	}
+	if serviceID == "" {
+		_, err = instances.Create(ctx, command.InstanceID, &command.Image)
+	} else {
+		_, err = instances.CreateForService(ctx, command.InstanceID, &command.Image, serviceID)
+	}
 	if err != nil {
 		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
 	}
@@ -194,9 +207,15 @@ func failServiceStart(ctx context.Context, services repository.Service, runtime 
 	text := usercopy.ServiceStartInternal(image)
 	var pull *container.ImagePullError
 	var waiting *container.NotRunningError
+	var capped *container.PodCapError
+	var uncounted *container.PodCountError
 	switch {
 	case errors.Is(cause, errServicesStartDisabled):
 		text = usercopy.ServiceStartDisabledAfterRegister(image)
+	case errors.As(cause, &capped):
+		text = usercopy.ServicePodsAtCap(image, capped.Limit)
+	case errors.As(cause, &uncounted):
+		text = usercopy.ServicePodsUncounted(image)
 	case errors.As(cause, &pull):
 		text = usercopy.ServiceImagePull(image)
 	case errors.As(cause, &waiting):

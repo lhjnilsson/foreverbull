@@ -85,6 +85,12 @@ Optional Secret `foreverbull-trading` key `profiles.yaml` is mounted at `/etc/fo
 The broker creates one pod per registered service. The chart does not list
 those pods. It does set the account, the limits, and the DNS they may use.
 
+`broker.services.maxRunning` is how many of those pods may be running or
+starting at once (`SERVICE_POD_MAX_RUNNING`, default 8). A value outside
+1–64 fails `helm template`. `POST /api/services` and a refresh refuse with
+409 when the count is already there. `fbull service stop <image>` removes
+a running pod for that image.
+
 `broker.services.resources` is the request and limit (`100m` / `256Mi`
 request, `1` CPU, `1Gi` memory, `1Gi` ephemeral storage). A value that is
 not a Kubernetes quantity, or a limit below its request, fails `helm template`.
