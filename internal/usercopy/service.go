@@ -262,3 +262,42 @@ func ServiceRefreshNotWired(image string) string {
 func ServiceBeingChecked(image string) string {
 	return "'" + image + "' is still being checked, so it wasn't registered again. The check takes up to about 30 seconds after the image starts. Wait until the Services page shows it as READY or ERROR. Use it if it's READY. If it's in ERROR, read the reason there and register it again."
 }
+
+// ServiceStopImageInvalid is the 400 text when a stop image is not a reference.
+// It takes no reference: the submitted string is not repeated.
+func ServiceStopImageInvalid() string {
+	return "The image reference isn't valid, so nothing was stopped. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then run `fbull service stop` again."
+}
+
+// ServiceStopImageHasCredentials is the 400 text when a stop image carries
+// a username or password. It does not repeat that string.
+func ServiceStopImageHasCredentials() string {
+	return "The image reference has a username or password in it, so nothing was stopped. Remove them and use the plain image name, for example ghcr.io/lhjnilsson/zipline:local. A private registry's credentials belong in the cluster's registry setup, not in the image name. Then run `fbull service stop` again."
+}
+
+// ServiceNotRunning is the 409 text when the image has no pod to stop.
+func ServiceNotRunning(image string) string {
+	return "'" + image + "' isn't running, so it wasn't stopped. A READY or ERROR service only runs during a check or strategy run. If a check is in progress, the Services page shows INTERVIEW."
+}
+
+// ServiceStopUnlisted is the 500 text when the broker could not tell which pods are running.
+func ServiceStopUnlisted(image string) string {
+	return "Couldn't tell whether '" + image + "' is running, so it wasn't stopped. Check that foreverbull is running (for a local install, run `fbenv status`), then run `fbull service stop " + image + "` again."
+}
+
+// ServiceStopTooMany is the 500 text when one image has more running pods than one stop can list.
+// Nothing is queued: a partial stop would leave the rest running and report success.
+func ServiceStopTooMany(image string) string {
+	return "'" + image + "' has too many running instances to stop in one request, so none were stopped. " + ReportIt
+}
+
+// ServiceStopNotQueued is the 500 text when the stop could not be queued.
+// A pod that was already queued may still finish stopping.
+func ServiceStopNotQueued(image string) string {
+	return "Couldn't queue the stop for '" + image + "', so it may still be running. Check that foreverbull is running (for a local install, run `fbenv status`), then run `fbull service stop " + image + "` again."
+}
+
+// ServiceStopNotWired is the 500 text when the broker has no way to queue a stop.
+func ServiceStopNotWired(image string) string {
+	return "foreverbull can't stop services because of an internal problem, so '" + image + "' wasn't stopped. " + ReportIt
+}

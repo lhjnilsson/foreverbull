@@ -281,6 +281,40 @@ func TestAlgorithmLimitSentencesClipNamesPastFortyCharacters(t *testing.T) {
 	)
 }
 
+func TestServiceStopSentences(t *testing.T) {
+	const image = "ghcr.io/acme/algo:local"
+	require.Equal(t,
+		"The image reference isn't valid, so nothing was stopped. Use the form registry/name:tag, for example ghcr.io/lhjnilsson/zipline:local, then run `fbull service stop` again.",
+		usercopy.ServiceStopImageInvalid(),
+	)
+	credentials := usercopy.ServiceStopImageHasCredentials()
+	require.Equal(t,
+		"The image reference has a username or password in it, so nothing was stopped. Remove them and use the plain image name, for example ghcr.io/lhjnilsson/zipline:local. A private registry's credentials belong in the cluster's registry setup, not in the image name. Then run `fbull service stop` again.",
+		credentials,
+	)
+	require.NotContains(t, credentials, "user:secret")
+	require.Equal(t,
+		"'"+image+"' isn't running, so it wasn't stopped. A READY or ERROR service only runs during a check or strategy run. If a check is in progress, the Services page shows INTERVIEW.",
+		usercopy.ServiceNotRunning(image),
+	)
+	require.Equal(t,
+		"Couldn't tell whether '"+image+"' is running, so it wasn't stopped. Check that foreverbull is running (for a local install, run `fbenv status`), then run `fbull service stop "+image+"` again.",
+		usercopy.ServiceStopUnlisted(image),
+	)
+	require.Equal(t,
+		"'"+image+"' has too many running instances to stop in one request, so none were stopped. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ServiceStopTooMany(image),
+	)
+	require.Equal(t,
+		"Couldn't queue the stop for '"+image+"', so it may still be running. Check that foreverbull is running (for a local install, run `fbenv status`), then run `fbull service stop "+image+"` again.",
+		usercopy.ServiceStopNotQueued(image),
+	)
+	require.Equal(t,
+		"foreverbull can't stop services because of an internal problem, so '"+image+"' wasn't stopped. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.ServiceStopNotWired(image),
+	)
+}
+
 func TestServiceImageHasCredentialsDoesNotEchoTheReference(t *testing.T) {
 	sentence := usercopy.ServiceImageHasCredentials()
 	require.Equal(t,

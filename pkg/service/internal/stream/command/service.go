@@ -129,7 +129,20 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 
 	instances := repository.Instance{Conn: postgres}
 
-	_, err = instances.Create(ctx, command.InstanceID, &command.Image)
+	serviceID := ""
+	if ownerID != "" {
+		// The pod name is the instance id. The service row's id is what a
+		// later stop uses to tell this account's pod from another owner's.
+		serviceID, err = services.OwnedID(ctx, ownerID, command.Image)
+		if err != nil {
+			return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
+		}
+	}
+	if serviceID == "" {
+		_, err = instances.Create(ctx, command.InstanceID, &command.Image)
+	} else {
+		_, err = instances.CreateForService(ctx, command.InstanceID, &command.Image, serviceID)
+	}
 	if err != nil {
 		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, true, err)
 	}
