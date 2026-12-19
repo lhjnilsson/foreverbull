@@ -1,4 +1,16 @@
-.venv
-**/__pycache__
-rendered
-**/.pytest_cache
+# Allowlist for images whose context is this directory:
+# service/Dockerfile and zipline/Dockerfile.
+# A directory has to be named before a file inside it. Naming the
+# directory keeps its other files, so those files are dropped again.
+*
+!service
+service/**
+!service/algorithm.py
+!zipline
+zipline/**
+!zipline/src
+!zipline/src/**
+!dist
+dist/**
+!dist/foreverbull-0.*-py3-none-any.whl
+!foreverbull-0.*-py3-none-any.whl
