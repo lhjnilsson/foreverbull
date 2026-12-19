@@ -79,6 +79,14 @@ const (
 	ServicesStartEnabled        = "SERVICES_START_ENABLED"
 	ServicesStartEnabledDefault = "false"
 
+	// ServicePodMaxRunning is how many service pods may be running or
+	// starting at once. Empty is the default. A value that is not a whole
+	// number from 1 to ServicePodMaxRunningMax stops startup.
+	// Helm broker.services.maxRunning uses the same ceiling.
+	ServicePodMaxRunning        = "SERVICE_POD_MAX_RUNNING"
+	ServicePodMaxRunningDefault = "8"
+	ServicePodMaxRunningMax     = 64
+
 	// PodName and PodUID identify the broker Pod. Service pods take an
 	// ownerReference when both are set. Exactly one set stops NewEngine.
 	PodName = "POD_NAME"
@@ -191,6 +199,7 @@ var envVars = []envVar{ //nolint: gochecknoglobals
 	{FinanceTaskTimeLimit, func() (string, error) { return FinanceTaskTimeLimitDefault, nil }},
 	{TradingEnabled, func() (string, error) { return TradingEnabledDefault, nil }},
 	{ServicesStartEnabled, func() (string, error) { return ServicesStartEnabledDefault, nil }},
+	{ServicePodMaxRunning, func() (string, error) { return ServicePodMaxRunningDefault, nil }},
 	{ServicePodCPURequest, func() (string, error) { return ServicePodCPURequestDefault, nil }},
 	{ServicePodMemoryRequest, func() (string, error) { return ServicePodMemoryRequestDefault, nil }},
 	{ServicePodCPULimit, func() (string, error) { return ServicePodCPULimitDefault, nil }},
@@ -309,6 +318,10 @@ func validate(required []string) error {
 	}
 
 	if _, err := GetFinanceTaskTimeLimit(); err != nil {
+		errs = append(errs, err)
+	}
+
+	if _, err := GetServicePodMaxRunning(); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -671,6 +684,32 @@ func GetTradingEnabled() bool {
 // An empty value is false.
 func GetServicesStartEnabled() bool {
 	return mustBool(ServicesStartEnabled)
+}
+
+// GetServicePodMaxRunning reads SERVICE_POD_MAX_RUNNING. Unset is the
+// default. A value that is not a whole number from 1 to
+// ServicePodMaxRunningMax is an error that names the variable.
+func GetServicePodMaxRunning() (int, error) {
+	raw := os.Getenv(ServicePodMaxRunning)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if raw != "" {
+			return 0, fmt.Errorf("%s=%q is not a whole number; set it to a value from 1 to %d", ServicePodMaxRunning, raw, ServicePodMaxRunningMax)
+		}
+		trimmed = ServicePodMaxRunningDefault
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || strconv.Itoa(n) != trimmed {
+		shown := raw
+		if strings.TrimSpace(raw) == "" {
+			shown = ServicePodMaxRunningDefault
+		}
+		return 0, fmt.Errorf("%s=%q is not a whole number; set it to a value from 1 to %d", ServicePodMaxRunning, shown, ServicePodMaxRunningMax)
+	}
+	if n < 1 || n > ServicePodMaxRunningMax {
+		return 0, fmt.Errorf("%s=%d is outside 1-%d; set it to a value in that range", ServicePodMaxRunning, n, ServicePodMaxRunningMax)
+	}
+	return n, nil
 }
 
 func GetTradingProfilesFile() string {

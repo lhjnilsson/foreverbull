@@ -813,6 +813,89 @@ func TestStartRejectsEmptyImageAndName(t *testing.T) {
 	require.Contains(t, err.Error(), "name is empty")
 }
 
+func TestStartRefusesAtTheCapAndAllowsAgainAfterRemove(t *testing.T) {
+	eng := testEngine(t)
+	t.Setenv(environment.ServicePodMaxRunning, "1")
+
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.NoError(t, err)
+
+	_, err = eng.Start(context.Background(), "img:tag", "worker-2")
+	var capped *PodCapError
+	require.ErrorAs(t, err, &capped)
+	require.Equal(t, 1, capped.Limit)
+	require.GreaterOrEqual(t, capped.Running, 1)
+
+	_, err = eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-2", metav1.GetOptions{},
+	)
+	require.True(t, apierrors.IsNotFound(err))
+
+	require.NoError(t, eng.Remove(context.Background(), "worker-1"))
+	_, err = eng.Start(context.Background(), "img:tag", "worker-2")
+	require.NoError(t, err)
+}
+
+func TestStartIgnoresAFinishedServicePod(t *testing.T) {
+	failed := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "dead",
+			Namespace: testNamespace,
+			Labels:    workerLabels("dead"),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+	eng := testEngine(t, failed)
+	t.Setenv(environment.ServicePodMaxRunning, "1")
+
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.NoError(t, err)
+}
+
+func TestStartRejectsABadPodCapBeforeCreating(t *testing.T) {
+	eng := testEngine(t)
+	t.Setenv(environment.ServicePodMaxRunning, "nope")
+
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.ErrorContains(t, err, `SERVICE_POD_MAX_RUNNING="nope"`)
+
+	_, err = eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-1", metav1.GetOptions{},
+	)
+	require.True(t, apierrors.IsNotFound(err))
+}
+
+func TestCountRunningMatchesPodsThatOccupyASlot(t *testing.T) {
+	running := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "up",
+			Namespace: testNamespace,
+			Labels:    workerLabels("up"),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	pending := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "soon",
+			Namespace: testNamespace,
+			Labels:    workerLabels("soon"),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	done := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "done",
+			Namespace: testNamespace,
+			Labels:    workerLabels("done"),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+	eng := testEngine(t, running, pending, done)
+	n, err := eng.(*engine).CountRunning(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+}
+
 func TestStartDoesNotMountDockerSock(t *testing.T) {
 	eng := testEngine(t)
 	_, err := eng.Start(context.Background(), "lhjnilsson/strategy:local", "worker-1")

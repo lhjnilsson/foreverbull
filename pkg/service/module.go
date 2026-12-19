@@ -91,13 +91,20 @@ type serviceHTTPParams struct {
 	Mux    *http.ServeMux `optional:"true"`
 	Conn   *pgxpool.Pool
 	Stream stream.Stream
+	Pods   container.Engine `optional:"true"`
 }
 
 // registerServiceHTTP mounts service reads when the HTTP mux is in the process.
 // The image is not a path segment. Module tests without the mux do not listen.
+// A pod client that can count running pods is the HTTP check. The start
+// itself still refuses when that count is missing.
 func registerServiceHTTP(p serviceHTTPParams) {
 	if p.Mux == nil || p.Conn == nil {
 		return
 	}
-	RegisterHTTPWithAccess(p.Mux, NewStore(p.Conn), p.Conn, p.Stream)
+	var pods RunningPods
+	if counter, ok := p.Pods.(RunningPods); ok {
+		pods = counter
+	}
+	RegisterHTTPWithPods(p.Mux, NewStore(p.Conn), p.Conn, p.Stream, pods)
 }

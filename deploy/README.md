@@ -692,6 +692,7 @@ broker:
   services:
     start:
       enabled: false      # SERVICES_START_ENABLED
+    maxRunning: 8         # SERVICE_POD_MAX_RUNNING, whole number from 1 to 64
     resources:
       requests:
         cpu: 100m         # SERVICE_POD_CPU_REQUEST

@@ -2,6 +2,7 @@ package environment
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -426,4 +427,40 @@ func TestDurationText(t *testing.T) {
 	require.Equal(t, "6h", durationText(FinanceTaskTimeLimitMax))
 	require.Equal(t, "90m", durationText(90*time.Minute))
 	require.Equal(t, "1m30s", durationText(90*time.Second))
+}
+
+func TestServicePodMaxRunningDefaultsAndAcceptsTheRange(t *testing.T) {
+	t.Setenv(ServicePodMaxRunning, "")
+	n, err := GetServicePodMaxRunning()
+	require.NoError(t, err)
+	require.Equal(t, 8, n)
+
+	for _, value := range []string{"1", "8", "64", " 8 "} {
+		t.Setenv(ServicePodMaxRunning, value)
+		n, err = GetServicePodMaxRunning()
+		require.NoError(t, err, value)
+		if strings.TrimSpace(value) == "1" {
+			require.Equal(t, 1, n)
+		}
+	}
+	t.Setenv(ServicePodMaxRunning, "64")
+	n, err = GetServicePodMaxRunning()
+	require.NoError(t, err)
+	require.Equal(t, ServicePodMaxRunningMax, n)
+}
+
+func TestSetupRejectsAnInvalidServicePodCap(t *testing.T) {
+	validEnv(t)
+	for value, want := range map[string]string{
+		"nope": `SERVICE_POD_MAX_RUNNING="nope" is not a whole number; set it to a value from 1 to 64`,
+		"8.5":  `SERVICE_POD_MAX_RUNNING="8.5" is not a whole number; set it to a value from 1 to 64`,
+		"08":   `SERVICE_POD_MAX_RUNNING="08" is not a whole number; set it to a value from 1 to 64`,
+		"  ":   `SERVICE_POD_MAX_RUNNING="  " is not a whole number; set it to a value from 1 to 64`,
+		"0":    `SERVICE_POD_MAX_RUNNING=0 is outside 1-64; set it to a value in that range`,
+		"-1":   `SERVICE_POD_MAX_RUNNING=-1 is outside 1-64; set it to a value in that range`,
+		"65":   `SERVICE_POD_MAX_RUNNING=65 is outside 1-64; set it to a value in that range`,
+	} {
+		t.Setenv(ServicePodMaxRunning, value)
+		require.EqualError(t, Setup(), want, value)
+	}
 }

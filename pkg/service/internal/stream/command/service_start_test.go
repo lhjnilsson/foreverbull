@@ -117,6 +117,25 @@ func TestServiceStartRecordsThePullSentence(t *testing.T) {
 	eng.AssertNumberOfCalls(t, "Remove", 1)
 }
 
+func TestServiceStartStoresThePodCapAndDoesNotRemove(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image}
+	eng := new(container.MockEngine)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(nil, &container.PodCapError{Running: 8, Limit: 8})
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.ErrorContains(t, err, usercopy.ServicePodsAtCap(image, 8))
+
+	status, text, ok := conn.statusUpdate()
+	require.True(t, ok)
+	require.Equal(t, pb.Service_Status_ERROR, status)
+	require.Equal(t, usercopy.ServicePodsAtCap(image, 8), text)
+	require.False(t, conn.insertedInstance())
+	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
+	eng.AssertNotCalled(t, "WaitRunning", mock.Anything, mock.Anything)
+}
+
 func TestServiceStartDisabledRecordsTheRefusalAndCreatesNoPod(t *testing.T) {
 	t.Setenv(environment.ServicesStartEnabled, "false")
 	const image = "ghcr.io/lhjnilsson/zipline:local"
