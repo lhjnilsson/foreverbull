@@ -283,7 +283,7 @@ jobs:
 
   # Builds this commit's images and scans them. Nothing is pushed. Base images
   # change without a commit, so this runs weekly too. Not on pull requests:
-  # three image builds are slow, and on_commit already builds them there.
+  # four image builds are slow, and on_commit already builds them there.
   # exit-code stays 0: base-image CVEs stay report-only, and this job
   # cannot tell a new finding from that baseline.
   trivy-images:
@@ -303,6 +303,9 @@ jobs:
           - name: zipline
             context: client
             file: ./client/zipline/Dockerfile
+          - name: service
+            context: client
+            file: ./client/service/Dockerfile
           - name: fb-grafana
             context: grafana
             file: ./grafana/Dockerfile
@@ -311,10 +314,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install uv
-        if: matrix.name == 'zipline'
+        if: matrix.name == 'zipline' || matrix.name == 'service'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Stage foreverbull wheel
-        if: matrix.name == 'zipline'
+        if: matrix.name == 'zipline' || matrix.name == 'service'
         working-directory: ./client
         run: |
           set -euo pipefail
