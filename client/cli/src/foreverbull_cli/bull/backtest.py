@@ -42,6 +42,8 @@ from foreverbull_cli.bull.summary import return_labels
 from foreverbull_cli.bull.typed_command import typed_command
 from foreverbull_cli.bull.unreachable import backtest_partly_saved_sentence
 from foreverbull_cli.bull.unreachable import is_unavailable
+from foreverbull_cli.bull.unreachable import run_disconnect_sentence
+from foreverbull_cli.bull.unreachable import run_result_saved_sentence
 from foreverbull_cli.bull.unreachable import stderr_exit
 from foreverbull_cli.output import LiveProgress
 from foreverbull_cli.output import console
@@ -1002,6 +1004,32 @@ def algorithm_load_error(path: str, exc: BaseException, command: str) -> str:
     return algorithm_import_sentence(path, line, exception_type, message, command)
 
 
+def _execution_was_created(session: object) -> bool:
+    """True only when CreateExecution returned. A stand-in session is not that."""
+    created = getattr(session, "execution_created", False)
+    return created is True
+
+
+def _run_lost_connection(
+    backtest: str,
+    *,
+    session_id: str | None,
+    session_seen: bool,
+    execution_id: str | None,
+    execution_created: bool,
+) -> str | None:
+    """The saved-state sentence, or None when nothing was stored yet."""
+    return run_disconnect_sentence(
+        address=resolve_broker_address(),
+        command=typed_command(),
+        backtest=backtest,
+        session_id=session_id,
+        session_seen=session_seen,
+        execution_id=execution_id,
+        execution_created=execution_created,
+    )
+
+
 def _load_algorithm(file_path: str) -> models.Algorithm:
     """Import the algorithm before a session or an execution exists.
 
@@ -1042,12 +1070,24 @@ def run(
     execution_id = None
     rejected: str | None = None
     outcome: str | None = None
+    # Set when the broker has already stored something and the connection then drops.
+    # Printed after the progress display, which borrows stderr while it is open.
+    dropped: str | None = None
+    session_id: str | None = None
+    session_seen = False
+    live_session = None
     with LiveProgress() as progress:
         has_run = False
         try:
             for msg in broker.backtest.create_session(name):
                 progress.update_from_message(msg)
                 backtest_session = msg.session
+                if backtest_session is not None:
+                    # The broker sends the session only after the row is stored,
+                    # and before Publish the port is still unset.
+                    session_seen = True
+                    if backtest_session.id:
+                        session_id = backtest_session.id
                 if backtest_session is not None and backtest_session.port and not has_run:
                     has_run = True
                     try:
@@ -1056,6 +1096,7 @@ def run(
                             backtest_session,
                             session_secret=msg.session_secret,
                         ) as session:
+                            live_session = session
                             with progress.bar_progress("execution") as bar_progress:
                                 for execution_id, message in session.run_execution(
                                     start_date,
@@ -1072,21 +1113,51 @@ def run(
                         rejected = _rpc_details(exc)
                         progress.transient = True
         except grpc.RpcError as exc:
-            # A task whose finish was not recorded, or could not be confirmed,
-            # is already the whole error. Other session faults stay as they were.
-            details = _rpc_details(exc)
-            if details not in _TASK_OUTCOME_SENTENCES:
-                raise
-            outcome = details
-            progress.transient = True
+            # UNAVAILABLE before a session or execution exists is the entry
+            # point's sentence. After that, name what was already saved.
+            if is_unavailable(exc):
+                dropped = _run_lost_connection(
+                    name,
+                    session_id=session_id,
+                    session_seen=session_seen,
+                    execution_id=execution_id,
+                    execution_created=_execution_was_created(live_session),
+                )
+                # The sentence is the whole error, so the progress rows are cleared.
+                progress.transient = True
+                if dropped is None:
+                    raise
+                details = getattr(exc, "details", None)
+                if callable(details):
+                    log.debug("broker unreachable: %s", details())
+            else:
+                # A task whose finish was not recorded, or could not be confirmed,
+                # is already the whole error. Other session faults stay as they were.
+                details = _rpc_details(exc)
+                if details not in _TASK_OUTCOME_SENTENCES:
+                    raise
+                outcome = details
+                progress.transient = True
 
+    if dropped is not None:
+        raise stderr_exit(dropped) from None
     if outcome is not None:
         _fail(outcome)
     if rejected is not None:
         _fail(present_market_data_failure(rejected, name))
     if execution_id is None:
         _fail(progress.failure or "The backtest session ended before an execution started.")
-    stored, periods, _, _ = broker.backtest.get_execution(execution_id)
+    try:
+        stored, periods, _, _ = broker.backtest.get_execution(execution_id)
+    except grpc.RpcError as exc:
+        # The stream and its result are already stored. Reading them back is
+        # the only call left, and it is not retried.
+        if not is_unavailable(exc):
+            raise
+        details = getattr(exc, "details", None)
+        if callable(details):
+            log.debug("broker unreachable: %s", details())
+        raise stderr_exit(run_result_saved_sentence(resolve_broker_address(), execution_id)) from None
     print_run_summary(
         backtest_name=entity.name,
         benchmark=entity.benchmark,
