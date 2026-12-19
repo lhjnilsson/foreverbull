@@ -27,6 +27,7 @@ def test_refresh_help_names_the_saved_versions():
     text = result.output.replace("\n", " ")
     assert "Check a READY service again after its image is rebuilt with the same tag." in text
     assert "Strategy versions already saved keep the algorithm they were checked with." in text
+    assert "See docs/strategy-service-image.md in the foreverbull repository." in text
 
 
 def test_refresh_queues_the_check_and_prints_the_line():

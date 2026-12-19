@@ -20,7 +20,7 @@ func TestServiceImagePull(t *testing.T) {
 func TestServiceDidNotRunUsesTheWait(t *testing.T) {
 	require.Equal(t, 10*time.Second, container.ServiceRunningWait)
 	require.Equal(t,
-		"The service for image 'ghcr.io/lhjnilsson/zipline:local' didn't start running within 10 seconds. Check that the image starts a foreverbull service, then register the service again.",
+		"The service for image 'ghcr.io/lhjnilsson/zipline:local' didn't start running within 10 seconds. Check that the image starts a foreverbull service (https://github.com/lhjnilsson/foreverbull/blob/main/docs/strategy-service-image.md), then register the service again.",
 		usercopy.ServiceDidNotRun("ghcr.io/lhjnilsson/zipline:local", container.ServiceRunningWait),
 	)
 }
@@ -82,7 +82,7 @@ func TestInterviewSentences(t *testing.T) {
 		usercopy.InterviewInstanceMissing(),
 	)
 	require.Equal(t,
-		"The image started but didn't report an algorithm, so the service isn't ready. This happens when the image doesn't run a foreverbull algorithm, for example the backtest engine image. Check that the image starts your algorithm with foreverbull, then register it again.",
+		"The image started but didn't report an algorithm, so the service isn't ready. This happens when the image doesn't run a foreverbull algorithm, for example the backtest engine image. Check that the image starts your algorithm with foreverbull (https://github.com/lhjnilsson/foreverbull/blob/main/docs/strategy-service-image.md), then register it again.",
 		usercopy.InterviewNoInfo(),
 	)
 	require.Equal(t,
@@ -98,7 +98,7 @@ func TestInterviewSentences(t *testing.T) {
 		usercopy.InterviewNotStored(),
 	)
 	require.Equal(t,
-		"The image didn't answer within 30 seconds of starting, so the service isn't ready. Check that the image starts your algorithm with foreverbull and is ready within 30 seconds. If it is, run `fbenv status` to check that the environment is running, then register it again.",
+		"The image didn't answer within 30 seconds of starting, so the service isn't ready. Check that the image starts your algorithm with foreverbull (https://github.com/lhjnilsson/foreverbull/blob/main/docs/strategy-service-image.md) and is ready within 30 seconds. If it is, run `fbenv status` to check that the environment is running, then register it again.",
 		usercopy.InterviewTimedOut(),
 	)
 	require.Equal(t,

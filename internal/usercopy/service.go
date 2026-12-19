@@ -17,7 +17,7 @@ func ServiceImagePull(image string) string {
 // ServiceDidNotRun is the ERROR text when the pod is still not running
 // after wait. The number of seconds is wait, not a separate copy of it.
 func ServiceDidNotRun(image string, wait time.Duration) string {
-	return fmt.Sprintf("The service for image '%s' didn't start running within %d seconds. Check that the image starts a foreverbull service, then register the service again.", image, int(wait.Seconds()))
+	return fmt.Sprintf("The service for image '%s' didn't start running within %d seconds. Check that the image starts a foreverbull service (%s), then register the service again.", image, int(wait.Seconds()), ServiceImageGuide)
 }
 
 // ServiceStartInternal is the ERROR text when starting the pod fails
@@ -73,7 +73,7 @@ func InterviewInstanceMissing() string {
 
 // InterviewNoInfo is the ERROR text when the worker answered without an algorithm.
 func InterviewNoInfo() string {
-	return "The image started but didn't report an algorithm, so the service isn't ready. This happens when the image doesn't run a foreverbull algorithm, for example the backtest engine image. Check that the image starts your algorithm with foreverbull, then register it again."
+	return "The image started but didn't report an algorithm, so the service isn't ready. This happens when the image doesn't run a foreverbull algorithm, for example the backtest engine image. Check that the image starts your algorithm with foreverbull (" + ServiceImageGuide + "), then register it again."
 }
 
 // InterviewUnreachable is the ERROR text when the worker answered with a failure that is not "still starting".
@@ -93,7 +93,7 @@ func InterviewNotStored() string {
 
 // InterviewTimedOut is the ERROR text when the worker does not answer within the wait.
 func InterviewTimedOut() string {
-	return "The image didn't answer within 30 seconds of starting, so the service isn't ready. Check that the image starts your algorithm with foreverbull and is ready within 30 seconds. If it is, run `fbenv status` to check that the environment is running, then register it again."
+	return "The image didn't answer within 30 seconds of starting, so the service isn't ready. Check that the image starts your algorithm with foreverbull (" + ServiceImageGuide + ") and is ready within 30 seconds. If it is, run `fbenv status` to check that the environment is running, then register it again."
 }
 
 // InterviewInstanceDown is the ERROR text when the worker is already stopped or failed.

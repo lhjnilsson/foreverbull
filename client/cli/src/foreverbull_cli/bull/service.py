@@ -86,6 +86,8 @@ def _fail(message: str) -> typer.Exit:
     return typer.Exit(1)
 
 
+# \b keeps the guide line on its own row. The help panel would otherwise
+# wrap it into the sentence above.
 @service_app.command("refresh")
 def refresh(
     image: Annotated[str, typer.Argument(help="Image to check again, including its tag.")],
@@ -93,6 +95,9 @@ def refresh(
     """Check a READY service again after its image is rebuilt with the same tag.
 
     Strategy versions already saved keep the algorithm they were checked with.
+
+    \b
+    See docs/strategy-service-image.md in the foreverbull repository.
     """
     image = image.strip()
     if not image:

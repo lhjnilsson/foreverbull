@@ -12,6 +12,9 @@ import (
 // IssuesURL is where a sentence asks for a report.
 const IssuesURL = "https://github.com/lhjnilsson/foreverbull/issues"
 
+// ServiceImageGuide is the page that shows how to build a strategy service image.
+const ServiceImageGuide = "https://github.com/lhjnilsson/foreverbull/blob/main/docs/strategy-service-image.md"
+
 // ReportIt ends a sentence for a fault only a fix can clear.
 const ReportIt = "Please report it at " + IssuesURL + " with this message."
 
