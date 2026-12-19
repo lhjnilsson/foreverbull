@@ -1,6 +1,7 @@
 # Local-only strategy service. Not published. The pod runs as uid 10001
 # and the broker dials :50055. CI passes the wheel built in the same run.
-FROM python:3.12-slim-bookworm
+# The digest is the manifest list for python:3.12-slim-bookworm.
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 RUN groupadd --gid 10001 foreverbull \
  && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/foreverbull --shell /usr/sbin/nologin foreverbull
