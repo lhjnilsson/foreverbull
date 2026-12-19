@@ -140,6 +140,51 @@ func TestClaimOwnedInterviewLeavesTheOtherOwner(t *testing.T) {
 	require.Equal(t, 1, countQuery(t, pool, `SELECT COUNT(*) FROM service WHERE image = 'algo'`))
 }
 
+func TestGetOwnedAndActiveInstancesStayWithTheOwner(t *testing.T) {
+	pool := newServicePool(t)
+	ctx := context.Background()
+	require.NoError(t, repository.CreateTables(ctx, pool))
+	require.NoError(t, auth.Migrate(ctx, pool))
+	editor := insertAccount(t, pool, auth.RoleEditor)
+	other := insertAccount(t, pool, auth.RoleEditor)
+	require.NoError(t, repository.MigrateServiceOwner(ctx, pool, editor))
+
+	services := &repository.Service{Conn: pool}
+	_, err := services.CreateOwned(ctx, other, "algo:local")
+	require.NoError(t, err)
+	owned, err := services.GetOwned(ctx, other, "algo:local")
+	require.NoError(t, err)
+	require.Equal(t, "algo:local", owned.GetImage())
+	_, err = services.GetOwned(ctx, editor, "algo:local")
+	require.ErrorIs(t, err, repository.ErrServiceNotFound)
+
+	otherID, err := services.OwnedID(ctx, other, "algo:local")
+	require.NoError(t, err)
+	editorService, err := services.CreateOwned(ctx, editor, "algo:local")
+	require.NoError(t, err)
+	require.Equal(t, "algo:local", editorService.GetImage())
+	editorID, err := services.OwnedID(ctx, editor, "algo:local")
+	require.NoError(t, err)
+	require.NotEqual(t, otherID, editorID)
+
+	image := "algo:local"
+	instances := &repository.Instance{Conn: pool}
+	_, err = instances.CreateForService(ctx, "other-running", &image, otherID)
+	require.NoError(t, err)
+	_, err = instances.CreateForService(ctx, "editor-running", &image, editorID)
+	require.NoError(t, err)
+	_, err = instances.CreateForService(ctx, "editor-done", &image, editorID)
+	require.NoError(t, err)
+	require.NoError(t, instances.UpdateStatus(ctx, "editor-done", pb.Instance_Status_COMPLETED, nil))
+
+	ids, err := instances.ActiveIDsByOwner(ctx, editor, image)
+	require.NoError(t, err)
+	require.Equal(t, []string{"editor-running"}, ids)
+	ids, err = instances.ActiveIDsByOwner(ctx, other, image)
+	require.NoError(t, err)
+	require.Equal(t, []string{"other-running"}, ids)
+}
+
 func newServicePool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})

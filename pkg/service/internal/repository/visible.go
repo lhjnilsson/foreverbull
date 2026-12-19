@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
@@ -87,6 +89,35 @@ func (db *Service) GetByID(ctx context.Context, id string) (*pb.Service, error) 
 	}
 	defer rows.Close()
 	return scanServiceRows(rows)
+}
+
+// OwnedID is the primary key of ownerID's row for image.
+func (db *Service) OwnedID(ctx context.Context, ownerID, image string) (string, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		return "", errors.New("account id is empty")
+	}
+	var id string
+	err := db.Conn.QueryRow(ctx, `
+		SELECT id FROM service WHERE image = $1 AND owner_id = $2`, image, ownerID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrServiceNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to get service: %w", err)
+	}
+	if id == "" {
+		return "", ErrServiceNotFound
+	}
+	return id, nil
+}
+
+// GetOwned reads ownerID's row for image. Another owner's row is not found.
+func (db *Service) GetOwned(ctx context.Context, ownerID, image string) (*pb.Service, error) {
+	id, err := db.OwnedID(ctx, ownerID, image)
+	if err != nil {
+		return nil, err
+	}
+	return db.GetByID(ctx, id)
 }
 
 // CreateOwned inserts a service for ownerID. The status trigger records service id.
