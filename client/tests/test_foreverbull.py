@@ -12,6 +12,7 @@ from foreverbull.foreverbull import BacktestSession
 from foreverbull.foreverbull import Foreverbull
 from foreverbull.foreverbull import TradingSession
 from foreverbull.pb import pb_utils
+from foreverbull.pb.foreverbull import common_pb
 from foreverbull.pb.foreverbull.backtest.service.v1 import backtest_pb_grpc as backtest_service_pb_grpc
 from foreverbull.pb.foreverbull.backtest.service.v1 import session_pb as backtest_session_service_pb
 from foreverbull.pb.foreverbull.backtest.service.v1 import session_pb_grpc as backtest_session_service_pb_grpc
@@ -21,6 +22,7 @@ from foreverbull.pb.foreverbull.backtest.v1 import session_pb
 from foreverbull.pb.foreverbull.finance.service.v1 import trading_pb as trading_service_pb
 from foreverbull.pb.foreverbull.finance.service.v1 import trading_pb_grpc as trading_service_pb_grpc
 from foreverbull.pb.foreverbull.finance.v1 import trading_pb
+from foreverbull.pb.foreverbull.service.v1 import worker_pb
 
 
 def _free_grpc_port(server: grpc.Server) -> int:
@@ -214,3 +216,63 @@ class TestForeverbull:
         assert execution is stub.get_execution.return_value.execution
         assert frame.empty
         assert seen == ["remote.example:1234"]
+
+
+class _Unavailable(grpc.RpcError):
+    def __init__(self, details: str):
+        self._details = details
+
+    def code(self):
+        return grpc.StatusCode.UNAVAILABLE
+
+    def details(self):
+        return self._details
+
+
+def _run_dates() -> tuple[common_pb.Date, common_pb.Date]:
+    day = common_pb.Date(year=2020, month=1, day=2)
+    return day, day
+
+
+def _session_for_run(stub: MagicMock) -> BacktestSession:
+    algorithm = MagicMock()
+    algorithm._file_path = "algo.py"
+    algorithm.get_definition.return_value = worker_pb.Algorithm()
+    return BacktestSession(algorithm, backtest_pb.Backtest(), session_pb.Session(id="sess-1"), stub)
+
+
+def _pool() -> MagicMock:
+    # A truthy __exit__ would swallow the error the test is checking.
+    pool = MagicMock()
+    pool.__exit__.return_value = False
+    return pool
+
+
+def test_run_execution_marks_the_row_before_a_period_is_yielded(monkeypatch):
+    stub = MagicMock()
+    stub.create_execution.return_value = backtest_session_service_pb.CreateExecutionResponse(
+        execution=execution_pb.Execution(id="exec-1"),
+        configuration=worker_pb.ExecutionConfiguration(),
+    )
+    stub.run_execution.side_effect = _Unavailable("socket closed")
+    monkeypatch.setattr("foreverbull.foreverbull.WorkerPool", lambda _path: _pool())
+    session = _session_for_run(stub)
+    with pytest.raises(grpc.RpcError):
+        list(session.run_execution(*_run_dates()))
+    assert session.execution_created is True
+    assert stub.create_execution.call_count == 1
+    assert stub.run_execution.call_count == 1
+    assert stub.store_result.call_count == 0
+
+
+def test_run_execution_does_not_mark_a_row_when_create_fails(monkeypatch):
+    stub = MagicMock()
+    stub.create_execution.side_effect = _Unavailable("socket closed")
+    monkeypatch.setattr("foreverbull.foreverbull.WorkerPool", lambda _path: _pool())
+    session = _session_for_run(stub)
+    with pytest.raises(grpc.RpcError):
+        list(session.run_execution(*_run_dates()))
+    assert session.execution_created is False
+    assert stub.create_execution.call_count == 1
+    assert stub.run_execution.call_count == 0
+    assert stub.store_result.call_count == 0

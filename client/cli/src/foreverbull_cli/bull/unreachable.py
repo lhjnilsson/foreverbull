@@ -1,4 +1,4 @@
-"""One sentence when a broker command cannot connect. Other gRPC statuses stay with the command."""
+"""Sentences when a broker command cannot connect. Other gRPC statuses stay with the command."""
 
 import logging
 import sys
@@ -44,6 +44,76 @@ def experiment_maybe_saved_sentence(address: str, name: str) -> str:
         "so it may have been saved. Run `fbenv status` to check that the environment is running, "
         f"then run `fbull strategy experiments {name}` to see whether it was saved."
     )
+
+
+def run_session_saved_sentence(address: str, session_id: str | None, command: str) -> str:
+    """The line when the session exists and no execution was started."""
+    if session_id:
+        created = f"after backtest session {session_id} was created"
+    else:
+        created = "after the backtest session was created"
+    return (
+        f"Lost the connection to foreverbull at {address} {created}, before an execution started. "
+        "Run `fbenv status` to check that the environment is running, "
+        f"then run `{command}` again."
+    )
+
+
+def run_started_sentence(address: str, backtest: str) -> str:
+    """The line when the execution row exists and no period has yielded an id."""
+    return (
+        f"Lost the connection to foreverbull at {address} after the run started, "
+        "so the execution may still be saved or running. "
+        "Run `fbenv status` to check that the environment is running, "
+        f"then run `fbull backtest executions --backtest {backtest}` to see it."
+    )
+
+
+def run_execution_known_sentence(address: str, execution_id: str) -> str:
+    """The line when a period yielded the execution id and the connection then dropped."""
+    return (
+        f"Lost the connection to foreverbull at {address} during execution {execution_id}, "
+        "so it may still be saved or running. "
+        "Run `fbenv status` to check that the environment is running, "
+        f"then run `fbull backtest execution {execution_id}` to inspect it."
+    )
+
+
+def run_result_saved_sentence(address: str, execution_id: str) -> str:
+    """The line when the run finished and reading the saved execution then failed."""
+    return (
+        f"Lost the connection to foreverbull at {address} while reading execution {execution_id}. "
+        "The run finished on foreverbull and its result is saved. "
+        "Run `fbenv status` to check that the environment is running, "
+        f"then run `fbull backtest execution {execution_id}` to view it."
+    )
+
+
+def run_disconnect_sentence(
+    *,
+    address: str,
+    command: str,
+    backtest: str,
+    session_id: str | None,
+    session_seen: bool,
+    execution_id: str | None,
+    execution_created: bool,
+) -> str | None:
+    """The line for a lost connection during the run, before it has finished.
+
+    None means nothing was saved yet, so the caller keeps the plain
+    unreachable sentence. There is no retry: the caller prints this and exits.
+    A finished run that fails while it is read back uses run_result_saved_sentence.
+    """
+    execution = execution_id.strip() if isinstance(execution_id, str) else ""
+    session = session_id.strip() if isinstance(session_id, str) else ""
+    if execution:
+        return run_execution_known_sentence(address, execution)
+    if execution_created:
+        return run_started_sentence(address, backtest)
+    if session_seen:
+        return run_session_saved_sentence(address, session or None, command)
+    return None
 
 
 def stderr_exit(sentence: str) -> SystemExit:

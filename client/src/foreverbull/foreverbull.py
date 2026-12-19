@@ -39,6 +39,9 @@ class BacktestSession:
         self._backtest = backtest
         self._session = session
         self._stub = stub
+        # Set once CreateExecution has returned. Periods yield the id, so a
+        # drop before the first period leaves the caller's id unset.
+        self.execution_created = False
 
     @property
     def algorithm(self) -> models.Algorithm:
@@ -68,6 +71,7 @@ class BacktestSession:
             try:
                 configuration = required(create.configuration, "execution configuration")
                 execution = required(create.execution, "execution")
+                self.execution_created = True
                 wp.configure_execution(configuration)
                 wp.run_execution(Event())
                 rsp = self._stub.run_execution(session_service_pb.RunExecutionRequest(execution_id=execution.id))
