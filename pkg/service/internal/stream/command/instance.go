@@ -63,5 +63,10 @@ func InstanceStop(ctx context.Context, message stream.Message) error {
 		return err
 	}
 
-	return stopInstance(ctx, db, runtime, instance.ID)
+	// A canceled command must not cancel the stop, and the stop must not
+	// wait longer than a register stop.
+	stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), interviewStopWait)
+	err = stopInstance(stopCtx, db, runtime, instance.ID)
+	stopCancel()
+	return err
 }

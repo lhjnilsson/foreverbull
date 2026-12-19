@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
@@ -66,6 +67,28 @@ func stopMessage(t *testing.T, conn *recordingConn, eng container.Engine, id str
 		payload.ID = id
 	})
 	return msg
+}
+
+func TestInstanceStopKeepsADeadlineAfterTheCommandIsCanceled(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	conn := &recordingConn{}
+	eng := new(container.MockEngine)
+	eng.On("Remove", mock.Anything, "worker-1").Run(func(args mock.Arguments) {
+		stopCtx := args.Get(0).(context.Context)
+		require.NoError(t, stopCtx.Err())
+		deadline, ok := stopCtx.Deadline()
+		require.True(t, ok)
+		// interviewStopWait is 30s, the same budget as a register stop.
+		require.WithinDuration(t, time.Now().Add(30*time.Second), deadline, 2*time.Second)
+	}).Return(nil)
+
+	err := command.InstanceStop(parent, stopMessage(t, conn, eng, "worker-1"))
+	require.NoError(t, err)
+	require.Len(t, conn.execs, 1)
+	require.Contains(t, conn.execs[0].sql, "UPDATE service_instance SET status")
+	eng.AssertNumberOfCalls(t, "Remove", 1)
 }
 
 func TestInstanceStopRejectsWhitespaceID(t *testing.T) {
