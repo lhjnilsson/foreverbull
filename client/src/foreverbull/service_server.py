@@ -8,7 +8,8 @@ worker pool already uses.
 
 During a run that pool listens on two ports in 27000–27015. It sends
 ``WorkerRequest`` on the broker socket and answers ``NamespaceRequest`` on
-the namespace socket. ``ConfigureExecution`` dials those ports.
+the namespace socket. ``ConfigureExecution`` dials those ports and rejects
+any other port.
 ``RunExecution`` then handles requests until the process is stopped. The
 service pod may open those ports on the broker and does not open Postgres.
 """
@@ -31,12 +32,26 @@ from foreverbull.worker import WorkerInstance
 
 # internal/container grpcPort. GetConnectionString dials host:50055.
 SERVICE_GRPC_PORT = 50055
+# Session sockets the service pod may dial. The chart egress allows this range.
+SESSION_PORT_MIN = 27000
+SESSION_PORT_MAX = 27015
 # The image sets this. The broker does not pass an algorithm path.
 ALGORITHM_FILE = "FOREVERBULL_ALGORITHM"
 NO_ALGORITHM = "No algorithm is loaded."
 _NOT_CONFIGURED = "Worker not configured."
 _ALREADY_RUNNING = "The worker is already running."
 _MISSING_CONFIGURATION = "Execution configuration is missing."
+
+
+def session_ports(broker_port: int, namespace_port: int) -> None:
+    """Reject a port outside the session range. Every bad port is named."""
+    problems: list[str] = []
+    for name, port in (("brokerPort", broker_port), ("namespacePort", namespace_port)):
+        if SESSION_PORT_MIN <= port <= SESSION_PORT_MAX:
+            continue
+        problems.append(f"{name} {port} is outside {SESSION_PORT_MIN}-{SESSION_PORT_MAX}")
+    if problems:
+        raise ConfigurationError(f"{'; '.join(problems)}.")
 
 
 def algorithm_path(env: dict[str, str] | None = None) -> str:
@@ -116,6 +131,11 @@ class ServiceWorker(worker_pb_grpc.WorkerServiceSync):
         with self._lock:
             if self._running():
                 context.abort(grpc.StatusCode.FAILED_PRECONDITION, _ALREADY_RUNNING)
+            try:
+                session_ports(configuration.brokerPort, configuration.namespacePort)
+            except ConfigurationError as exc:
+                message = str(exc).strip() or "Unable to configure the worker."
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, message)
             worker = WorkerInstance(self._file_path)
             try:
                 worker.configure_execution(configuration)
