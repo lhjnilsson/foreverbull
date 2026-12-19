@@ -14,6 +14,8 @@ the chart refuses it first with the value name. */}}
 {{- if not (kindIs "bool" .Values.broker.services.start.enabled) }}
 {{- fail (printf "broker.services.start.enabled must be true or false, got %q" (toString .Values.broker.services.start.enabled)) }}
 {{- end }}
+{{- /* Captured so a bad maxRunning fails here and the number is not written into the manifest. */ -}}
+{{- $_ := include "foreverbull.servicePodMaxRunning" . -}}
 {{- if not (has (toString .Values.broker.logLevel) (list "debug" "info" "warning" "error")) }}
 {{- fail (printf "broker.logLevel must be debug, info, warning, or error, got %q" (toString .Values.broker.logLevel)) }}
 {{- end }}
@@ -669,6 +671,27 @@ seccompProfile:
 {{- fail (printf "%s %q is below %s %q" $limitLabel $limit $requestLabel $request) -}}
 {{- end -}}
 {{- end }}
+
+{{- /* SERVICE_POD_MAX_RUNNING. Missing is 8. The ceiling matches environment.ServicePodMaxRunningMax. */ -}}
+{{- define "foreverbull.servicePodMaxRunning" -}}
+{{- $raw := .Values.broker.services.maxRunning -}}
+{{- if kindIs "invalid" $raw -}}
+{{- $raw = 8 -}}
+{{- end -}}
+{{- $kind := kindOf $raw -}}
+{{- if and (ne $kind "float64") (ne $kind "int") (ne $kind "int64") -}}
+{{- fail (printf "broker.services.maxRunning must be a whole number from 1 to 64, got %q" (toString $raw)) -}}
+{{- end -}}
+{{- $n := int $raw -}}
+{{- if or (lt $n 1) (gt $n 64) -}}
+{{- fail (printf "broker.services.maxRunning must be a whole number from 1 to 64, got %v" $raw) -}}
+{{- end -}}
+{{- $shown := regexReplaceAll "\\.0+$" (toString $raw) "" -}}
+{{- if ne (toString $n) $shown -}}
+{{- fail (printf "broker.services.maxRunning must be a whole number from 1 to 64, got %v" $raw) -}}
+{{- end -}}
+{{- $n -}}
+{{- end -}}
 
 {{- define "foreverbull.servicePodCPURequest" -}}
 {{- include "foreverbull.servicePodQuantity" (list . "requests" "cpu" "100m" "broker.services.resources.requests.cpu") -}}

@@ -157,6 +157,8 @@ spec:
               value: {{ .Values.broker.trading.enabled | quote }}
             - name: SERVICES_START_ENABLED
               value: {{ .Values.broker.services.start.enabled | quote }}
+            - name: SERVICE_POD_MAX_RUNNING
+              value: {{ include "foreverbull.servicePodMaxRunning" . | quote }}
             - name: SERVICE_POD_CPU_REQUEST
               value: {{ include "foreverbull.servicePodCPURequest" . | quote }}
             - name: SERVICE_POD_MEMORY_REQUEST

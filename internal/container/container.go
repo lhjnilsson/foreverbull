@@ -1,6 +1,9 @@
 package container
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 const (
 	// HealthHealthy is the GetHealth value callers treat as ready.
@@ -39,4 +42,38 @@ type Engine interface {
 	// label is left alone.
 	Remove(ctx context.Context, name string) error
 	StopAll(ctx context.Context, remove bool) error
+}
+
+// PodCapError is a start refused because too many service pods are already
+// up or starting. Running is how many were counted. Limit is the configured cap.
+type PodCapError struct {
+	Running int
+	Limit   int
+}
+
+func (e *PodCapError) Error() string {
+	if e == nil {
+		return "service pod cap reached"
+	}
+	return fmt.Sprintf("service pod cap reached: %d of %d", e.Running, e.Limit)
+}
+
+// PodCountError is a start that could not count service pods. The cause is
+// the list error. Callers show a sentence and do not start a pod.
+type PodCountError struct {
+	Err error
+}
+
+func (e *PodCountError) Error() string {
+	if e == nil || e.Err == nil {
+		return "service pods were not counted"
+	}
+	return e.Err.Error()
+}
+
+func (e *PodCountError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }

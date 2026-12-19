@@ -9,6 +9,9 @@ import (
 // The refusal sentence and the values file share this spelling.
 const ServiceStartHelmKey = "broker.services.start.enabled"
 
+// ServicePodMaxHelmKey is the chart value for how many service pods may run at once.
+const ServicePodMaxHelmKey = "broker.services.maxRunning"
+
 // ServiceImagePull is the ERROR text when the cluster cannot pull a service image.
 func ServiceImagePull(image string) string {
 	return fmt.Sprintf("Couldn't pull the image '%s', so the service didn't start. Check the image name and tag, then register the service again with the right image.", image)
@@ -300,4 +303,22 @@ func ServiceStopNotQueued(image string) string {
 // ServiceStopNotWired is the 500 text when the broker has no way to queue a stop.
 func ServiceStopNotWired(image string) string {
 	return "foreverbull can't stop services because of an internal problem, so '" + image + "' wasn't stopped. " + ReportIt
+}
+
+// ServicePodsAtCap is the 409 text when another service pod would pass the limit.
+// limit is the configured ceiling. <image> stays literal: this call does not
+// know which running service the user should stop.
+func ServicePodsAtCap(image string, limit int) string {
+	return fmt.Sprintf("foreverbull is already running its limit of %d services, so the service for image '%s' wasn't started. Stop one you aren't using with `fbull service stop <image>`, or wait until a running check or strategy run finishes, then start the service again.", limit, image)
+}
+
+// ServicePodsUncounted is the 500 text when the broker could not count running pods.
+func ServicePodsUncounted(image string) string {
+	return "Couldn't tell how many services are already running, so the service for image '" + image + "' wasn't started. Check that foreverbull is running (for a local install, run `fbenv status`), then start the service again."
+}
+
+// ServicePodCapInvalid is the 500 text when the configured limit is not a whole number in range.
+// ceiling is that range's top, the same number Helm refuses above.
+func ServicePodCapInvalid(image string, ceiling int) string {
+	return fmt.Sprintf("foreverbull's limit on running services isn't a whole number from 1 to %d, so the service for image '%s' wasn't started. Set `%s` to a number in that range and upgrade the release, then start the service again.", ceiling, image, ServicePodMaxHelmKey)
 }

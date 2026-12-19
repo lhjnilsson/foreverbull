@@ -37,10 +37,17 @@ type ServicePublisher interface {
 	Publish(ctx context.Context, message stream.Message, opts ...stream.PublishOpt) error
 }
 
+// RunningPods counts service pods that are up or starting.
+// A nil count skips the HTTP check. The pod client still refuses the start.
+type RunningPods interface {
+	CountRunning(context.Context) (int, error)
+}
+
 type serviceRoutes struct {
 	store     ServiceStore
 	db        postgres.Query
 	publisher ServicePublisher
+	pods      RunningPods
 }
 
 // RegisterHTTP mounts service reads and create on mux.
@@ -54,6 +61,12 @@ func RegisterHTTP(mux *http.ServeMux, store ServiceStore, publisher ServicePubli
 // While authentication is off the database is unused.
 func RegisterHTTPWithAccess(mux *http.ServeMux, store ServiceStore, db postgres.Query, publisher ServicePublisher) {
 	mountServiceHTTP(mux, serviceRoutes{store: store, db: db, publisher: publisher})
+}
+
+// RegisterHTTPWithPods is RegisterHTTPWithAccess plus the running-pod count.
+// The count is checked before a start is queued.
+func RegisterHTTPWithPods(mux *http.ServeMux, store ServiceStore, db postgres.Query, publisher ServicePublisher, pods RunningPods) {
+	mountServiceHTTP(mux, serviceRoutes{store: store, db: db, publisher: publisher, pods: pods})
 }
 
 func mountServiceHTTP(mux *http.ServeMux, routes serviceRoutes) {
@@ -82,6 +95,9 @@ func (h serviceRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.acceptImage(w, image) {
+		return
+	}
+	if !h.admitPod(w, r, image) {
 		return
 	}
 	if environment.GetAuthEnabled() {
@@ -131,6 +147,9 @@ func (h serviceRoutes) refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.acceptRefreshImage(w, image) {
+		return
+	}
+	if !h.admitPod(w, r, image) {
 		return
 	}
 	claimer, ok := h.store.(refreshClaimer)
@@ -283,6 +302,32 @@ func (h serviceRoutes) acceptRefreshImage(w http.ResponseWriter, image string) b
 	return true
 }
 
+// admitPod refuses a start when the running-pod count is already at the
+// limit, or when the count cannot be read. A nil counter leaves the check
+// to the pod client, which still refuses before it creates a pod.
+func (h serviceRoutes) admitPod(w http.ResponseWriter, r *http.Request, image string) bool {
+	if h.pods == nil {
+		return true
+	}
+	limit, err := environment.GetServicePodMaxRunning()
+	if err != nil {
+		log.Error().Err(err).Str("image", image).Msg("service pod limit is not configured")
+		web.ServerSentence(w, usercopy.ServicePodCapInvalid(image, environment.ServicePodMaxRunningMax))
+		return false
+	}
+	running, err := h.pods.CountRunning(r.Context())
+	if err != nil {
+		log.Error().Err(err).Str("image", image).Msg("service pods were not counted")
+		web.ServerSentence(w, usercopy.ServicePodsUncounted(image))
+		return false
+	}
+	if running >= limit {
+		web.Conflict(w, usercopy.ServicePodsAtCap(image, limit))
+		return false
+	}
+	return true
+}
+
 // refreshRestoreWait is how long a failed queue may take to put the row
 // back to READY. The request may already be canceled, so this wait does
 // not use that context.
@@ -341,6 +386,9 @@ type interviewClaimer interface {
 }
 
 func (h serviceRoutes) registerAgain(w http.ResponseWriter, r *http.Request, image, ownerID string) {
+	if !h.admitPod(w, r, image) {
+		return
+	}
 	claimer, ok := h.store.(interviewClaimer)
 	if !ok {
 		web.WriteError(w, errors.New("service store cannot register again"))

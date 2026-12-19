@@ -342,6 +342,19 @@ func TestSessionLauncherHidesAForbiddenStart(t *testing.T) {
 	assertNoClusterText(t, err.Error())
 }
 
+func TestSessionLauncherRefusesWhenThePodCapIsReached(t *testing.T) {
+	t.Parallel()
+	engine := new(container.MockEngine)
+	engine.On("Start", mock.Anything, "algo:local", mock.Anything).Return(nil, &container.PodCapError{Running: 8, Limit: 8})
+	launcher := experimentLauncher(t, engine, nil)
+	_, err := launcher.Run(context.Background(), ss.RunInput{
+		ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy", ServiceImage: "algo:local",
+	})
+	require.EqualError(t, err, usercopy.ServicePodsAtCap("algo:local", 8))
+	engine.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
+	engine.AssertNotCalled(t, "WaitRunning", mock.Anything, mock.Anything)
+}
+
 func TestSessionLauncherHidesAPullFailureAndAPodStop(t *testing.T) {
 	t.Parallel()
 	pod := new(container.MockContainer)

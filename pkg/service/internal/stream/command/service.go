@@ -207,9 +207,15 @@ func failServiceStart(ctx context.Context, services repository.Service, runtime 
 	text := usercopy.ServiceStartInternal(image)
 	var pull *container.ImagePullError
 	var waiting *container.NotRunningError
+	var capped *container.PodCapError
+	var uncounted *container.PodCountError
 	switch {
 	case errors.Is(cause, errServicesStartDisabled):
 		text = usercopy.ServiceStartDisabledAfterRegister(image)
+	case errors.As(cause, &capped):
+		text = usercopy.ServicePodsAtCap(image, capped.Limit)
+	case errors.As(cause, &uncounted):
+		text = usercopy.ServicePodsUncounted(image)
 	case errors.As(cause, &pull):
 		text = usercopy.ServiceImagePull(image)
 	case errors.As(cause, &waiting):

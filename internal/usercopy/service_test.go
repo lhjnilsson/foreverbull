@@ -315,6 +315,23 @@ func TestServiceStopSentences(t *testing.T) {
 	)
 }
 
+func TestServicePodCapSentences(t *testing.T) {
+	const image = "ghcr.io/acme/algo:local"
+	require.Equal(t, "broker.services.maxRunning", usercopy.ServicePodMaxHelmKey)
+	require.Equal(t,
+		"foreverbull is already running its limit of 8 services, so the service for image 'ghcr.io/acme/algo:local' wasn't started. Stop one you aren't using with `fbull service stop <image>`, or wait until a running check or strategy run finishes, then start the service again.",
+		usercopy.ServicePodsAtCap(image, 8),
+	)
+	require.Equal(t,
+		"Couldn't tell how many services are already running, so the service for image 'ghcr.io/acme/algo:local' wasn't started. Check that foreverbull is running (for a local install, run `fbenv status`), then start the service again.",
+		usercopy.ServicePodsUncounted(image),
+	)
+	require.Equal(t,
+		"foreverbull's limit on running services isn't a whole number from 1 to 64, so the service for image 'ghcr.io/acme/algo:local' wasn't started. Set `broker.services.maxRunning` to a number in that range and upgrade the release, then start the service again.",
+		usercopy.ServicePodCapInvalid(image, 64),
+	)
+}
+
 func TestServiceImageHasCredentialsDoesNotEchoTheReference(t *testing.T) {
 	sentence := usercopy.ServiceImageHasCredentials()
 	require.Equal(t,

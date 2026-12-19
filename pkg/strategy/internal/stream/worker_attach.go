@@ -127,7 +127,13 @@ func logServiceStart(in serviceAttach, cause error) {
 func serviceStartSentence(strategy, backtest, image string, cause error) error {
 	var pull *container.ImagePullError
 	var waiting *container.NotRunningError
+	var capped *container.PodCapError
+	var uncounted *container.PodCountError
 	switch {
+	case errors.As(cause, &capped):
+		return errors.New(usercopy.ServicePodsAtCap(image, capped.Limit))
+	case errors.As(cause, &uncounted):
+		return errors.New(usercopy.ServicePodsUncounted(image))
 	case errors.As(cause, &pull):
 		return errors.New(usercopy.ServiceImagePull(image))
 	case errors.As(cause, &waiting):

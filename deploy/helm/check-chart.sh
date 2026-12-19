@@ -200,8 +200,35 @@ if ! grep -A1 -E '^ +- name: SERVICES_START_ENABLED$' <<< "${enabled_render}" | 
   exit 1
 fi
 
+if ! grep -A1 -E '^ +- name: SERVICE_POD_MAX_RUNNING$' "${broker_manifest}" | grep -q 'value: "8"'; then
+  echo "default broker must set SERVICE_POD_MAX_RUNNING=8" >&2
+  exit 1
+fi
+cap_render="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set broker.services.maxRunning=3)"
+if ! grep -A1 -E '^ +- name: SERVICE_POD_MAX_RUNNING$' <<< "${cap_render}" | grep -q 'value: "3"'; then
+  echo "broker.services.maxRunning=3 must render SERVICE_POD_MAX_RUNNING=3" >&2
+  exit 1
+fi
+unset_cap="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set broker.services.maxRunning=null)"
+if ! grep -A1 -E '^ +- name: SERVICE_POD_MAX_RUNNING$' <<< "${unset_cap}" | grep -q 'value: "8"'; then
+  echo "a missing broker.services.maxRunning must render SERVICE_POD_MAX_RUNNING=8" >&2
+  exit 1
+fi
+if output="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set broker.services.maxRunning=8.5 2>&1)"; then
+  echo "chart must refuse broker.services.maxRunning=8.5" >&2
+  exit 1
+fi
+if ! grep -Fq 'broker.services.maxRunning must be a whole number from 1 to 64' <<< "${output}" || ! grep -Fq '8.5' <<< "${output}"; then
+  echo "refusal of 8.5 must name the value" >&2
+  echo "${output}" >&2
+  exit 1
+fi
+
 for case in 'broker.trading.enabled=yes|broker.trading.enabled must be true or false, got "yes"' \
   'broker.services.start.enabled=yes|broker.services.start.enabled must be true or false, got "yes"' \
+  'broker.services.maxRunning=0|broker.services.maxRunning must be a whole number from 1 to 64, got "0"' \
+  'broker.services.maxRunning=65|broker.services.maxRunning must be a whole number from 1 to 64, got "65"' \
+  'broker.services.maxRunning=nope|broker.services.maxRunning must be a whole number from 1 to 64, got "nope"' \
   'broker.logLevel=verbose|broker.logLevel must be debug, info, warning, or error, got "verbose"' \
   'broker.stooqExchange=nasdaq|broker.stooqExchange must be US, got "nasdaq"' \
   'broker.stooqExchange=L|broker.stooqExchange must be US, got "L"' \
