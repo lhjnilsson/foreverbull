@@ -310,7 +310,8 @@ func (s *SessionTest) TestLegacyBacktestWithStoredBarsIsRefused() {
 		return finance.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
 	})
 	defer restore()
-	want := "rpc error: code = FailedPrecondition desc = Couldn't run backtest 'uk-2024': VOD.L is listed outside the US (London, GBP). Global markets aren't supported yet. Nothing was run. Delete it with `fbull backtest delete uk-2024`, remove VOD.L from the backtest file, then create it again with `fbull backtest create`."
+	sentence := "Couldn't run backtest 'uk-2024': VOD.L is listed outside the US (London, GBP). Global markets aren't supported yet. Nothing was run. Delete it with `fbull backtest delete uk-2024`, remove VOD.L from the backtest file, then create it again with `fbull backtest create`."
+	want := "rpc error: code = FailedPrecondition desc = " + sentence
 	_, err = client.CreateExecution(context.Background(), &servicePb.CreateExecutionRequest{
 		Session:   session.GetId(),
 		StartDate: &pb.Date{Year: 2024, Month: 1, Day: 2},
@@ -332,6 +333,10 @@ func (s *SessionTest) TestLegacyBacktestWithStoredBarsIsRefused() {
 	s.Require().NoError(err)
 	_, err = stream.Recv()
 	s.Require().EqualError(err, want)
+	stored, err := (&repository.Execution{Conn: s.conn}).Get(context.Background(), created.GetId())
+	s.Require().NoError(err)
+	s.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_FAILED, stored.GetStatus())
+	s.Equal(sentence, stored.GetStatusReason())
 }
 
 func (s *SessionTest) TestUncheckedUSBacktestStoresTheDecision() {
@@ -843,6 +848,135 @@ func TestCreateExecutionMarksFailedWhenWorkersDoNotStart(t *testing.T) {
 	require.Len(t, listed, 1)
 	require.Equal(t, backtest.ExecutionStatus_EXECUTION_STATUS_FAILED, listed[0].GetStatus())
 	require.Equal(t, sentence, listed[0].GetStatusReason())
+}
+
+func (s *SessionTest) TestRunExecutionBacktestLoadFailureMarksFailed() {
+	execution := s.runningExecution()
+	wrong := proto.Clone(s.session).(*backtest.Session)
+	wrong.Backtest = "not-a-backtest"
+	engineSession := new(engine.MockEngineSession)
+	engineSession.On("RunBacktest", mock.Anything, mock.Anything, mock.Anything).Panic("refused execution was run")
+	client := s.dialEngine(wrong, engineSession)
+
+	stream, err := client.RunExecution(context.Background(), &servicePb.RunExecutionRequest{ExecutionId: execution.GetId()})
+	s.Require().NoError(err)
+	_, err = stream.Recv()
+	st, ok := status.FromError(err)
+	s.Require().True(ok)
+	s.Equal(codes.NotFound, st.Code())
+	s.Equal("backtest not found", st.Message())
+	stored, err := (&repository.Execution{Conn: s.conn}).Get(context.Background(), execution.GetId())
+	s.Require().NoError(err)
+	s.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_FAILED, stored.GetStatus())
+	s.Equal("backtest not found", stored.GetStatusReason())
+	engineSession.AssertNotCalled(s.T(), "RunBacktest", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (s *SessionTest) TestRunExecutionRefusesAFinishedExecution() {
+	s.mockEngineSession.On("RunBacktest", mock.Anything, mock.Anything, mock.Anything).Panic("finished execution was run")
+	cases := []struct {
+		name   string
+		status backtest.ExecutionStatus
+		reason string
+		word   string
+		mark   func(repository.Execution, string)
+	}{
+		{
+			name:   "completed",
+			status: backtest.ExecutionStatus_EXECUTION_STATUS_COMPLETED,
+			word:   "completed",
+			mark: func(executions repository.Execution, id string) {
+				wrote, err := executions.CompleteIfRunning(context.Background(), id)
+				s.Require().NoError(err)
+				s.True(wrote)
+			},
+		},
+		{
+			name:   "failed",
+			status: backtest.ExecutionStatus_EXECUTION_STATUS_FAILED,
+			reason: "The backtest run stopped because your algorithm raised ValueError, and no result was saved.",
+			word:   "failed",
+			mark: func(executions repository.Execution, id string) {
+				wrote, err := executions.FailIfRunning(context.Background(), id,
+					"The backtest run stopped because your algorithm raised ValueError, and no result was saved.")
+				s.Require().NoError(err)
+				s.True(wrote)
+			},
+		},
+		{
+			name:   "aborted",
+			status: backtest.ExecutionStatus_EXECUTION_STATUS_ABORTED,
+			reason: "The backtest run was canceled before it finished, and no result was saved. Run the same command again to start a new run.",
+			word:   "aborted",
+			mark: func(executions repository.Execution, id string) {
+				wrote, err := executions.AbortIfRunning(context.Background(), id,
+					"The backtest run was canceled before it finished, and no result was saved. Run the same command again to start a new run.")
+				s.Require().NoError(err)
+				s.True(wrote)
+			},
+		},
+	}
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			execution := s.runningExecution()
+			executions := repository.Execution{Conn: s.conn}
+			tc.mark(executions, execution.GetId())
+			before, err := executions.Get(context.Background(), execution.GetId())
+			s.Require().NoError(err)
+
+			stream, err := s.client.RunExecution(context.Background(), &servicePb.RunExecutionRequest{ExecutionId: execution.GetId()})
+			s.Require().NoError(err)
+			_, err = stream.Recv()
+			st, ok := status.FromError(err)
+			s.Require().True(ok)
+			s.Equal(codes.FailedPrecondition, st.Code())
+			s.Equal(usercopy.ExecutionAlreadyFinished(execution.GetId(), tc.word), st.Message())
+
+			stored, err := executions.Get(context.Background(), execution.GetId())
+			s.Require().NoError(err)
+			s.Equal(tc.status, stored.GetStatus())
+			s.Equal(tc.reason, stored.GetStatusReason())
+			s.Equal(before.GetStatus(), stored.GetStatus())
+			s.Equal(before.GetStatusReason(), stored.GetStatusReason())
+		})
+	}
+	s.mockEngineSession.AssertNotCalled(s.T(), "RunBacktest", mock.Anything, mock.Anything, mock.Anything)
+}
+
+func (s *SessionTest) runningExecution() *backtest.Execution {
+	s.T().Helper()
+	executions := repository.Execution{Conn: s.conn}
+	execution, err := executions.Create(context.Background(), &backtest.Execution{
+		Session:   s.session.Id,
+		StartDate: &pb.Date{Year: 2024, Month: 1, Day: 1},
+		EndDate:   &pb.Date{Year: 2024, Month: 1, Day: 1},
+	}, nil)
+	s.Require().NoError(err)
+	s.Equal(backtest.ExecutionStatus_EXECUTION_STATUS_RUNNING, execution.GetStatus())
+	return execution
+}
+
+func (s *SessionTest) dialEngine(session *backtest.Session, engineSession engine.EngineSession) servicePb.SessionServicerClient {
+	s.T().Helper()
+	eng := new(engine.MockEngine)
+	eng.On("NewSession", mock.Anything, mock.Anything).Return(engineSession, nil)
+	grpcServer, _, err := api.NewGRPCSessionServer(session, s.conn, eng)
+	s.Require().NoError(err)
+	listener := bufconn.Listen(1024 * 1024)
+	go func() { _ = grpcServer.Serve(listener) }()
+	s.T().Cleanup(func() {
+		grpcServer.Stop()
+		_ = listener.Close()
+	})
+	conn, err := grpc.NewClient(listener.Addr().String(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+			return listener.Dial()
+		}),
+	)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = conn.Close() })
+	return servicePb.NewSessionServicerClient(conn)
 }
 
 func dialSession(t *testing.T, session *backtest.Session, pool *pgxpool.Pool) (servicePb.SessionServicerClient, <-chan bool) {

@@ -341,6 +341,35 @@ func TestSessionLauncherKeepsTheRunFailureSentence(t *testing.T) {
 	require.NotContains(t, err.Error(), "rpc error")
 }
 
+func TestSessionLauncherKeepsAnAlreadyFinishedSentence(t *testing.T) {
+	t.Parallel()
+
+	sentence := usercopy.ExecutionAlreadyFinished("e-1", "completed")
+	port := int64(27001)
+	store := new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+	store.On("GetSession", mock.Anything, "session-1").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy", Port: &port}, nil)
+	eventStream := new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	client := new(mockSessionClient)
+	client.On("CreateExecution", mock.Anything, mock.Anything).Return(&servicePb.CreateExecutionResponse{
+		Execution: &backtestpb.Execution{Id: "exec-1", Session: "session-1"},
+	}, nil)
+	client.On("RunExecution", mock.Anything, "exec-1").Return(status.Error(codes.FailedPrecondition, sentence))
+	client.On("Close", mock.Anything).Return(nil)
+	launcher := &ss.SessionLauncher{
+		Store:  store,
+		Stream: eventStream,
+		Dial:   func(context.Context, int64) (ss.SessionClient, error) { return client, nil },
+	}
+	_, err := launcher.Run(context.Background(), ss.RunInput{
+		ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy",
+	})
+	require.EqualError(t, err, "Couldn't run experiment 'mean-rev': execution e-1 already finished as completed, so it wasn't run again. Start a new run instead.")
+	require.NotContains(t, err.Error(), "rpc error")
+}
+
 func TestSessionLauncherHidesRawFailedPreconditionFromCreate(t *testing.T) {
 	t.Parallel()
 

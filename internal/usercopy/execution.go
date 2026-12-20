@@ -78,3 +78,11 @@ func executionRunCommand(backtest string) string {
 func ExecutionResultNotStored() string {
 	return "The backtest finished, but its result couldn't be saved. This is a bug in foreverbull. " + ReportIt
 }
+
+// ExecutionAlreadyFinished is the refusal to run an execution again after
+// it has finished. status is completed, failed, or aborted. The stored
+// status and its reason are left as they are.
+func ExecutionAlreadyFinished(executionID, status string) string {
+	return fmt.Sprintf("Execution %s already finished as %s, so it wasn't run again. Start a new run instead.",
+		strings.TrimSpace(executionID), status)
+}

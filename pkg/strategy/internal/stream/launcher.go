@@ -391,6 +391,10 @@ func fixedRunMessage(message string) bool {
 		strings.Contains(message, "didn't respond when checking where ") {
 		return true
 	}
+	if strings.Contains(message, "already finished as ") &&
+		strings.Contains(message, "so it wasn't run again. Start a new run instead.") {
+		return true
+	}
 	return strings.Contains(message, "has no data to run") &&
 		strings.Contains(message, "fbull backtest create")
 }
