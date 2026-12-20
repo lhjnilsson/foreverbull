@@ -53,9 +53,10 @@ func (db *Service) PinAlgorithms(ctx context.Context, image, ownerID string) err
 }
 
 // PinAndSetAlgorithm copies the current algorithm onto versions that have
-// none, then stores the new one, in one statement. Both writes require the
-// service to still be INTERVIEW, so a row that has moved on is left as it
-// is. changed is false in that case. The copy is the definition (functions,
+// none, then stores the new one, in one statement. The statement locks the
+// service row first, so a status change cannot land between the copy and
+// the store. Both writes require the row to still be INTERVIEW. changed is
+// false when it has moved on. The copy is the definition (functions,
 // parameters, and defaults), not the image's code.
 func (db *Service) PinAndSetAlgorithm(ctx context.Context, image, ownerID string, a *pb.Algorithm) (bool, error) {
 	image = strings.TrimSpace(image)
@@ -72,36 +73,50 @@ func (db *Service) PinAndSetAlgorithm(ctx context.Context, image, ownerID string
 	}
 
 	query := `
-		WITH pinned AS (
-			UPDATE strategy_version AS version
-			SET algorithm = service.algorithm
+		WITH locked AS (
+			SELECT service.image, service.algorithm
 			FROM service
 			WHERE service.image = $1
-			  AND service.status = $3
-			  AND version.service_image = service.image
+			  AND status=$3
+			FOR UPDATE
+		),
+		pinned AS (
+			UPDATE strategy_version AS version
+			SET algorithm = locked.algorithm
+			FROM locked
+			WHERE version.service_image = locked.image
 			  AND version.algorithm IS NULL
-			  AND service.algorithm IS NOT NULL
+			  AND locked.algorithm IS NOT NULL
 			RETURNING version.id
 		)
 		UPDATE service SET algorithm=$2
-		WHERE image=$1 AND status=$3`
+		FROM locked
+		WHERE service.image = locked.image
+		  AND status=$3`
 	args := []any{image, algorithm, pb.Service_Status_INTERVIEW}
 	if ownerID != "" {
 		query = `
-			WITH pinned AS (
-				UPDATE strategy_version AS version
-				SET algorithm = service.algorithm
+			WITH locked AS (
+				SELECT service.id, service.algorithm
 				FROM service
 				WHERE service.image = $1
 				  AND service.owner_id = $3
-				  AND service.status = $4
-				  AND version.service_id = service.id
+				  AND status=$4
+				FOR UPDATE
+			),
+			pinned AS (
+				UPDATE strategy_version AS version
+				SET algorithm = locked.algorithm
+				FROM locked
+				WHERE version.service_id = locked.id
 				  AND version.algorithm IS NULL
-				  AND service.algorithm IS NOT NULL
+				  AND locked.algorithm IS NOT NULL
 				RETURNING version.id
 			)
 			UPDATE service SET algorithm=$2
-			WHERE image=$1 AND owner_id=$3 AND status=$4`
+			FROM locked
+			WHERE service.id = locked.id
+			  AND status=$4`
 		args = []any{image, algorithm, ownerID, pb.Service_Status_INTERVIEW}
 	}
 	tag, err := db.Conn.Exec(ctx, query, args...)

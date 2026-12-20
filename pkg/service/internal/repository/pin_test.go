@@ -3,7 +3,9 @@ package repository_test
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
@@ -304,6 +306,160 @@ func TestPinAlgorithmsRefusesAnEmptyOwnerWhenAuthIsOn(t *testing.T) {
 	services := &repository.Service{Conn: pool}
 	err := services.PinAlgorithms(context.Background(), "algo:local", "")
 	require.EqualError(t, err, "service owner is empty")
+}
+
+func TestPinAndSetAlgorithmWaitsForTheServiceRow(t *testing.T) {
+	pool := newServicePool(t)
+	ctx := context.Background()
+	require.NoError(t, repository.CreateTables(ctx, pool))
+	_, err := pool.Exec(ctx, `
+		CREATE TABLE strategy_version (
+			id text PRIMARY KEY,
+			service_image text NOT NULL,
+			algorithm jsonb
+		)`)
+	require.NoError(t, err)
+
+	services := &repository.Service{Conn: pool}
+	_, err = services.Create(ctx, "algo:local")
+	require.NoError(t, err)
+	oldAlgo := &pb.Algorithm{FilePath: "old.py", Functions: []*pb.Algorithm_Function{{Name: "handle_data"}}}
+	require.NoError(t, services.SetAlgorithm(ctx, "algo:local", oldAlgo))
+	require.NoError(t, services.UpdateStatus(ctx, "algo:local", pb.Service_Status_INTERVIEW, nil))
+	_, err = pool.Exec(ctx, `INSERT INTO strategy_version (id, service_image) VALUES ('v1', 'algo:local')`)
+	require.NoError(t, err)
+
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	var held int32
+	err = tx.QueryRow(ctx, `SELECT status FROM service WHERE image = $1 FOR UPDATE`, "algo:local").Scan(&held)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE service SET status = $2 WHERE image = $1`, "algo:local", int32(pb.Service_Status_READY))
+	require.NoError(t, err)
+
+	next := &pb.Algorithm{FilePath: "new.py", Functions: []*pb.Algorithm_Function{{Name: "rebalance"}}}
+	type pinResult struct {
+		changed bool
+		err     error
+	}
+	done := make(chan pinResult, 1)
+	go func() {
+		changed, pinErr := services.PinAndSetAlgorithm(context.Background(), "algo:local", "", next)
+		done <- pinResult{changed: changed, err: pinErr}
+	}()
+	select {
+	case result := <-done:
+		t.Fatalf("pin finished while the row was locked: changed=%v err=%v", result.changed, result.err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	waitForUngrantedLock(t, ctx, pool)
+	require.NoError(t, tx.Commit(ctx))
+
+	select {
+	case result := <-done:
+		require.NoError(t, result.err)
+		require.False(t, result.changed)
+	case <-time.After(10 * time.Second):
+		t.Fatal("pin did not finish after the status change committed")
+	}
+
+	var pinned []byte
+	require.NoError(t, pool.QueryRow(ctx, `SELECT algorithm FROM strategy_version WHERE id = 'v1'`).Scan(&pinned))
+	require.Nil(t, pinned)
+	var stored []byte
+	var status int32
+	require.NoError(t, pool.QueryRow(ctx, `SELECT algorithm, status FROM service WHERE image = 'algo:local'`).Scan(&stored, &status))
+	oldRaw, err := repository.AlgorithmJSON(oldAlgo)
+	require.NoError(t, err)
+	require.JSONEq(t, string(oldRaw), string(stored))
+	require.Equal(t, int32(pb.Service_Status_READY), status)
+}
+
+func TestPinAndSetAlgorithmStaysOnOneOwner(t *testing.T) {
+	t.Setenv(environment.AuthEnabled, "true")
+	pool := newServicePool(t)
+	ctx := context.Background()
+	require.NoError(t, repository.CreateTables(ctx, pool))
+	require.NoError(t, auth.Migrate(ctx, pool))
+	admin := insertAccount(t, pool, auth.RoleAdmin)
+	require.NoError(t, repository.MigrateServiceOwner(ctx, pool, admin))
+	editor := insertAccount(t, pool, auth.RoleEditor)
+	other := insertAccount(t, pool, auth.RoleEditor)
+
+	var editorService, otherService string
+	err := pool.QueryRow(ctx, `
+		INSERT INTO service (image, owner_id, status) VALUES ('algo:local', $1, $2) RETURNING id`,
+		editor, int32(pb.Service_Status_INTERVIEW)).Scan(&editorService)
+	require.NoError(t, err)
+	err = pool.QueryRow(ctx, `
+		INSERT INTO service (image, owner_id, status) VALUES ('algo:local', $1, $2) RETURNING id`,
+		other, int32(pb.Service_Status_READY)).Scan(&otherService)
+	require.NoError(t, err)
+
+	services := &repository.Service{Conn: pool}
+	oldAlgo := &pb.Algorithm{FilePath: "old.py", Functions: []*pb.Algorithm_Function{{Name: "handle_data"}}}
+	otherAlgo := &pb.Algorithm{FilePath: "other.py", Functions: []*pb.Algorithm_Function{{Name: "other"}}}
+	require.NoError(t, services.SetAlgorithmFor(ctx, "algo:local", editor, oldAlgo))
+	require.NoError(t, services.SetAlgorithmFor(ctx, "algo:local", other, otherAlgo))
+	_, err = pool.Exec(ctx, `
+		CREATE TABLE strategy_version (
+			id text PRIMARY KEY,
+			service_image text NOT NULL,
+			service_id text NOT NULL,
+			algorithm jsonb
+		)`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO strategy_version (id, service_image, service_id) VALUES
+			('owner', 'algo:local', $1),
+			('other', 'algo:local', $2)`, editorService, otherService)
+	require.NoError(t, err)
+
+	next := &pb.Algorithm{FilePath: "new.py", Functions: []*pb.Algorithm_Function{{Name: "rebalance"}}}
+	changed, err := services.PinAndSetAlgorithm(ctx, "algo:local", editor, next)
+	require.NoError(t, err)
+	require.True(t, changed)
+	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", other, next)
+	require.NoError(t, err)
+	require.False(t, changed)
+
+	oldRaw, err := repository.AlgorithmJSON(oldAlgo)
+	require.NoError(t, err)
+	nextRaw, err := repository.AlgorithmJSON(next)
+	require.NoError(t, err)
+	otherRaw, err := repository.AlgorithmJSON(otherAlgo)
+	require.NoError(t, err)
+	var pinned, otherPinned, editorStored, otherStored []byte
+	require.NoError(t, pool.QueryRow(ctx, `SELECT algorithm FROM strategy_version WHERE id = 'owner'`).Scan(&pinned))
+	require.JSONEq(t, string(oldRaw), string(pinned))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT algorithm FROM strategy_version WHERE id = 'other'`).Scan(&otherPinned))
+	require.Nil(t, otherPinned)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT algorithm FROM service WHERE id = $1`, editorService).Scan(&editorStored))
+	require.JSONEq(t, string(nextRaw), string(editorStored))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT algorithm FROM service WHERE id = $1`, otherService).Scan(&otherStored))
+	require.JSONEq(t, string(otherRaw), string(otherStored))
+}
+
+func waitForUngrantedLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		// A row lock waits on the holder's transaction id. That lock has no
+		// database column, so pg_locks filtered by database misses it.
+		err := pool.QueryRow(ctx, `
+			SELECT count(*) FROM pg_stat_activity
+			 WHERE datname = current_database()
+			   AND wait_event_type = 'Lock'
+			   AND pid <> pg_backend_pid()`).Scan(&waiting)
+		require.NoError(t, err)
+		if waiting >= 1 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("pin did not wait for the service row")
 }
 
 func TestOwnedWritesRefuseAnEmptyOwnerWhenAuthIsOn(t *testing.T) {
