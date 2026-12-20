@@ -106,14 +106,17 @@ func TestExperimentLauncherSentences(t *testing.T) {
 		"Couldn't run experiment 'mean-rev': the backtest session didn't start, so the run wasn't started. "+step,
 		usercopy.ExperimentSessionNotStarted("mean-rev", "spy"))
 	require.Equal(t,
-		"Couldn't run experiment 'mean-rev': the session for backtest 'spy' didn't start, so the run wasn't started. "+
-			"Experiments don't load data on their own. Delete the backtest with `fbull backtest delete spy`, then create it again with `fbull backtest create`, "+
+		"Couldn't run experiment 'mean-rev': backtest 'spy' has no data to run. Experiments don't load data on their own, "+
+			"so delete it with `fbull backtest delete spy`, then create it again with `fbull backtest create`, "+
 			"then run `fbull strategy experiment mean-rev --backtest spy` again.",
 		usercopy.ExperimentSessionDidNotStart("mean-rev", "spy"))
 	require.Equal(t,
-		"Couldn't run the experiment: the session for backtest 'spy' didn't start, so the run wasn't started. "+
-			"Experiments don't load data on their own. Delete the backtest with `fbull backtest delete spy`, then create it again with `fbull backtest create`.",
+		"Couldn't run the experiment: backtest 'spy' has no data to run. Experiments don't load data on their own, "+
+			"so delete it with `fbull backtest delete spy`, then create it again with `fbull backtest create`.",
 		usercopy.ExperimentSessionDidNotStart("  ", " spy "))
+	require.NotContains(t, usercopy.ExperimentSessionDidNotStart("mean-rev", "spy"), "did not start")
+	require.NotContains(t, usercopy.ExperimentSessionDidNotStart("mean-rev", "spy"), "do not")
+	require.NotContains(t, usercopy.ExperimentSessionDidNotStart("mean-rev", "spy"), "—")
 	for _, sentence := range []string{
 		usercopy.ExperimentSessionDialFailed("mean-rev", "spy"),
 		usercopy.ExperimentExecutionRunFailed("mean-rev", "spy"),
@@ -129,6 +132,31 @@ func TestExperimentLauncherSentences(t *testing.T) {
 		require.NotContains(t, sentence, "Foreverbull")
 		require.NotContains(t, sentence, "Kubernetes")
 	}
+}
+
+func TestExperimentExecutionReportedDropsTheBacktestLead(t *testing.T) {
+	market := usercopy.GlobalMarketsRun("spy", []usercopy.MarketSymbol{{
+		Symbol: "AAPL", Place: "London", Currency: "GBP",
+	}}, nil)
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': AAPL is listed outside the US (London, GBP). Global markets aren't supported yet. Nothing was run. Delete it with `fbull backtest delete spy`, remove AAPL from the backtest file, then create it again with `fbull backtest create`.",
+		usercopy.ExperimentExecutionReported("mean-rev", market))
+	require.NotContains(t, usercopy.ExperimentExecutionReported("mean-rev", market), "couldn't run backtest")
+
+	denied := "Couldn't run backtest: the data service can't read market data. This is a bug in the Foreverbull install, not in your strategy."
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the data service can't read market data. This is a bug in the Foreverbull install, not in your strategy.",
+		usercopy.ExperimentExecutionReported("mean-rev", denied))
+}
+
+func TestExperimentBacktestMissing(t *testing.T) {
+	require.Equal(t,
+		"backtest 'spy' wasn't found. Experiments don't load data on their own, so create it with `fbull backtest create`.",
+		usercopy.ExperimentBacktestMissing("spy"))
+	require.NotContains(t, usercopy.ExperimentBacktestMissing("spy"), "do not")
+	require.NotContains(t, usercopy.ExperimentBacktestMissing("spy"), "—")
+	require.NotContains(t, usercopy.ExperimentBacktestMissing("spy"), "auto-ingest")
+	require.NotContains(t, usercopy.ExperimentBacktestMissing("spy"), "session did not start")
 }
 
 func TestExperimentInterrupted(t *testing.T) {

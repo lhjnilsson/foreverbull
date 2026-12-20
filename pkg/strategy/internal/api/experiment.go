@@ -350,9 +350,7 @@ func (s *StrategyServer) requireBacktest(ctx context.Context, name string) error
 	var found string
 	err := s.pgx.QueryRow(ctx, `SELECT name FROM backtest WHERE name=$1`, name).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return status.Errorf(codes.NotFound,
-			"backtest %q not found; create and ingest it with `fbull backtest create` — experiments do not auto-ingest",
-			name)
+		return status.Errorf(codes.NotFound, "%s", usercopy.ExperimentBacktestMissing(name))
 	}
 	if err != nil {
 		return status.Errorf(codes.Internal, "get backtest: %v", err)

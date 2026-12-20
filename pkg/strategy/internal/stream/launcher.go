@@ -97,7 +97,7 @@ func (l *SessionLauncher) Run(ctx context.Context, in RunInput) (out *RunOutput,
 		log.Error().Err(err).Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("get backtest session")
 		return nil, errors.New(usercopy.ExperimentSessionNotRead(in.StrategyName, in.BacktestName))
 	}
-	// A session with no port never started listening. Experiments do not
+	// A session with no port never started listening. Experiments don't
 	// load prices, so the next step is to create the backtest.
 	if session.Port == nil || session.GetPort() == 0 {
 		return nil, errors.New(usercopy.ExperimentSessionDidNotStart(in.StrategyName, in.BacktestName))
@@ -235,8 +235,21 @@ func (l *SessionLauncher) loadBacktest(ctx context.Context, in RunInput) (*backt
 }
 
 func missingBacktest(name string) error {
-	return fmt.Errorf("%w: backtest %q; create and ingest it with `fbull backtest create` — experiments do not auto-ingest",
-		ErrBacktestMissing, name)
+	return backtestMissingError{name: name}
+}
+
+// backtestMissingError is the sentence a user sees. Unwrap keeps
+// ErrBacktestMissing so callers can still branch on it.
+type backtestMissingError struct {
+	name string
+}
+
+func (e backtestMissingError) Error() string {
+	return usercopy.ExperimentBacktestMissing(e.name)
+}
+
+func (e backtestMissingError) Unwrap() error {
+	return ErrBacktestMissing
 }
 
 func (l *SessionLauncher) openSession(ctx context.Context, in RunInput) (*backtestpb.Session, string, error) {

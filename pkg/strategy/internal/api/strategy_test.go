@@ -636,9 +636,10 @@ func (test *StrategyServerTest) TestCreateExperiment() {
 		st, ok := status.FromError(err)
 		test.True(ok)
 		test.Equal(codes.NotFound, st.Code())
-		test.Contains(st.Message(), "commodities")
-		test.Contains(st.Message(), "fbull backtest create")
-		test.Contains(st.Message(), "do not auto-ingest")
+		test.Equal("backtest 'commodities' wasn't found. Experiments don't load data on their own, so create it with `fbull backtest create`.", st.Message())
+		test.NotContains(st.Message(), "do not")
+		test.NotContains(st.Message(), "—")
+		test.NotContains(st.Message(), "auto-ingest")
 		test.launcher.AssertNotCalled(test.T(), "Run", mock.Anything, mock.Anything)
 	})
 
