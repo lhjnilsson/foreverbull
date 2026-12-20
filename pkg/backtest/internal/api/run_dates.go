@@ -3,10 +3,10 @@ package api
 import (
 	"fmt"
 
+	fbgrpc "github.com/lhjnilsson/foreverbull/internal/grpc"
 	commonPB "github.com/lhjnilsson/foreverbull/pkg/pb"
 	"github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // resolveRunDates checks a run's dates against the backtest's periods before
@@ -17,9 +17,9 @@ import (
 func resolveRunDates(stored *backtest.Backtest, start, end *commonPB.Date) (*commonPB.Date, *commonPB.Date, error) {
 	first, last := backtestRange(stored.GetPeriods())
 	if first == nil || last == nil {
-		return nil, nil, status.Errorf(codes.FailedPrecondition,
+		return nil, nil, fbgrpc.UserSentence(codes.FailedPrecondition, fmt.Sprintf(
 			"Backtest '%[1]s' has no data to run. Delete it with `fbull backtest delete %[1]s`, "+
-				"then create it again with `fbull backtest create`.", stored.GetName())
+				"then create it again with `fbull backtest create`.", stored.GetName()))
 	}
 	if start == nil {
 		start = first
@@ -35,15 +35,15 @@ func resolveRunDates(stored *backtest.Backtest, start, end *commonPB.Date) (*com
 
 	switch {
 	case startTime.Before(commonPB.DateToTime(first)):
-		return nil, nil, status.Errorf(codes.InvalidArgument,
-			"Start %s is before backtest '%s' begins. %s", commonPB.DateToDateString(start), name, hint)
+		return nil, nil, fbgrpc.UserSentence(codes.InvalidArgument, fmt.Sprintf(
+			"Start %s is before backtest '%s' begins. %s", commonPB.DateToDateString(start), name, hint))
 	case endTime.After(commonPB.DateToTime(last)):
-		return nil, nil, status.Errorf(codes.InvalidArgument,
-			"End %s is after backtest '%s' ends. %s", commonPB.DateToDateString(end), name, hint)
+		return nil, nil, fbgrpc.UserSentence(codes.InvalidArgument, fmt.Sprintf(
+			"End %s is after backtest '%s' ends. %s", commonPB.DateToDateString(end), name, hint))
 	case startTime.After(endTime):
-		return nil, nil, status.Errorf(codes.InvalidArgument,
+		return nil, nil, fbgrpc.UserSentence(codes.InvalidArgument, fmt.Sprintf(
 			"Start %s is after end %s. Pick a start on or before the end.",
-			commonPB.DateToDateString(start), commonPB.DateToDateString(end))
+			commonPB.DateToDateString(start), commonPB.DateToDateString(end)))
 	}
 	return start, end, nil
 }

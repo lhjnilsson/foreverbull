@@ -5,6 +5,7 @@ from foreverbull.pb.foreverbull.backtest.service.v1 import engine_pb_grpc as eng
 from foreverbull_zipline.engine import Engine
 from foreverbull_zipline.engine import EngineRequestError
 from foreverbull_zipline.errors import PlainSentence
+from foreverbull_zipline.user_sentence import abort_user_sentence
 
 
 # The broker reads this before a get_result error to tell the engine's own
@@ -22,7 +23,7 @@ class SessionServiceServicer(engine_service_pb_grpc.EngineSessionServiceSync):
             return self.engine.run_backtest(request)
         except PlainSentence as exc:
             # A refused run: the broker shows this sentence to `fbull` as is.
-            context.abort(grpc.StatusCode.FAILED_PRECONDITION, redact_text(str(exc)))
+            abort_user_sentence(context, grpc.StatusCode.FAILED_PRECONDITION, redact_text(str(exc)))
 
     def get_current_period(self, request, context):
         try:
@@ -30,7 +31,7 @@ class SessionServiceServicer(engine_service_pb_grpc.EngineSessionServiceSync):
         except PlainSentence as exc:
             # A run that stopped for a reason it can name, such as a dividend
             # it didn't pay: the broker shows this sentence as is.
-            context.abort(grpc.StatusCode.FAILED_PRECONDITION, redact_text(str(exc)))
+            abort_user_sentence(context, grpc.StatusCode.FAILED_PRECONDITION, redact_text(str(exc)))
 
     def place_orders_and_continue(self, request, context):
         try:
@@ -38,7 +39,7 @@ class SessionServiceServicer(engine_service_pb_grpc.EngineSessionServiceSync):
         except PlainSentence as exc:
             # A universe-drop close that could not fill. The broker shows
             # this sentence to fbull as it is written.
-            context.abort(grpc.StatusCode.FAILED_PRECONDITION, redact_text(str(exc)))
+            abort_user_sentence(context, grpc.StatusCode.FAILED_PRECONDITION, redact_text(str(exc)))
 
     def get_result(self, request, context):
         try:
