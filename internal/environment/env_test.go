@@ -464,3 +464,29 @@ func TestSetupRejectsAnInvalidServicePodCap(t *testing.T) {
 		require.EqualError(t, Setup(), want, value)
 	}
 }
+
+func TestServicePodPullPolicyDefaultsAndAcceptsKubernetesPolicies(t *testing.T) {
+	t.Setenv(ServicePodPullPolicy, "")
+	policy, err := GetServicePodPullPolicy()
+	require.NoError(t, err)
+	require.Empty(t, policy)
+
+	for _, value := range []string{"Always", "IfNotPresent", "Never", " Never "} {
+		t.Setenv(ServicePodPullPolicy, value)
+		policy, err = GetServicePodPullPolicy()
+		require.NoError(t, err, value)
+		require.Equal(t, strings.TrimSpace(value), policy)
+	}
+}
+
+func TestSetupRejectsAnInvalidServicePodPullPolicy(t *testing.T) {
+	validEnv(t)
+	for value, want := range map[string]string{
+		"always": `SERVICE_POD_PULL_POLICY="always" is not a Kubernetes image pull policy; set it to Always, IfNotPresent, or Never`,
+		"  ":     `SERVICE_POD_PULL_POLICY="  " is not a Kubernetes image pull policy; set it to Always, IfNotPresent, or Never`,
+		"true":   `SERVICE_POD_PULL_POLICY="true" is not a Kubernetes image pull policy; set it to Always, IfNotPresent, or Never`,
+	} {
+		t.Setenv(ServicePodPullPolicy, value)
+		require.EqualError(t, Setup(), want, value)
+	}
+}
