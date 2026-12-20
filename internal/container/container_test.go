@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -240,6 +241,55 @@ func TestRemoveDeletesAServicePod(t *testing.T) {
 		context.Background(), "worker-1", metav1.GetOptions{},
 	)
 	require.True(t, apierrors.IsNotFound(err))
+}
+
+func TestRemoveDeletesThePodUIDItRead(t *testing.T) {
+	eng := testEngine(t)
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.NoError(t, err)
+	pods := eng.(*engine).client.CoreV1().Pods(testNamespace)
+	pod, err := pods.Get(context.Background(), "worker-1", metav1.GetOptions{})
+	require.NoError(t, err)
+	// The fake client does not assign a UID. The apiserver does, and Remove
+	// must pass through the UID it read.
+	pod.UID = types.UID("11111111-2222-3333-4444-555555555555")
+	_, err = pods.Update(context.Background(), pod, metav1.UpdateOptions{})
+	require.NoError(t, err)
+
+	client := eng.(*engine).client.(*fake.Clientset)
+	var got types.UID
+	client.PrependReactor("delete", "pods", func(action ktesting.Action) (bool, runtime.Object, error) {
+		del := action.(ktesting.DeleteAction)
+		opts := del.GetDeleteOptions()
+		require.NotNil(t, opts.Preconditions)
+		require.NotNil(t, opts.Preconditions.UID)
+		got = *opts.Preconditions.UID
+		return false, nil, nil
+	})
+
+	require.NoError(t, eng.Remove(context.Background(), "worker-1"))
+	require.Equal(t, pod.UID, got)
+}
+
+func TestRemoveLeavesAPodWhenTheUIDPreconditionFails(t *testing.T) {
+	eng := testEngine(t)
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.NoError(t, err)
+
+	client := eng.(*engine).client.(*fake.Clientset)
+	client.PrependReactor("delete", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewConflict(
+			schema.GroupResource{Resource: "pods"}, "worker-1", errors.New("uid precondition failed"),
+		)
+	})
+
+	err = eng.Remove(context.Background(), "worker-1")
+	require.ErrorContains(t, err, "uid precondition failed")
+
+	_, err = eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-1", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
 }
 
 func TestRemoveMissingPodIsSuccess(t *testing.T) {

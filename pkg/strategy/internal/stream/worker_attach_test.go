@@ -370,6 +370,29 @@ func TestSessionLauncherHidesAPullFailureAndAPodStop(t *testing.T) {
 	assertNoClusterText(t, err.Error())
 }
 
+func TestSessionLauncherSaysWhenThePodFailedImmediately(t *testing.T) {
+	t.Parallel()
+	pod := new(container.MockContainer)
+	engine := new(container.MockEngine)
+	engine.On("Start", mock.Anything, "algo:local", mock.Anything).Return(pod, nil)
+	engine.On("WaitRunning", mock.Anything, mock.Anything).Return(&container.PodExitError{
+		Name: "run-1", Phase: container.PodPhaseFailed, Reason: "OOMKilled",
+	})
+	engine.On("Remove", mock.Anything, mock.Anything).Return(nil)
+	launcher := experimentLauncher(t, engine, nil)
+	_, err := launcher.Run(context.Background(), ss.RunInput{
+		ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy", ServiceImage: "algo:local",
+	})
+	sentence, ok := usercopy.ServiceStoppedBeforeRunning("algo:local", container.PodPhaseFailed, "OOMKilled")
+	require.True(t, ok)
+	require.EqualError(t, err, sentence)
+	require.NotContains(t, err.Error(), "10 seconds")
+	require.NotContains(t, err.Error(), "run-1")
+	var exited *container.PodExitError
+	require.ErrorAs(t, err, &exited)
+	assertNoClusterText(t, err.Error())
+}
+
 func TestSessionLauncherSaysWhenThePodExited(t *testing.T) {
 	t.Parallel()
 	pod := new(container.MockContainer)

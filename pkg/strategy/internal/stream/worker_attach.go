@@ -126,6 +126,7 @@ func logServiceStart(in serviceAttach, cause error) {
 // was named.
 func serviceStartSentence(strategy, backtest, image string, cause error) error {
 	var pull *container.ImagePullError
+	var exited *container.PodExitError
 	var waiting *container.NotRunningError
 	var capped *container.PodCapError
 	var uncounted *container.PodCountError
@@ -136,6 +137,14 @@ func serviceStartSentence(strategy, backtest, image string, cause error) error {
 		return errors.New(usercopy.ServicePodsUncounted(image))
 	case errors.As(cause, &pull):
 		return errors.New(usercopy.ServiceImagePull(image))
+	case errors.As(cause, &exited):
+		if text, ok := usercopy.ServiceStoppedBeforeRunning(image, exited.Phase, exited.Reason); ok {
+			return &serviceExitError{text: text, cause: exited}
+		}
+		if strings.TrimSpace(strategy) == "" {
+			return errors.New(usercopy.BacktestServiceNotStarted(backtest, image))
+		}
+		return errors.New(usercopy.ExperimentServiceNotStarted(strategy, backtest, image))
 	case errors.As(cause, &waiting):
 		return errors.New(usercopy.ServiceDidNotRun(image, container.ServiceRunningWait))
 	default:
@@ -144,6 +153,27 @@ func serviceStartSentence(strategy, backtest, image string, cause error) error {
 		}
 		return errors.New(usercopy.ExperimentServiceNotStarted(strategy, backtest, image))
 	}
+}
+
+// serviceExitError is the sentence a caller shows. Unwrap keeps the pod
+// exit so a response can tell it from the startup timeout.
+type serviceExitError struct {
+	text  string
+	cause error
+}
+
+func (e *serviceExitError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.text
+}
+
+func (e *serviceExitError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.cause
 }
 
 func workerPodName() string {

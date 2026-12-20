@@ -656,7 +656,12 @@ func (e *engine) Remove(ctx context.Context, name string) error {
 		return fmt.Errorf("pod %s is not a service pod", name)
 	}
 
-	err = pods.Delete(ctx, name, metav1.DeleteOptions{})
+	// UID is the pod Get just returned. A recreate with the same name has
+	// another UID, and this delete must not remove that pod.
+	uid := pod.UID
+	err = pods.Delete(ctx, name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("error deleting pod %s: %w", name, err)
 	}
@@ -720,8 +725,40 @@ func (e *ImagePullError) Error() string {
 	return fmt.Sprintf("couldn't pull image %s: %s", e.Image, e.Reason)
 }
 
+// PodPhaseFailed and PodPhaseSucceeded are the pod phases PodExitError
+// reports. They match the Kubernetes phase strings.
+const (
+	PodPhaseFailed    = "Failed"
+	PodPhaseSucceeded = "Succeeded"
+)
+
+// PodExitError is a pod that reached Failed or Succeeded before it was
+// running. Reason is the kubelet's short token, such as OOMKilled, when
+// that token is safe to show. The container log is not included: it can
+// contain credentials the image printed, and the pod is deleted after
+// this error is returned.
+type PodExitError struct {
+	Name   string
+	Phase  string
+	Reason string
+}
+
+func (e *PodExitError) Error() string {
+	if e == nil {
+		return "pod exited before running"
+	}
+	phase := e.Phase
+	if phase == "" {
+		phase = "exited"
+	}
+	if e.Reason == "" {
+		return fmt.Sprintf("pod %s is %s", e.Name, phase)
+	}
+	return fmt.Sprintf("pod %s is %s: %s", e.Name, phase, e.Reason)
+}
+
 // NotRunningError is a pod that was neither running nor a pull failure
-// when the wait ended.
+// nor a terminal phase when the wait ended.
 type NotRunningError struct {
 	Name string
 }
@@ -761,6 +798,13 @@ func (e *engine) WaitRunning(ctx context.Context, name string) error {
 			return err
 		}
 
+		// A pod that already exited is not a timeout, even when the wait
+		// deadline has also passed.
+		var exited *PodExitError
+		if errors.As(err, &exited) {
+			return err
+		}
+
 		if err != nil && waitCtx.Err() != nil {
 			return &NotRunningError{Name: name}
 		}
@@ -784,12 +828,67 @@ func (e *engine) observePod(ctx context.Context, name string) error {
 	}
 
 	// RestartPolicy Never leaves a crash or a finished process in a terminal
-	// phase. Waiting out the timeout would report the same failure later.
+	// phase. Waiting out the timeout would report the same failure later,
+	// and Remove then deletes the pod, so the reason has to be read now.
+	// The container log is left unread: it can contain credentials.
 	if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
-		return &NotRunningError{Name: name}
+		return &PodExitError{
+			Name:   name,
+			Phase:  string(pod.Status.Phase),
+			Reason: podExitReason(pod),
+		}
 	}
 
 	return errPodPending
+}
+
+func podExitReason(pod *corev1.Pod) string {
+	if pod == nil {
+		return ""
+	}
+	if reason := terminatedReason(pod.Status.ContainerStatuses); reason != "" {
+		return reason
+	}
+	if reason := terminatedReason(pod.Status.InitContainerStatuses); reason != "" {
+		return reason
+	}
+	return safeReason(pod.Status.Reason)
+}
+
+func terminatedReason(statuses []corev1.ContainerStatus) string {
+	var fallback string
+	for _, status := range statuses {
+		term := status.State.Terminated
+		if term == nil {
+			continue
+		}
+		reason := safeReason(term.Reason)
+		if reason == "" {
+			continue
+		}
+		if status.Name == "service" {
+			return reason
+		}
+		if fallback == "" {
+			fallback = reason
+		}
+	}
+	return fallback
+}
+
+// safeReason keeps a kubelet reason token. A message, a path, or anything
+// with punctuation is dropped so it cannot land in a stored sentence.
+func safeReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || len(reason) > 64 {
+		return ""
+	}
+	for _, r := range reason {
+		if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return ""
+		}
+	}
+	return reason
 }
 
 func imagePullFailure(pod *corev1.Pod) (reason, image string, failed bool) {

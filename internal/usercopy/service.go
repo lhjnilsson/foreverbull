@@ -2,6 +2,7 @@ package usercopy
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,43 @@ func ServiceImagePull(image string) string {
 // after wait. The number of seconds is wait, not a separate copy of it.
 func ServiceDidNotRun(image string, wait time.Duration) string {
 	return fmt.Sprintf("The service for image '%s' didn't start running within %d seconds. Check that the image starts a foreverbull service (%s), then register the service again.", image, int(wait.Seconds()), ServiceImageGuide)
+}
+
+// ServiceStoppedBeforeRunning is the ERROR text when the pod reaches Failed
+// or Succeeded before it is running. phase is "Failed" or "Succeeded".
+// reason is a short kubelet token, or empty. The bool is false when phase
+// is neither, and the sentence is empty.
+func ServiceStoppedBeforeRunning(image, phase, reason string) (string, bool) {
+	reason = displayReason(reason)
+	switch phase {
+	case "Failed":
+		if reason == "" {
+			return fmt.Sprintf("The service for image '%s' failed before it was running. Check that the image starts a foreverbull service (%s) and keeps running, then register the service again.", image, ServiceImageGuide), true
+		}
+		return fmt.Sprintf("The service for image '%s' failed before it was running (%s). Check that the image starts a foreverbull service (%s) and keeps running, then register the service again.", image, reason, ServiceImageGuide), true
+	case "Succeeded":
+		if reason == "" {
+			return fmt.Sprintf("The service for image '%s' exited before it was running. Check that the image starts a foreverbull service (%s) and keeps running, then register the service again.", image, ServiceImageGuide), true
+		}
+		return fmt.Sprintf("The service for image '%s' exited before it was running (%s). Check that the image starts a foreverbull service (%s) and keeps running, then register the service again.", image, reason, ServiceImageGuide), true
+	default:
+		return "", false
+	}
+}
+
+// displayReason keeps a kubelet reason token. Anything else is dropped so
+// it cannot change the sentence.
+func displayReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" || len(reason) > 64 {
+		return ""
+	}
+	for _, r := range reason {
+		if (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return ""
+		}
+	}
+	return reason
 }
 
 // ServiceStartInternal is the ERROR text when starting the pod fails

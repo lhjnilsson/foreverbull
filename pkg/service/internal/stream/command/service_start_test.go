@@ -228,6 +228,103 @@ func TestServiceStartDisabledWithNoRowWritesNothing(t *testing.T) {
 	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
 }
 
+func TestServiceStartRemovesAPodLeftAfterTheErrorWasStored(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image}
+	eng := new(container.MockEngine)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil).Once()
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(&container.NotRunningError{Name: "worker-1"}).Once()
+	eng.On("Remove", mock.Anything, "worker-1").Return(errors.New("delete failed")).Once()
+	already := apierrors.NewAlreadyExists(schema.GroupResource{Resource: "pods"}, "worker-1")
+	eng.On("Start", mock.Anything, image, "worker-1").Return(nil, fmt.Errorf("error creating pod: %w", already)).Once()
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil).Once()
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.ErrorContains(t, err, "delete failed")
+
+	err = command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.Error(t, err)
+	require.True(t, apierrors.IsAlreadyExists(err))
+	eng.AssertNumberOfCalls(t, "Remove", 2)
+}
+
+func TestServiceStartDoesNotRemoveAnExistingPodThatIsNotInError(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	for _, status := range []pb.Service_Status_Status{
+		pb.Service_Status_CREATED,
+		pb.Service_Status_INTERVIEW,
+		pb.Service_Status_READY,
+	} {
+		t.Run(status.String(), func(t *testing.T) {
+			conn := &recordingConn{image: image, rowStatus: status, rowStatusSet: status != pb.Service_Status_CREATED}
+			eng := new(container.MockEngine)
+			already := apierrors.NewAlreadyExists(schema.GroupResource{Resource: "pods"}, "worker-1")
+			eng.On("Start", mock.Anything, image, "worker-1").Return(nil, fmt.Errorf("error creating pod: %w", already))
+
+			err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+			require.Error(t, err)
+			require.True(t, apierrors.IsAlreadyExists(err))
+			eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+func TestServiceStartDoesNotRemoveWhenTheErrorStatusCannotBeRead(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image, serviceReadLimit: 1}
+	eng := new(container.MockEngine)
+	already := apierrors.NewAlreadyExists(schema.GroupResource{Resource: "pods"}, "worker-1")
+	eng.On("Start", mock.Anything, image, "worker-1").Return(nil, fmt.Errorf("error creating pod: %w", already))
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.ErrorContains(t, err, "status read failed")
+	require.True(t, apierrors.IsAlreadyExists(err))
+	eng.AssertNotCalled(t, "Remove", mock.Anything, mock.Anything)
+}
+
+func TestServiceStartReportsARemoveFailureForAPodLeftInError(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image, rowStatus: pb.Service_Status_ERROR, rowStatusSet: true}
+	eng := new(container.MockEngine)
+	already := apierrors.NewAlreadyExists(schema.GroupResource{Resource: "pods"}, "worker-1")
+	eng.On("Start", mock.Anything, image, "worker-1").Return(nil, fmt.Errorf("error creating pod: %w", already))
+	eng.On("Remove", mock.Anything, "worker-1").Return(errors.New("delete failed"))
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	require.ErrorContains(t, err, "delete failed")
+	require.True(t, apierrors.IsAlreadyExists(err))
+	_, _, wrote := conn.statusUpdate()
+	require.False(t, wrote)
+	eng.AssertNumberOfCalls(t, "Remove", 1)
+}
+
+func TestServiceStartRecordsAnExitInsteadOfTheWait(t *testing.T) {
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	const image = "ghcr.io/lhjnilsson/zipline:local"
+	conn := &recordingConn{image: image}
+	eng := new(container.MockEngine)
+	eng.On("Start", mock.Anything, image, "worker-1").Return(new(container.MockContainer), nil)
+	eng.On("WaitRunning", mock.Anything, "worker-1").Return(&container.PodExitError{
+		Name: "worker-1", Phase: container.PodPhaseFailed, Reason: "OOMKilled",
+	})
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
+
+	err := command.ServiceStart(context.Background(), startMessage(t, conn, eng, image, "worker-1"))
+	sentence, ok := usercopy.ServiceStoppedBeforeRunning(image, container.PodPhaseFailed, "OOMKilled")
+	require.True(t, ok)
+	require.ErrorContains(t, err, sentence)
+	require.NotContains(t, sentence, "10 seconds")
+
+	_, text, wrote := conn.statusUpdate()
+	require.True(t, wrote)
+	require.Equal(t, sentence, text)
+	eng.AssertNumberOfCalls(t, "Remove", 1)
+}
+
 func TestServiceStartDoesNotRemoveWhenThePodAlreadyExists(t *testing.T) {
 	t.Setenv(environment.ServicesStartEnabled, "true")
 	const image = "ghcr.io/lhjnilsson/zipline:local"
@@ -396,6 +493,9 @@ type recordingConn struct {
 	rowStatusSet    bool
 	// refuseFinish makes an ERROR or READY write that names the current status change nothing.
 	refuseFinish bool
+	// serviceReadLimit, when set, fails the service read after that many.
+	serviceReadLimit int
+	serviceReads     int
 }
 
 func (c *recordingConn) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
@@ -408,7 +508,11 @@ func (c *recordingConn) Query(_ context.Context, sql string, _ ...any) (pgx.Rows
 	if c.missingService {
 		return &oneRow{empty: true}, nil
 	}
-	return &oneRow{scan: serviceScan(c.image)}, nil
+	c.serviceReads++
+	if c.serviceReadLimit > 0 && c.serviceReads > c.serviceReadLimit {
+		return nil, errors.New("status read failed")
+	}
+	return &oneRow{scan: c.scanService}, nil
 }
 
 func (c *recordingConn) QueryRow(context.Context, string, ...any) pgx.Row {
@@ -543,15 +647,13 @@ type errRow struct{ err error }
 
 func (r errRow) Scan(...any) error { return r.err }
 
-func serviceScan(image string) func(...any) error {
-	return func(dest ...any) error {
-		*dest[0].(*string) = image
-		*dest[1].(*[]byte) = nil
-		*dest[2].(*pb.Service_Status_Status) = pb.Service_Status_CREATED
-		*dest[3].(**string) = nil
-		*dest[4].(*time.Time) = time.Unix(1, 0).UTC()
-		return nil
-	}
+func (c *recordingConn) scanService(dest ...any) error {
+	*dest[0].(*string) = c.image
+	*dest[1].(*[]byte) = nil
+	*dest[2].(*pb.Service_Status_Status) = c.currentStatus()
+	*dest[3].(**string) = nil
+	*dest[4].(*time.Time) = time.Unix(1, 0).UTC()
+	return nil
 }
 
 func (c *recordingConn) scanInstance(dest ...any) error {
