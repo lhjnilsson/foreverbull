@@ -1,10 +1,10 @@
-import { createDataFrame, DataFrame, FieldType } from '@grafana/data';
+import { createDataFrame, DataFrame, Field, FieldType } from '@grafana/data';
 
 import { ConfigurationView, ExecutionArguments } from './types';
 
 const METADATA_FIELDS = ['backtest', 'benchmark', 'session', 'start', 'end', 'execution'] as const;
 
-function column(name: string, values: string[]) {
+function column(name: string, values: string[]): Partial<Field<string>> {
   return { name, type: FieldType.string, values };
 }
 

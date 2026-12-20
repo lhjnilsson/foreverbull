@@ -21,15 +21,19 @@ import {
   resolveExecutionIds,
   spanFromExecutionOptions,
   spanFromFrames,
+  type EpochRange,
+  type SpanSource,
 } from './executionRange';
-import type { EpochRange, SpanSource } from './executionRange';
 import {
   dashboardEntry,
   loadExecutionVariableOptions,
   shouldResetExecutionEntry,
   usesExecutionBacktestSelector,
+  type DashboardEntry,
+  type ExecutionPin,
+  type ExecutionVariableResult,
+  type ExecutionVariableState,
 } from './executionVariable';
-import type { DashboardEntry, ExecutionPin, ExecutionVariableResult, ExecutionVariableState } from './executionVariable';
 import {
   applyExecutionTemplates,
   isConfigurationQuery,
