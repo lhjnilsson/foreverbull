@@ -345,6 +345,9 @@ func (c *IGClient) orderRequest(order *pb.Order) (Listing, igCreatePosition, err
 	if err != nil {
 		return Listing{}, igCreatePosition{}, err
 	}
+	if err := requireOrderListing(listing, order.GetSymbol()); err != nil {
+		return Listing{}, igCreatePosition{}, err
+	}
 	if listing.IGEpic == "" || listing.IGShareSize <= 0 {
 		return Listing{}, igCreatePosition{}, fmt.Errorf("isin %s: %w", isin, supplier.ErrNotTradable)
 	}

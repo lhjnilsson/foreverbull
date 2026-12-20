@@ -363,6 +363,9 @@ func (c *IBKRClient) orderRequest(order *pb.Order) (Listing, ibkrPlaceRequest, e
 	if err != nil {
 		return Listing{}, ibkrPlaceRequest{}, err
 	}
+	if err := requireOrderListing(listing, order.GetSymbol()); err != nil {
+		return Listing{}, ibkrPlaceRequest{}, err
+	}
 	if listing.IBKRConID == 0 {
 		return Listing{}, ibkrPlaceRequest{}, fmt.Errorf("isin %s: %w", isin, supplier.ErrNotTradable)
 	}

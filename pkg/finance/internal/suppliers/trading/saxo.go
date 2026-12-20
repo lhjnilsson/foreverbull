@@ -377,6 +377,9 @@ func (c *SaxoClient) orderRequest(order *pb.Order) (Listing, saxoOrderRequest, e
 	if err != nil {
 		return Listing{}, saxoOrderRequest{}, err
 	}
+	if err := requireOrderListing(listing, order.GetSymbol()); err != nil {
+		return Listing{}, saxoOrderRequest{}, err
+	}
 	if listing.SaxoUIC == 0 || listing.SaxoAssetType == "" {
 		return Listing{}, saxoOrderRequest{}, fmt.Errorf("isin %s: %w", isin, supplier.ErrNotTradable)
 	}

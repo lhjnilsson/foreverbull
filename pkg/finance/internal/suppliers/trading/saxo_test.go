@@ -199,7 +199,7 @@ func TestSaxoMarketBuy(t *testing.T) {
 	require.False(t, hasPrice)
 	_, hasOpen := fields["ToOpenClose"]
 	require.False(t, hasOpen)
-	require.NotContains(t, string(posts[0].body), "NOT_SENT")
+	require.NotContains(t, string(posts[0].body), "AAPL")
 	require.Equal(t, "Bearer", posts[0].header.Get("Authorization"))
 	require.Equal(t, "application/json", posts[0].header.Get("Content-Type"))
 }
@@ -433,6 +433,7 @@ func TestSaxoEmptyBrokerID(t *testing.T) {
 	client, _ := newSaxo(t, b)
 	order := marketOrder(10)
 	order.Isin = row.ISIN
+	order.Symbol = row.Symbol
 	placed, err := client.PlaceOrder(context.Background(), order)
 	require.ErrorIs(t, err, supplier.ErrNotTradable)
 	require.Nil(t, placed)
