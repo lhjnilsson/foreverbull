@@ -96,8 +96,7 @@ jobs:
       - name: Jest
         run: npm run test:ci
 
-  # The broker image runs this same build. The known backtests.tsx
-  # diagnostic is older than the docs bundle and stays the only allowlist.
+  # The broker image runs this same build.
   web:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -122,21 +121,7 @@ jobs:
       - name: Generate docs
         run: node scripts/generate-docs.mjs
       - name: Typecheck
-        run: |
-          set +e
-          npx tsc --noEmit --pretty false > /tmp/tsc.txt
-          status=$?
-          set -e
-          filtered="$(grep 'error TS' /tmp/tsc.txt | grep -v 'src/routes/backtests.tsx(541,11)' || true)"
-          if [ -n "${filtered}" ]; then
-            cat /tmp/tsc.txt
-            exit 1
-          fi
-          if [ "${status}" -ne 0 ] && ! grep -q 'src/routes/backtests.tsx(541,11)' /tmp/tsc.txt; then
-            cat /tmp/tsc.txt
-            echo "tsc exited ${status}"
-            exit "${status}"
-          fi
+        run: npx tsc --noEmit
       - name: Build
         run: npm run build
 
