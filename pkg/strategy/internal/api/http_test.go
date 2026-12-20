@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/internal/web"
 	backtestpb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
@@ -314,6 +315,64 @@ func TestHTTP(t *testing.T) {
 		require.Equal(t, "spy", launcher.in.BacktestName)
 		require.NotContains(t, rec.Body.String(), "marked FAILED")
 		require.NotContains(t, rec.Body.String(), "experiment")
+	})
+
+	t.Run("start at the pod cap shows the sentence", func(t *testing.T) {
+		const image = "algo:local"
+		for _, limit := range []int{1, 8, environment.ServicePodMaxRunningMax} {
+			sentence := usercopy.ServicePodsAtCap(image, limit)
+			lookup := &fakeServiceLookup{item: &servicepb.Service{
+				Image:     image,
+				Algorithm: &servicepb.Algorithm{FilePath: "algo.py"},
+			}}
+			launcher := &fakeLauncher{err: errors.New(sentence)}
+			mux := http.NewServeMux()
+			api.RegisterExecutionHTTP(mux, lookup, launcher)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/backtests/spy/executions", `{"service":"algo:local"}`))
+
+			require.Equal(t, http.StatusConflict, rec.Code, sentence)
+			require.JSONEq(t, `{"error":"`+sentence+`"}`, rec.Body.String())
+			require.NotContains(t, rec.Body.String(), `"error":"internal"`)
+			require.True(t, launcher.called)
+		}
+	})
+
+	t.Run("start does not show a cap sentence for another image", func(t *testing.T) {
+		sentence := usercopy.ServicePodsAtCap("other:local", 8)
+		lookup := &fakeServiceLookup{item: &servicepb.Service{
+			Image:     "algo:local",
+			Algorithm: &servicepb.Algorithm{FilePath: "algo.py"},
+		}}
+		launcher := &fakeLauncher{err: errors.New(sentence)}
+		mux := http.NewServeMux()
+		api.RegisterExecutionHTTP(mux, lookup, launcher)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/backtests/spy/executions", `{"service":"algo:local"}`))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.JSONEq(t, `{"error":"internal"}`, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), "other:local")
+		require.True(t, launcher.called)
+	})
+
+	t.Run("start when pods cannot be counted shows the sentence", func(t *testing.T) {
+		const image = "algo:local"
+		sentence := usercopy.ServicePodsUncounted(image)
+		lookup := &fakeServiceLookup{item: &servicepb.Service{
+			Image:     image,
+			Algorithm: &servicepb.Algorithm{FilePath: "algo.py"},
+		}}
+		launcher := &fakeLauncher{err: errors.New(sentence)}
+		mux := http.NewServeMux()
+		api.RegisterExecutionHTTP(mux, lookup, launcher)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/backtests/spy/executions", `{"service":"algo:local"}`))
+
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		require.JSONEq(t, `{"error":"`+sentence+`"}`, rec.Body.String())
+		require.NotEqual(t, `{"error":"internal"}`, rec.Body.String())
+		require.True(t, launcher.called)
 	})
 
 	t.Run("start failure hides the cause", func(t *testing.T) {
