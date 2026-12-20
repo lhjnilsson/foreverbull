@@ -259,8 +259,8 @@ class WorkerDaemon(WorkerInstance):
 def failure_response(exc: BaseException) -> worker_service_pb.WorkerResponse:
     """The reply a bar sends when the strategy raised.
 
-    exception_type is the class name only. The text stays on error, where
-    the broker does not show it.
+    exception_type is the class name only, at most 64 characters. The text
+    stays on error, where the broker does not show it.
     """
     message, exception_type = worker_request_failure(exc)
     response = worker_service_pb.WorkerResponse()

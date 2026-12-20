@@ -68,6 +68,38 @@ def test_worker_failure_response_names_the_exception_type():
     assert "cash reserve" not in response.exception_type
 
 
+def test_exception_type_longer_than_64_characters_is_capped():
+    long_name = "E" + ("r" * 80)
+    long_error = type(long_name, (Exception,), {})
+    _message, exception_type = worker_request_failure(long_error("boom"))
+    assert exception_type == long_name[:64]
+    assert len(exception_type) == 64
+    assert long_name not in exception_type
+
+    response = worker.failure_response(long_error("boom"))
+    assert response.exception_type == long_name[:64]
+    assert len(response.exception_type) == 64
+
+    exact = "E" + ("x" * 63)
+    exact_error = type(exact, (Exception,), {})
+    _message, exception_type = worker_request_failure(exact_error("boom"))
+    assert exception_type == exact
+    assert len(exception_type) == 64
+
+
+def test_exception_type_cap_counts_characters_not_bytes():
+    # Ä is one character and two UTF-8 bytes. A byte cap would split it.
+    name = "Ä" * 65
+    err = type(name, (Exception,), {})("boom")
+    _message, exception_type = worker_request_failure(err)
+    assert exception_type == "Ä" * 64
+    assert len(exception_type) == 64
+    assert len(exception_type.encode()) == 128
+
+    response = worker.failure_response(err)
+    assert response.exception_type == "Ä" * 64
+
+
 def test_worker_failure_response_leaves_the_type_unset_for_market_data():
     orig = _DatabaseError("permission denied for table asset_symbol", sqlstate="42501")
     response = worker.failure_response(_Wrapped("SELECT 1 FROM asset_symbol", orig))

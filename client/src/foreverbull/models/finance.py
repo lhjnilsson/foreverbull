@@ -71,17 +71,28 @@ _STOCK_DATA_WINDOW = timedelta(days=_STOCK_DATA_LOOKBACK * 2 + 30)
 _STOCK_DATA_COLUMNS = ["symbol", "time", "high", "low", "open", "close", "volume"]
 
 
+# The broker sentence accepts a class name of at most this many characters.
+# A longer name is cut here, where it is built, before it is sent.
+_EXCEPTION_TYPE_LIMIT = 64
+
+
+def _capped_exception_type(name: str) -> str:
+    if len(name) <= _EXCEPTION_TYPE_LIMIT:
+        return name
+    return name[:_EXCEPTION_TYPE_LIMIT]
+
+
 def worker_request_failure(exc: BaseException) -> tuple[str, str]:
     """The text and exception class a worker failure returns.
 
     A permission-denied database error is the install-bug sentence and has
     no exception type. Any other failure returns repr(exc) and the exception
-    class name. The class name is what a user is shown. repr(exc) can quote
-    a database URL and stays out of that sentence.
+    class name, cut to 64 characters. The class name is what a user is shown.
+    repr(exc) can quote a database URL and stays out of that sentence.
     """
     if _market_data_permission_denied(exc):
         return WORKER_MARKET_DATA_DENIED, ""
-    return repr(exc), type(exc).__name__
+    return repr(exc), _capped_exception_type(type(exc).__name__)
 
 
 def worker_request_error(exc: BaseException) -> str:
