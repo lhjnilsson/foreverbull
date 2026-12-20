@@ -72,6 +72,10 @@ func (suite *MarketdataTest) SetupTest() {
 	var err error
 	suite.pgx, err = pgxpool.New(context.Background(), environment.GetPostgresURL())
 	suite.Require().NoError(err)
+	// Each test opens a pool on the shared Postgres. Close it with the test so
+	// a later download does not sit in Acquire until its 10s deadline.
+	pgx := suite.pgx
+	suite.T().Cleanup(func() { pgx.Close() })
 	suite.Require().NoError(repository.Recreate(context.TODO(), suite.pgx))
 	suite.marketdata = supplier.NewMockMarketdata(suite.T())
 	suite.restoreQuote = marketdata.SetQuoteReader(func(context.Context, string, string, string) (marketdata.Quote, error) {
@@ -90,6 +94,7 @@ func (suite *MarketdataTest) SetupTest() {
 	go func() {
 		_ = grpcServer.Serve(listener)
 	}()
+	suite.T().Cleanup(func() { grpcServer.Stop() })
 
 	resolver.SetDefaultScheme("passthrough")
 
@@ -101,6 +106,9 @@ func (suite *MarketdataTest) SetupTest() {
 	)
 	if err != nil {
 		log.Printf("error connecting to server: %v", err)
+	}
+	if conn != nil {
+		suite.T().Cleanup(func() { _ = conn.Close() })
 	}
 
 	suite.client = servicePb.NewMarketdataClient(conn)
