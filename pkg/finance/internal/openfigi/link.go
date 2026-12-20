@@ -52,7 +52,7 @@ func (r *Resolver) linkFileTicker(ctx context.Context, isin, fileTicker, company
 	}
 	rows, err := r.isinVenueRows(ctx, isin)
 	if err != nil {
-		if networkFailure(err) {
+		if linkFailure(err) {
 			return Identity{}, false, err
 		}
 		return Identity{}, false, nil
@@ -62,7 +62,7 @@ func (r *Resolver) linkFileTicker(ctx context.Context, isin, fileTicker, company
 	// class and refuses any other count.
 	tickerRows, err := r.tickerRows(ctx, fileTicker)
 	if err != nil {
-		if networkFailure(err) {
+		if linkFailure(err) {
 			return Identity{}, false, err
 		}
 		return Identity{}, false, nil
@@ -309,12 +309,24 @@ func (r *Resolver) isinVenueRows(ctx context.Context, isin string) ([]Row, error
 	return linkRowsFrom(got[0], true)
 }
 
+// linkFailure is an outage, a rate limit, or a request OpenFIGI did not
+// accept. Those stop the link. "No identifier found" does not: the
+// unlisted check still decides that holding.
+func linkFailure(err error) bool {
+	return networkFailure(err) || errors.Is(err, ErrRejected)
+}
+
 // linkRowsFrom returns every stored or fetched row. A 429 or an outage
-// with no stored body is the error, and nothing was written. Venue
-// warnings that are not "no identifier" stay a rejected request.
+// with no stored body is the error, and nothing was written. A per-job
+// {"error"} on the venue lookup and on the ticker lookup is a rejected
+// request, not a missing listing. Venue warnings that are not "no
+// identifier" stay a rejected request too.
 func linkRowsFrom(one resolved, venue bool) ([]Row, error) {
 	if networkFailure(one.Err) {
 		return nil, one.Err
+	}
+	if one.Result.Error != "" {
+		return nil, fmt.Errorf("api.openfigi.com: %s: %w", one.Result.Error, ErrRejected)
 	}
 	if len(one.Result.Data) > 0 && (one.Err == nil || errors.Is(one.Err, ErrAmbiguous)) {
 		return one.Result.Data, nil
@@ -322,7 +334,7 @@ func linkRowsFrom(one resolved, venue bool) ([]Row, error) {
 	if one.Err != nil {
 		return nil, one.Err
 	}
-	if one.Result.Error != "" || strings.Contains(one.Result.Warning, "No identifier found") || len(one.Result.Data) == 0 {
+	if strings.Contains(one.Result.Warning, "No identifier found") || len(one.Result.Data) == 0 {
 		return nil, ErrNoMatch
 	}
 	if one.Result.Warning != "" {
