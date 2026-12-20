@@ -60,7 +60,8 @@ type PositionRef struct {
 // BackfillManifests writes manifest_source=backfill for executions that
 // have none. An execution whose symbols do not resolve is skipped and
 // logged, with its id and the symbols in the cause. The broker still starts.
-// The manifests that did resolve are stored.
+// The manifests that did resolve are stored. Completion is stored in that
+// same transaction, so another broker can see that this step finished.
 //
 // A pool takes the schema lock first, then the security-master lock, with
 // lock_timeout and statement_timeout. Migrate holds only the second, so
@@ -109,7 +110,12 @@ func backfillManifests(ctx context.Context, conn postgres.Query) error {
 		}
 		planned = append(planned, manifest)
 	}
-	return insertManifests(ctx, conn, planned)
+	if err := insertManifests(ctx, conn, planned); err != nil {
+		return err
+	}
+	// Same transaction as the rows above. A failed record rolls them back,
+	// so a later read cannot see manifests whose completion was not stored.
+	return securitymaster.RecordManifestBackfill(ctx, conn)
 }
 
 func insertManifests(ctx context.Context, conn postgres.Query, manifests []Manifest) error {
@@ -195,8 +201,9 @@ func (e *NoManifestError) Error() string {
 // ResultManifest is the manifest a stored result is read with.
 // A manifest that is already stored is returned as it is. An execution
 // with none is NotReadyError while a provider symbol has no listing, or
-// while this process has not finished the manifest backfill. Nothing is
-// written.
+// while Postgres has no stored manifest-backfill completion. Nothing is
+// written. A failed read of that completion is returned, so a result is
+// not treated as ready.
 func ResultManifest(ctx context.Context, conn postgres.Query, executionID string) (Manifest, error) {
 	manifest, found, err := LoadManifest(ctx, conn, executionID)
 	if err != nil {
@@ -212,7 +219,11 @@ func ResultManifest(ctx context.Context, conn postgres.Query, executionID string
 	if !pointed {
 		return Manifest{}, &NotReadyError{Step: startup.StepPointProviderSymbols}
 	}
-	if startup.Unfinished(startup.StepBackfillManifests) {
+	finished, err := securitymaster.ManifestBackfillFinished(ctx, conn)
+	if err != nil {
+		return Manifest{}, err
+	}
+	if !finished {
 		return Manifest{}, &NotReadyError{Step: startup.StepBackfillManifests}
 	}
 	return Manifest{}, &NoManifestError{ExecutionID: executionID}
