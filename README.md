@@ -8,7 +8,97 @@ The install path is Kubernetes: Kind locally via `fbenv`, Helm on a remote clust
 
 One market and currency per backtest: today that's the United States (USD). Every stock a fund holds must be listed there, so global and regional ETFs aren't supported.
 
-`Down` on the security master drops identifier, listing, market, and pinned-asset rows. It refuses to run once any instrument id starts with `ins_`. `instrument_identity` is still written and the bundle still reads it. Replacing that table is a later change. A composite FIGI from the US OpenFIGI lookup is not stored when the instrument has a listing outside that market: the composite on that lookup is the US OTC line, not the home listing.
+`Down` on the security master drops identifier, listing, market, and pinned-asset rows. It refuses to run once any instrument id starts with `ins_`, and it refuses while an execution manifest or a manual or broker `provider_symbol` row would be deleted ([Security master Down](#security-master-down)). `instrument_identity` is still written and the bundle still reads it. Replacing that table is a later change. A composite FIGI from the US OpenFIGI lookup is not stored when the instrument has a listing outside that market: the composite on that lookup is the US OTC line, not the home listing.
+
+## Security master Down
+
+`Down` removes the identifier, listing, market, and pinned-asset tables `Migrate` added, and puts the previous primary keys back. It stops once any instrument id starts with `ins_`. It also stops, and writes nothing, when an `execution_manifest` row has `manifest_source` `run` or `backfill`, or a `provider_symbol` row has `evidence` `manual` or `broker`. Those rows are the map from a stored run to `instrument_id` and `listing_id`, manual pins, and broker ids loaded from `TRADING_LISTINGS_FILE` (a Saxo UIC, an IBKR conid). A database with none of those rows still runs `Down`. Down creates a backup table only when it archives a row. `backtest_pin` is out of this archive. Down still drops that table.
+
+The statement Down runs reads `current_setting('foreverbull.allow_p2_down', true)` and raises unless the value is `true`. Set it on the same session that runs Down:
+
+```sql
+SET foreverbull.allow_p2_down = 'true';
+```
+
+A Go process that calls `Down` sets that parameter on its own transaction when `FOREVERBULL_ALLOW_P2_DOWN` is `true`. Any other value leaves the guard closed. Running that SQL directly in Postgres is held to the same check.
+
+With the opt-in, Down copies the rows into backup tables before it deletes them. Each backup is created when it is missing, keeps every column of the source row, gains `archived_at` and `audit_id`, and stays in place after Down. `audit_id` references `p2_down_audit.id`. A later Down appends another batch and leaves the earlier rows on their own id.
+
+| Backup | Rows |
+| --- | --- |
+| `p2_down_execution_manifest` | `execution_manifest` for that `audit_id` |
+| `p2_down_execution_manifest_sid` | `execution_manifest_sid` for those executions |
+| `p2_down_execution_manifest_window` | `execution_manifest_window` for those executions |
+| `p2_down_provider_symbol` | `provider_symbol` where `evidence` is `manual` or `broker` |
+
+`p2_down_audit` stores one row per opted-in Down that archived something: `manifests_archived`, `manifests_removed`, `provider_symbols_archived`, `provider_symbols_removed`, `manifest_sids_archived`, `manifest_sids_removed`, `manifest_windows_archived`, and `manifest_windows_removed`. Down also raises a notice: `p2 down archived N execution manifests and M provider_symbol rows; removed N execution manifests and M provider_symbol rows`.
+
+`instrument_id` on a row migrated from an ISIN stays that id, and `backtest_execution` stays. `listing` is removed. `Migrate` allocates a new listing id, so a restored `listing_id` is the new id for that instrument.
+
+To copy one batch back, use its `p2_down_audit.id`. Replace `<audit_id>` in the statements with that id.
+
+1. Run `Migrate` so `listing` and the widened `provider_symbol` checks exist again.
+2. Let the broker start, or call the manifest schema step, so `execution_manifest`, `execution_manifest_sid`, and `execution_manifest_window` exist. The `execution_id` values are still on `backtest_execution`.
+3. Stop if this query returns a row. A returned instrument has anything other than one US USD listing:
+
+```sql
+SELECT b.instrument_id, count(l.id) AS listings
+  FROM (
+    SELECT instrument_id FROM p2_down_provider_symbol WHERE audit_id = <audit_id>
+    UNION
+    SELECT instrument_id FROM p2_down_execution_manifest_sid WHERE audit_id = <audit_id>
+  ) b
+  LEFT JOIN listing l
+    ON l.instrument_id = b.instrument_id
+   AND l.market = 'US'
+   AND l.currency = 'USD'
+ GROUP BY b.instrument_id
+HAVING count(l.id) <> 1;
+```
+
+4. Put the provider symbols back. `listing_id` is that US USD listing:
+
+```sql
+INSERT INTO provider_symbol (
+    instrument_id, listing_id, provider, symbol, from_date, to_date, evidence)
+SELECT b.instrument_id, l.id, b.provider, b.symbol, b.from_date, b.to_date, b.evidence
+  FROM p2_down_provider_symbol b
+  JOIN listing l
+    ON l.instrument_id = b.instrument_id
+   AND l.market = 'US'
+   AND l.currency = 'USD'
+ WHERE b.audit_id = <audit_id>;
+```
+
+5. Put the manifests back in foreign-key order. The sid `listing_id` is the new listing for that instrument, not the id stored on the backup:
+
+```sql
+INSERT INTO execution_manifest (execution_id, recorded_at, manifest_source)
+SELECT execution_id, recorded_at, manifest_source
+  FROM p2_down_execution_manifest
+ WHERE audit_id = <audit_id>;
+```
+
+```sql
+INSERT INTO execution_manifest_sid (execution_id, sid, instrument_id, listing_id)
+SELECT b.execution_id, b.sid, b.instrument_id, l.id
+  FROM p2_down_execution_manifest_sid b
+  JOIN listing l
+    ON l.instrument_id = b.instrument_id
+   AND l.market = 'US'
+   AND l.currency = 'USD'
+ WHERE b.audit_id = <audit_id>;
+```
+
+```sql
+INSERT INTO execution_manifest_window (
+    execution_id, sid, kind, provider, symbol, valid_from, valid_to)
+SELECT execution_id, sid, kind, provider, symbol, valid_from, valid_to
+  FROM p2_down_execution_manifest_window
+ WHERE audit_id = <audit_id>;
+```
+
+6. Leave the backup tables in place until that copy has been checked.
 
 ## Requirements
 
