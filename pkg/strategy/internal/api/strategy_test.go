@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
@@ -362,6 +363,46 @@ func (test *StrategyServerTest) TestCreateStrategy() {
 		test.Equal("mean-rev", loaded.GetStrategy().GetName())
 	})
 
+	test.Run("control character and over-long name", func() {
+		over := strings.Repeat("n", api.StrategyNameMaxRunes+1)
+		runes := strings.Repeat("é", api.StrategyNameMaxRunes+1)
+		cases := []struct {
+			name string
+			raw  string
+			want string
+		}{
+			{name: "nul", raw: "mean\x00rev", want: usercopy.StrategyNameHasControl()},
+			{name: "only nul", raw: "\x00", want: usercopy.StrategyNameHasControl()},
+			{name: "newline", raw: "mean\nrev", want: usercopy.StrategyNameHasControl()},
+			{name: "del", raw: "mean\u007frev", want: usercopy.StrategyNameHasControl()},
+			{name: "c1", raw: "mean\u009frev", want: usercopy.StrategyNameHasControl()},
+			{name: "nul past the cap", raw: strings.Repeat("n", api.StrategyNameMaxRunes) + "\x00", want: usercopy.StrategyNameHasControl()},
+			{name: "too long", raw: over, want: usercopy.StrategyNameTooLong(utf8.RuneCountInString(over), api.StrategyNameMaxRunes)},
+			{name: "too long in runes", raw: runes, want: usercopy.StrategyNameTooLong(api.StrategyNameMaxRunes+1, api.StrategyNameMaxRunes)},
+		}
+		for _, tc := range cases {
+			_, err := test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: tc.raw})
+			test.requireStatus(err, codes.InvalidArgument, tc.want)
+			test.NotContains(status.Convert(err).Message(), "\x00", tc.name)
+		}
+		var n int
+		err := test.pgx.QueryRow(context.Background(), `SELECT COUNT(*) FROM strategy`).Scan(&n)
+		test.Require().NoError(err)
+		test.Equal(0, n)
+	})
+
+	test.Run("name at the cap is stored", func() {
+		name := strings.Repeat("é", api.StrategyNameMaxRunes)
+		test.Greater(len(name), api.StrategyNameMaxRunes)
+		rsp, err := test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "\n" + name + "\n"})
+		test.Require().NoError(err)
+		test.Equal(name, rsp.GetStrategy().GetName())
+
+		loaded, err := test.client.GetStrategy(context.Background(), &servicePb.GetStrategyRequest{Name: name})
+		test.Require().NoError(err)
+		test.Equal(name, loaded.GetStrategy().GetName())
+	})
+
 	test.Run("storage is not configured", func() {
 		srv := api.NewStrategyServer(nil, nil, nil)
 		_, err := srv.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
@@ -454,6 +495,98 @@ func (test *StrategyServerTest) TestCreateVersion() {
 			ServiceImage: "missing:image",
 		})
 		test.requireStatus(err, codes.FailedPrecondition, versionImageMissing)
+	})
+
+	test.Run("control character and over-long name or image", func() {
+		overName := strings.Repeat("n", api.StrategyNameMaxRunes+1)
+		overImage := strings.Repeat("a", api.ServiceImageMaxRunes+1)
+		cases := []struct {
+			name    string
+			request *servicePb.CreateVersionRequest
+			want    string
+		}{
+			{
+				name:    "nul in name",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean\x00rev", ServiceImage: "algo:local"},
+				want:    usercopy.VersionStrategyNameHasControl(),
+			},
+			{
+				name:    "only nul name",
+				request: &servicePb.CreateVersionRequest{StrategyName: "\x00", ServiceImage: "algo:local"},
+				want:    usercopy.VersionStrategyNameHasControl(),
+			},
+			{
+				name:    "del in name",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean\u007frev", ServiceImage: "algo:local"},
+				want:    usercopy.VersionStrategyNameHasControl(),
+			},
+			{
+				name:    "c1 in name",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean\u009frev", ServiceImage: "algo:local"},
+				want:    usercopy.VersionStrategyNameHasControl(),
+			},
+			{
+				name:    "name too long",
+				request: &servicePb.CreateVersionRequest{StrategyName: overName, ServiceImage: "algo:local"},
+				want:    usercopy.VersionStrategyNameTooLong(api.StrategyNameMaxRunes+1, api.StrategyNameMaxRunes),
+			},
+			{
+				name:    "nul in image",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean-rev", ServiceImage: "algo\x00:local"},
+				want:    usercopy.VersionImageHasControl("mean-rev"),
+			},
+			{
+				name:    "newline in image",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean-rev", ServiceImage: "algo\n:local"},
+				want:    usercopy.VersionImageHasControl("mean-rev"),
+			},
+			{
+				name:    "del in image",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean-rev", ServiceImage: "algo\u007f:local"},
+				want:    usercopy.VersionImageHasControl("mean-rev"),
+			},
+			{
+				name:    "c1 in image",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean-rev", ServiceImage: "algo\u009f:local"},
+				want:    usercopy.VersionImageHasControl("mean-rev"),
+			},
+			{
+				name:    "image too long",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean-rev", ServiceImage: overImage},
+				want:    usercopy.VersionImageTooLong("mean-rev", api.ServiceImageMaxRunes+1, api.ServiceImageMaxRunes),
+			},
+			{
+				name:    "nul in image past the cap",
+				request: &servicePb.CreateVersionRequest{StrategyName: "mean-rev", ServiceImage: strings.Repeat("a", api.ServiceImageMaxRunes) + "\x00"},
+				want:    usercopy.VersionImageHasControl("mean-rev"),
+			},
+		}
+		for _, tc := range cases {
+			_, err := test.client.CreateVersion(context.Background(), tc.request)
+			test.requireStatus(err, codes.InvalidArgument, tc.want)
+			test.NotContains(status.Convert(err).Message(), "\x00", tc.name)
+		}
+		var n int
+		err := test.pgx.QueryRow(context.Background(), `SELECT COUNT(*) FROM strategy_version`).Scan(&n)
+		test.Require().NoError(err)
+		test.Equal(0, n)
+	})
+
+	test.Run("image at the cap is stored", func() {
+		image := strings.Repeat("a", api.ServiceImageMaxRunes)
+		_, err := test.pgx.Exec(context.Background(), `INSERT INTO service (image, status) VALUES ($1, $2)`,
+			image, int(service.Service_Status_READY))
+		test.Require().NoError(err)
+		_, err = test.client.CreateStrategy(context.Background(), &servicePb.CreateStrategyRequest{Name: "mean-rev"})
+		test.Require().NoError(err)
+
+		rsp, err := test.client.CreateVersion(context.Background(), &servicePb.CreateVersionRequest{
+			StrategyName: " mean-rev ",
+			ServiceImage: "\n" + image + "\n",
+		})
+		test.Require().NoError(err)
+		test.Equal(image, rsp.GetVersion().GetServiceImage())
+		test.Equal(int32(1), rsp.GetVersion().GetRev())
 	})
 
 	test.Run("storage is not configured", func() {

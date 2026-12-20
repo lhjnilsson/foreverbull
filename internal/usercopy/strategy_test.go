@@ -293,6 +293,47 @@ func TestDeploymentSentences(t *testing.T) {
 		"then run `fbull strategy stop mean-rev` again.", usercopy.DeploymentStopFailed("mean-rev"))
 }
 
+func TestStrategyTextRefusals(t *testing.T) {
+	nameControl := usercopy.StrategyNameHasControl()
+	nameLong := usercopy.StrategyNameTooLong(257, 256)
+	versionNameControl := usercopy.VersionStrategyNameHasControl()
+	versionNameLong := usercopy.VersionStrategyNameTooLong(257, 256)
+	imageControl := usercopy.VersionImageHasControl("mean-rev")
+	imageLong := usercopy.VersionImageTooLong("mean-rev", 457, 456)
+	require.Equal(t,
+		"The strategy name has a character that isn't allowed, so nothing was created. "+
+			"Use letters, numbers, spaces, and ordinary symbols, then run `fbull strategy create <name>`.",
+		nameControl)
+	require.Equal(t,
+		"The strategy name is 257 characters long, over foreverbull's limit of 256, so nothing was created. "+
+			"Shorten it to 256 characters or fewer, then run `fbull strategy create <name>`.",
+		nameLong)
+	require.Equal(t,
+		"The strategy name has a character that isn't allowed, so nothing was added. "+
+			"Use letters, numbers, spaces, and ordinary symbols, then run `fbull strategy version add <name> --image <image>`.",
+		versionNameControl)
+	require.Equal(t,
+		"The strategy name is 257 characters long, over foreverbull's limit of 256, so nothing was added. "+
+			"Shorten it to 256 characters or fewer, then run `fbull strategy version add <name> --image <image>`.",
+		versionNameLong)
+	require.Equal(t,
+		"The service image has a character that isn't allowed, so nothing was added to 'mean-rev'. "+
+			"Use the image name from the Services page, then run `fbull strategy version add mean-rev --image <image>`.",
+		imageControl)
+	require.Equal(t,
+		"The service image is 457 characters long, over foreverbull's limit of 456, so nothing was added to 'mean-rev'. "+
+			"Use an image of 456 characters or fewer from the Services page, then run `fbull strategy version add mean-rev --image <image>`.",
+		imageLong)
+	for _, sentence := range []string{nameControl, nameLong, versionNameControl, versionNameLong, imageControl, imageLong} {
+		require.NotContains(t, sentence, "try again")
+		require.NotContains(t, sentence, "do not")
+		require.NotContains(t, sentence, "—")
+		require.NotContains(t, sentence, "control character")
+		require.NotContains(t, sentence, "NUL")
+		require.NotContains(t, sentence, "InvalidArgument")
+	}
+}
+
 func TestExecutionBacktestCheckFailed(t *testing.T) {
 	require.Equal(t, "Couldn't check your access to backtest 'spy' for execution e-1. "+
 		"Run `fbenv status` to check that the environment is running, then open the experiment again.",

@@ -2,12 +2,14 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
@@ -149,15 +151,72 @@ func TestHTTP(t *testing.T) {
 		require.Nil(t, writer.description)
 	})
 
-	t.Run("create rejects an empty name", func(t *testing.T) {
-		writer := &fakeStrategyWriter{}
+	t.Run("create rejects a name that cannot be stored", func(t *testing.T) {
+		over := strings.Repeat("n", api.StrategyNameMaxRunes+1)
+		cases := []struct {
+			name string
+			raw  string
+			want string
+		}{
+			{name: "empty", raw: "", want: usercopy.StrategyCreateNeedsName()},
+			{name: "spaces", raw: "   ", want: usercopy.StrategyCreateNeedsName()},
+			{name: "nul", raw: "mean\x00rev", want: usercopy.StrategyNameHasControl()},
+			{name: "only nul", raw: "\x00", want: usercopy.StrategyNameHasControl()},
+			{name: "newline", raw: "mean\nrev", want: usercopy.StrategyNameHasControl()},
+			{name: "del", raw: "mean\u007frev", want: usercopy.StrategyNameHasControl()},
+			{name: "c1", raw: "mean\u009frev", want: usercopy.StrategyNameHasControl()},
+			{name: "nul past the cap", raw: strings.Repeat("n", api.StrategyNameMaxRunes) + "\x00", want: usercopy.StrategyNameHasControl()},
+			{
+				name: "too long",
+				raw:  over,
+				want: usercopy.StrategyNameTooLong(utf8.RuneCountInString(over), api.StrategyNameMaxRunes),
+			},
+			{
+				name: "too long in runes",
+				raw:  strings.Repeat("é", api.StrategyNameMaxRunes+1),
+				want: usercopy.StrategyNameTooLong(api.StrategyNameMaxRunes+1, api.StrategyNameMaxRunes),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				writer := &fakeStrategyWriter{}
+				mux := http.NewServeMux()
+				api.RegisterHTTP(mux, &fakeStrategies{}, writer)
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/strategies", strategyNameJSON(t, tc.raw)))
+
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.False(t, writer.called)
+				require.JSONEq(t, `{"error":`+jsonString(t, tc.want)+`}`, rec.Body.String())
+				require.NotContains(t, rec.Body.String(), "\x00")
+				require.NotContains(t, rec.Body.String(), "postgres")
+			})
+		}
+	})
+
+	t.Run("create stores a name at the cap", func(t *testing.T) {
+		name := strings.Repeat("é", api.StrategyNameMaxRunes)
+		require.Greater(t, len(name), api.StrategyNameMaxRunes)
+		writer := &fakeStrategyWriter{created: sample}
 		mux := http.NewServeMux()
 		api.RegisterHTTP(mux, &fakeStrategies{}, writer)
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/strategies", `{"name":""}`))
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/strategies", strategyNameJSON(t, "\n"+name+"\n")))
 
-		require.Equal(t, http.StatusBadRequest, rec.Code)
-		require.False(t, writer.called)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.True(t, writer.called)
+		require.Equal(t, name, writer.name)
+	})
+
+	t.Run("create stores a format character", func(t *testing.T) {
+		writer := &fakeStrategyWriter{created: sample}
+		mux := http.NewServeMux()
+		api.RegisterHTTP(mux, &fakeStrategies{}, writer)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/strategies", strategyNameJSON(t, "mean\u200brev")))
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "mean\u200brev", writer.name)
 	})
 
 	t.Run("create rejects a description field", func(t *testing.T) {
@@ -408,6 +467,22 @@ func TestHTTP(t *testing.T) {
 		require.Equal(t, "missing", launcher.in.BacktestName)
 		require.NotNil(t, launcher.in.Algorithm)
 	})
+}
+
+func strategyNameJSON(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := json.Marshal(struct {
+		Name string `json:"name"`
+	}{Name: name})
+	require.NoError(t, err)
+	return string(raw)
+}
+
+func jsonString(t *testing.T, value string) string {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	require.NoError(t, err)
+	return string(raw)
 }
 
 func jsonRequest(method, path, body string) *http.Request {
