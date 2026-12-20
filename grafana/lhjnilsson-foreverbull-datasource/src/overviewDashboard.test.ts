@@ -29,7 +29,10 @@ interface DashboardPanel {
   type?: string;
   description?: string;
   targets?: DashboardTarget[];
-  fieldConfig?: { defaults?: { noValue?: string }; overrides?: FieldOverride[] };
+  fieldConfig?: {
+    defaults?: { noValue?: string; decimals?: number; unit?: string };
+    overrides?: FieldOverride[];
+  };
   options?: { reduceOptions?: { calcs?: string[] }; legend?: { calcs?: string[] } };
   transformations?: Array<{ id?: string; options?: { reducers?: string[] } }>;
 }
@@ -153,6 +156,25 @@ describe('backtest overview dashboard', () => {
     expect(best?.fieldConfig?.defaults?.noValue).toBe('-');
     expect(overview.raw).not.toContain('A missing ratio stays empty');
     expect(overview.raw).not.toContain('a missing ratio stays empty');
+  });
+
+  it('shows overview percents to one decimal and leaves ratios at two', () => {
+    const table = (overview.json.panels ?? []).find((panel) => panel.type === 'table');
+    const property = (name: string, id: string) => {
+      const override = table?.fieldConfig?.overrides?.find((item) => item.matcher?.options === name);
+      return override?.properties?.find((item) => item.id === id)?.value;
+    };
+    for (const name of ['algorithm_period_return', 'price_return', 'max_drawdown']) {
+      expect(property(name, 'unit')).toBe('percentunit');
+      expect(property(name, 'decimals')).toBe(1);
+    }
+    const worst = (overview.json.panels ?? []).find((panel) => panel.title === 'Worst drawdown');
+    expect(worst?.fieldConfig?.defaults?.unit).toBe('percentunit');
+    expect(worst?.fieldConfig?.defaults?.decimals).toBe(1);
+    expect(property('sharpe', 'decimals')).toBe(2);
+    expect(property('sortino', 'decimals')).toBe(2);
+    expect(property('portfolio_value', 'decimals')).toBe(2);
+    expect(property('starting_portfolio_value', 'decimals')).toBe(2);
   });
 
   it('reduces end-of-run panels with last and leaves session series on lastNotNull', () => {
