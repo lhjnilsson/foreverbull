@@ -163,6 +163,45 @@ func TestSessionLauncherPassesTheAlgorithm(t *testing.T) {
 	client.AssertExpectations(t)
 }
 
+func TestSessionLauncherRefusesASessionWithoutAPort(t *testing.T) {
+	t.Parallel()
+
+	const want = "Couldn't run experiment 'mean-rev': the session for backtest 'spy' didn't start, so the run wasn't started. " +
+		"Experiments don't load data on their own. Delete the backtest with `fbull backtest delete spy`, then create it again with `fbull backtest create`, " +
+		"then run `fbull strategy experiment mean-rev --backtest spy` again."
+	require.Equal(t, want, usercopy.ExperimentSessionDidNotStart("mean-rev", "spy"))
+
+	period := &backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}
+	in := ss.RunInput{ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy"}
+	zero := int64(0)
+	for _, port := range []*int64{nil, &zero} {
+		store := new(mockStore)
+		store.On("GetBacktest", mock.Anything, "spy").Return(period, nil)
+		store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+		store.On("GetSession", mock.Anything, "session-1").Return(&backtestpb.Session{
+			Id: "session-1", Backtest: "spy", Port: port,
+		}, nil)
+		eventStream := new(stream.MockStream)
+		eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		dialed := false
+		launcher := &ss.SessionLauncher{
+			Store:  store,
+			Stream: eventStream,
+			Dial: func(context.Context, int64) (ss.SessionClient, error) {
+				dialed = true
+				return nil, errors.New("dialed")
+			},
+		}
+		_, err := launcher.Run(context.Background(), in)
+		require.EqualError(t, err, want)
+		require.False(t, dialed)
+		require.NotContains(t, err.Error(), "auto-ingest")
+		require.NotContains(t, err.Error(), "did not start")
+		require.NotContains(t, err.Error(), "Kubernetes")
+		require.NotContains(t, err.Error(), "Foreverbull")
+	}
+}
+
 func TestSessionLauncherMissingBacktest(t *testing.T) {
 	t.Parallel()
 

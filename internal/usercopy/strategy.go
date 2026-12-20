@@ -137,6 +137,25 @@ func ExperimentSessionNotStarted(strategy, backtest string) string {
 		strategy, RetryStep(ExperimentCommand(strategy, backtest)))
 }
 
+// ExperimentSessionDidNotStart is the sentence when the session row has no
+// port, so nothing is listening. Experiments do not load prices. strategy
+// is the strategy name. An empty name leaves the experiment command out.
+func ExperimentSessionDidNotStart(strategy, backtest string) string {
+	name := strings.TrimSpace(strategy)
+	bt := strings.TrimSpace(backtest)
+	subject := "Couldn't run the experiment"
+	if name != "" {
+		subject = fmt.Sprintf("Couldn't run experiment '%s'", name)
+	}
+	lead := fmt.Sprintf("%s: the session for backtest '%s' didn't start, so the run wasn't started. "+
+		"Experiments don't load data on their own. Delete the backtest with `fbull backtest delete %s`, then create it again with `fbull backtest create`",
+		subject, bt, bt)
+	if name == "" {
+		return lead + "."
+	}
+	return lead + fmt.Sprintf(", then run `%s` again.", ExperimentCommand(name, bt))
+}
+
 // ExperimentExecutionResultNotStored is the sentence when the run finished
 // and its result could not be saved. The store error stays in the log.
 func ExperimentExecutionResultNotStored(strategy, backtest string) string {

@@ -98,9 +98,10 @@ func (l *SessionLauncher) Run(ctx context.Context, in RunInput) (out *RunOutput,
 		log.Error().Err(err).Str("experiment", in.ExperimentID).Str("backtest", in.BacktestName).Msg("get backtest session")
 		return nil, errors.New(usercopy.ExperimentSessionNotRead(in.StrategyName, in.BacktestName))
 	}
+	// A session with no port never started listening. Experiments do not
+	// load prices, so the next step is to create the backtest.
 	if session.Port == nil || session.GetPort() == 0 {
-		return nil, fmt.Errorf("backtest %q session did not start; ingest it first with `fbull backtest create` — experiments do not auto-ingest",
-			in.BacktestName)
+		return nil, errors.New(usercopy.ExperimentSessionDidNotStart(in.StrategyName, in.BacktestName))
 	}
 
 	var client SessionClient
