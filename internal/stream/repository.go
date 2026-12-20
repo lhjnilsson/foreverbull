@@ -222,6 +222,27 @@ func UnlockSchema(ctx context.Context, c *pgxpool.Conn) error {
 	return nil
 }
 
+// SessionHoldsSchemaLock reports whether this session holds schemaLockKey.
+// Schema changes at startup take that lock first. A session that does not
+// hold it must not create those tables.
+func SessionHoldsSchemaLock(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (bool, error) {
+	var held bool
+	err := q.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_locks
+			 WHERE locktype = 'advisory' AND granted
+			   AND pid = pg_backend_pid()
+			   AND classid = ($1::bigint >> 32)::oid
+			   AND objid = ($1::bigint & 4294967295)::oid
+			   AND objsubid = 1)`, schemaLockKey).Scan(&held)
+	if err != nil {
+		return false, fmt.Errorf("failed to read the schema lock: %w", err)
+	}
+	return held, nil
+}
+
 func RecreateTables(ctx context.Context, conn *pgxpool.Pool) error {
 	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS message_states;`); err != nil {
 		return fmt.Errorf("failed to drop table: %w", err)

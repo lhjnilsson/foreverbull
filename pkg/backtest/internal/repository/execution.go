@@ -12,6 +12,7 @@ import (
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	internal_pb "github.com/lhjnilsson/foreverbull/pkg/pb"
 	"github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
 )
@@ -238,6 +239,11 @@ type Execution struct {
 }
 
 func (db *Execution) Create(ctx context.Context, execution *backtest.Execution, functions []*backtest.ExecutionFunction) (*backtest.Execution, error) {
+	// The manifest tables are created under the schema lock before this
+	// transaction starts. The transaction itself does not hold that lock.
+	if err := securitymaster.EnsureManifestSchema(ctx, db.Conn); err != nil {
+		return nil, err
+	}
 	begin, ok := db.Conn.(interface {
 		Begin(context.Context) (pgx.Tx, error)
 	})

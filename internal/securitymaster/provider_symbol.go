@@ -2,13 +2,16 @@ package securitymaster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/startup"
+	"github.com/lhjnilsson/foreverbull/internal/stream"
 )
 
 const manifestSchema = `
@@ -49,7 +52,41 @@ CREATE TABLE IF NOT EXISTS execution_manifest_window (
 // EnsureManifestSchema creates the per-execution manifest tables.
 // backtest_execution, instrument, and listing must already exist.
 // Calling it twice is safe.
+//
+// A pool takes the startup schema lock, then creates the tables. A query
+// that is not a pool creates them only when that session already holds
+// the lock. A partial set of the three tables is an error.
 func EnsureManifestSchema(ctx context.Context, conn postgres.Query) error {
+	ready, err := manifestSchemaReady(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if ready {
+		return nil
+	}
+	if pool, ok := conn.(*pgxpool.Pool); ok {
+		return startup.Locked(ctx, pool, func(ctx context.Context, q postgres.Query) error {
+			return createManifestSchema(ctx, q)
+		})
+	}
+	held, err := stream.SessionHoldsSchemaLock(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return errors.New("execution manifest: schema lock is not held")
+	}
+	return createManifestSchema(ctx, conn)
+}
+
+func createManifestSchema(ctx context.Context, conn postgres.Query) error {
+	ready, err := manifestSchemaReady(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if ready {
+		return nil
+	}
 	executions, err := tableExists(ctx, conn, "backtest_execution")
 	if err != nil {
 		return err
@@ -60,7 +97,70 @@ func EnsureManifestSchema(ctx context.Context, conn postgres.Query) error {
 	if _, err := conn.Exec(ctx, manifestSchema); err != nil {
 		return fmt.Errorf("execution manifest: %w", err)
 	}
+	ready, err = manifestSchemaReady(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return fmt.Errorf("execution manifest: tables were not created")
+	}
 	return nil
+}
+
+// manifestSchemaReady is true when all three manifest tables exist.
+// Zero tables is not ready. One or two is an unexpected schema.
+func manifestSchemaReady(ctx context.Context, conn postgres.Query) (bool, error) {
+	var n int
+	err := conn.QueryRow(ctx, `
+		SELECT count(*)
+		  FROM information_schema.tables
+		 WHERE table_schema = current_schema()
+		   AND table_type = 'BASE TABLE'
+		   AND table_name IN (
+			'execution_manifest',
+			'execution_manifest_sid',
+			'execution_manifest_window')`).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("execution manifest: %w", err)
+	}
+	switch n {
+	case 0:
+		return false, nil
+	case 3:
+		return true, nil
+	default:
+		return false, fmt.Errorf("execution manifest: %d of 3 tables exist", n)
+	}
+}
+
+// ProviderSymbolsPointed reports whether every provider_symbol row names a
+// listing. A missing listing_id column is not pointed: the startup step
+// has not added it. A null listing_id is not pointed either. The column
+// existing is not the pointed state. A missing provider_symbol table is
+// an error.
+func ProviderSymbolsPointed(ctx context.Context, conn postgres.Query) (bool, error) {
+	exists, err := tableExists(ctx, conn, "provider_symbol")
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, errors.New("provider_symbol is missing")
+	}
+	column, err := auth.ColumnExists(ctx, conn, "provider_symbol", "listing_id")
+	if err != nil {
+		return false, err
+	}
+	if !column {
+		return false, nil
+	}
+	var unpointed bool
+	err = conn.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM provider_symbol WHERE listing_id IS NULL)`).Scan(&unpointed)
+	if err != nil {
+		return false, fmt.Errorf("provider_symbol listing: %w", err)
+	}
+	return !unpointed, nil
 }
 
 // DropManifest removes the manifest tables. It does nothing when they

@@ -390,6 +390,38 @@ func TestSecondTryDoesNotReopenAFinishedStep(t *testing.T) {
 	require.False(t, startup.Unfinished(startup.StepPointProviderSymbols))
 }
 
+func TestEnsureManifestSchemaRunsUnderTheSchemaLock(t *testing.T) {
+	ctx := context.Background()
+	pool := newStartupPool(t)
+	require.NoError(t, securitymaster.DropManifest(ctx, pool))
+
+	holder, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	t.Cleanup(holder.Release)
+	tx, err := holder.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+
+	err = securitymaster.EnsureManifestSchema(ctx, tx)
+	require.ErrorContains(t, err, "schema lock is not held")
+	require.False(t, manifestTableExists(t, ctx, pool))
+
+	require.NoError(t, securitymaster.EnsureManifestSchema(ctx, pool))
+	require.True(t, manifestTableExists(t, ctx, pool))
+	require.NoError(t, securitymaster.EnsureManifestSchema(ctx, tx))
+}
+
+func manifestTableExists(t *testing.T, ctx context.Context, pool *pgxpool.Pool) bool {
+	t.Helper()
+	var present bool
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.tables
+			 WHERE table_schema = current_schema()
+			   AND table_name = 'execution_manifest')`).Scan(&present))
+	return present
+}
+
 func TestStartupStepWaitsForSecurityMigrateLock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
