@@ -6,6 +6,9 @@ import typer
 from foreverbull_cli.bull.summary import active_day_count
 from foreverbull_cli.bull.summary import dividend_lines
 from foreverbull_cli.bull.summary import format_active_days
+from foreverbull_cli.bull.summary import format_drawdown
+from foreverbull_cli.bull.summary import format_percent
+from foreverbull_cli.bull.summary import format_ratio
 from foreverbull_cli.bull.summary import format_usd
 from foreverbull_cli.bull.summary import held_no_position
 from foreverbull_cli.bull.summary import metrics_table
@@ -34,6 +37,21 @@ def test_format_usd_uses_two_decimals_and_a_leading_minus():
     assert format_usd(100000.126) == "$100,000.13"
     assert format_usd(0) == "$0.00"
     assert format_usd(-12.3) == "-$12.30"
+
+
+def test_format_ratio_uses_two_decimals_and_keeps_a_stored_zero():
+    assert format_ratio(1.35) == "1.35"
+    assert format_ratio(1.2) == "1.20"
+    assert format_ratio(-0.5) == "-0.50"
+    assert format_ratio(0.0) == "0.00"
+
+
+def test_summary_formatters_dash_a_non_finite_figure():
+    for value in (float("nan"), float("inf"), float("-inf")):
+        assert format_percent(value) == "-"
+        assert format_drawdown(value) == "-"
+        assert format_usd(value) == "-"
+        assert format_ratio(value) == "-"
 
 
 def test_format_active_days_is_n_of_m():
@@ -106,6 +124,30 @@ def test_metrics_table_prints_last_period_scalars_and_first_open():
         < rendered.index("Max drawdown")
         < rendered.index("Active days")
     )
+
+
+def test_metrics_table_dashes_a_non_finite_figure():
+    broken = execution_pb.Period(
+        starting_cash=100_000,
+        portfolio_value=float("nan"),
+        algorithm_period_return=float("nan"),
+        max_drawdown=float("nan"),
+        sharpe=float("nan"),
+        sortino=float("inf"),
+        benchmark_period_return=float("-inf"),
+    )
+    rendered = _render(metrics_table("SPY", [broken], LEGACY))
+    lowered = rendered.lower()
+    assert "nan" not in lowered
+    assert "inf" not in lowered
+    start = _line(rendered, "Start")
+    assert "$100,000.00" in start
+    assert start.count("$") == 1
+    assert "Benchmark (SPY)" in _line(rendered, "Return")
+    sharpe_line = _line(rendered, "Sharpe")
+    assert "0.00" not in sharpe_line
+    drawdown_line = _line(rendered, "Max drawdown")
+    assert "0.0%" not in drawdown_line
 
 
 def test_stored_zero_ratio_prints_and_a_missing_ratio_stays_a_dash():

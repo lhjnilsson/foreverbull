@@ -1,3 +1,4 @@
+import math
 import re
 
 from collections.abc import Sequence
@@ -130,12 +131,22 @@ def distinguishing_execution_ids(execution_ids: list[str]) -> list[str]:
 
 
 def format_percent(fraction: float) -> str:
-    """Zipline reports returns and drawdown as fractions, so 0.042 prints as +4.2%."""
+    """Zipline reports returns and drawdown as fractions, so 0.042 prints as +4.2%.
+
+    A non-finite fraction stays a dash.
+    """
+    if not math.isfinite(fraction):
+        return "-"
     return f"{fraction * 100:+.1f}%"
 
 
 def format_drawdown(fraction: float) -> str:
-    """Drawdown is at most zero, so 0 prints as 0.0% rather than +0.0%."""
+    """Drawdown is at most zero, so 0 prints as 0.0% rather than +0.0%.
+
+    A non-finite fraction stays a dash.
+    """
+    if not math.isfinite(fraction):
+        return "-"
     percent = fraction * 100
     if round(percent, 1) == 0:
         percent = 0.0
@@ -143,10 +154,22 @@ def format_drawdown(fraction: float) -> str:
 
 
 def format_usd(amount: float) -> str:
-    """Portfolio dollars: two decimals and thousands separators. A minus sits before the dollar sign."""
+    """Portfolio dollars: two decimals and thousands separators. A minus sits before the dollar sign.
+
+    A non-finite amount stays a dash.
+    """
+    if not math.isfinite(amount):
+        return "-"
     if amount < 0:
         return f"-${abs(amount):,.2f}"
     return f"${amount:,.2f}"
+
+
+def format_ratio(value: float) -> str:
+    """Two decimals. A stored 0 prints as 0.00. A non-finite ratio stays a dash."""
+    if not math.isfinite(value):
+        return "-"
+    return f"{value:.2f}"
 
 
 def format_active_days(active: int, total: int) -> str:
@@ -167,7 +190,7 @@ def _ratio(period: execution_pb.Period, field: Literal["sharpe", "sortino"]) -> 
     # A missing ratio stays a dash. A stored 0 is a real ratio and prints as 0.00.
     if not period.has_field(field):
         return "-"
-    return f"{getattr(period, field):.2f}"
+    return format_ratio(getattr(period, field))
 
 
 def _benchmark_cells(benchmark: str, period: execution_pb.Period) -> tuple[str, str]:
