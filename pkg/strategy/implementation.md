@@ -38,7 +38,7 @@ flowchart LR
 
 | Capability | Where | Strategy should |
 | --- | --- | --- |
-| Algorithm image + interview | `pkg/service` (`service.image` text PK, statuses CREATED → INTERVIEW → READY, plus ERROR) | Reference by image; refuse to run if not READY. Checking a READY image again keeps the row. Versions that have no algorithm of their own copy the current definition first (function names, parameters, and defaults), then the service stores the new definition. That copy is not the container code: a pod still starts from the image tag, so running an old version after a same-tag rebuild runs the new image's code with the old version's definition. Experiment rows and their executions stay as they are |
+| Algorithm image + interview | `pkg/service` (`service.image` text PK, statuses CREATED → INTERVIEW → READY, plus ERROR) | Reference by image; refuse to run if not READY. Checking a READY image again keeps the row. A version with no algorithm copies the current definition and, when one is stored, the current digest, then the service stores the new definition and the digest the container reported. A version that already has an algorithm and no digest is not given a newer digest, and a run of it is refused. See [Image digest and pull policy](#image-digest-and-pull-policy). Experiment rows and their executions stay as they are |
 | Worker pool | `pkg/service/worker.Pool` | Not own a pool; Backtest/Finance sessions already create one |
 | Universe + periods | `pkg/backtest` Backtest | Reference by name |
 | Simulated fill + metrics | `backtest_execution` (`id text DEFAULT uuid_generate_v4()`) / `backtest_execution_period` (PnL, Sharpe, drawdown, …) | Link to those rows; do not duplicate metrics |
@@ -49,6 +49,24 @@ flowchart LR
 | Live-ish session RPC | Finance `SessionServicer` (Configure / Run / PlaceOrders) | This is the *session adapter* for paper/live, not the public strategy API |
 
 The current Finance session already does “one bar”: get portfolio → `Pool.Process(now, symbols, portfolio)` → optionally `PlaceOrder`. Strategy’s job is to **repeat that on a calendar** and to remember *which* algorithm and *which* symbols/backend the user approved.
+
+### 📝 Image digest and pull policy
+
+A check reads the sha256 digest of the container that answered and stores it on the service (`service.image_digest`). Only a `name@sha256:` image ID is a registry digest. A bare `sha256:` or `docker://sha256:` image ID is not stored. A version that does not yet have an algorithm copies the current definition and, when the service already has a digest, that digest (`strategy_version.image_digest`). A version that already has an algorithm keeps it, and is not given a digest it did not have: that row was saved before a digest was known, and the digest on the service may be a newer image. The service then stores the definition and the digest the container just reported. A version added after the check has no algorithm and no digest of its own and runs the digest the check just stored.
+
+A run of a version with a digest starts `repository@sha256:…`, using the repository name of `service_image` and the pinned digest. A version id that does not belong to that image does not use the service's digest. A version that already has an algorithm and no digest is refused rather than run on a newer digest. Checking the image again does not add a digest to that version, so the refusal tells the user to add a new version. A tag that ends in `:local` has no registry digest. The check stores none, and the run keeps the tag. A remote image that does not report a registry digest fails the check and stores nothing. A digest already written in the image name that is not the digest the container reported fails the check and stores nothing.
+
+Pull policy when `SERVICE_POD_PULL_POLICY` is unset:
+
+| Image the pod starts | Policy |
+| --- | --- |
+| tag ending in `:local` | `PullIfNotPresent`. The node uses the image Kind already loaded. A rebuild is not pulled until that image is loaded again |
+| `repository@sha256:…` | `PullIfNotPresent`. The digest does not move, so a pull cannot change the bytes. The node pulls the digest when it does not have it |
+| any other tag | `PullAlways`. A check uses this to resolve the tag that is current. A run that still starts the tag can change when the tag moves, and two pods started while the tag moves can differ |
+
+`SERVICE_POD_PULL_POLICY` may be `Always`, `IfNotPresent`, or `Never`. That value replaces the table for every service pod the broker creates. `Always` overrides a `:local` tag too, so Kind tries to pull a tag the cluster cannot pull. `Never` does not pull a pinned digest the node does not already have, so a fresh node fails the start. Any other value stops the broker at startup. Helm `broker.services.pullPolicy` sets the variable. Empty leaves it unset, which keeps the table above. An air-gapped cluster that preloads images sets `Never` or `IfNotPresent`.
+
+Experiment rows and their executions stay as they are.
 
 ## 4. Domain model
 
@@ -89,6 +107,7 @@ Immutable snapshot: “this Docker image / algorithm file, these default paramet
 | `strategy_id` | text FK |
 | `rev` | Monotonic integer per strategy |
 | `service_image` | text FK to `service.image` (`image text PRIMARY KEY`). Later: also support in-process file path for local CLI |
+| `image_digest` | text, nullable. `sha256:` and 64 hex digits. Copied from the service at the next check only when this version has no algorithm yet. Null with no algorithm means the version uses `service.image_digest`, or the `:local` tag when that is null too. Null with an algorithm already stored is refused on a remote image |
 | `parameters` | JSONB of function parameter overrides |
 | `created_at` | |
 
@@ -312,7 +331,7 @@ New tables, created from `pkg/strategy/internal/repository` like other domains (
 Sketch (Postgres, same style as existing repos: `text` PKs with `DEFAULT uuid_generate_v4()`, `CREATE EXTENSION "uuid-ossp"`, `status int` like `service`, status history optional). Do not use native `uuid` columns.
 
 - `strategy(id text PK DEFAULT uuid_generate_v4(), name unique, description, created_at)`
-- `strategy_version(id text PK DEFAULT uuid_generate_v4(), strategy_id text, rev, service_image text REFERENCES service(image), parameters jsonb, created_at, unique(strategy_id, rev))`
+- `strategy_version(id text PK DEFAULT uuid_generate_v4(), strategy_id text, rev, service_image text REFERENCES service(image), parameters jsonb, algorithm jsonb, image_digest text, created_at, unique(strategy_id, rev))`
 - `strategy_experiment(id text PK DEFAULT uuid_generate_v4(), strategy_id text, version_id text, backtest_name text, execution_id text REFERENCES backtest_execution(id), status int, error, created_at, completed_at)`
 - `strategy_deployment(id text PK DEFAULT uuid_generate_v4(), strategy_id text, version_id text, mode, backend, calendar_code, symbols text[], schedule_kind, dry_run, status int, last_session_date, error, …)`
 - `strategy_deployment_run(id text PK DEFAULT uuid_generate_v4(), deployment_id text, session_date, started_at, orders jsonb, skipped, error)`

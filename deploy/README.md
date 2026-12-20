@@ -83,6 +83,7 @@ checks every setting at startup and exits with one line per bad variable.
 | `POD_NAMESPACE` | pod namespace (fieldRef) |
 | `POD_NAME` / `POD_UID` | The broker pod's name and uid (fieldRef). Service pods set an ownerReference to that pod. Both empty means no owner; exactly one set stops the broker |
 | `SERVICE_POD_SERVICE_ACCOUNT` | `foreverbull-service` when `serviceAccount.servicePods.create` is true. Empty leaves the service pod's account unset |
+| `SERVICE_POD_PULL_POLICY` | Unset unless `broker.services.pullPolicy` is `Always`, `IfNotPresent`, or `Never`. Unset keeps the default: a `:local` tag and a pinned digest use `IfNotPresent`, and any other tag uses `Always`. Any other value stops the broker |
 | `SERVICE_POD_CPU_REQUEST` | `100m` (`broker.services.resources.requests.cpu`) |
 | `SERVICE_POD_MEMORY_REQUEST` | `256Mi` |
 | `SERVICE_POD_CPU_LIMIT` | `1` |
@@ -698,6 +699,7 @@ broker:
     start:
       enabled: false      # SERVICES_START_ENABLED
     maxRunning: 8         # SERVICE_POD_MAX_RUNNING, whole number from 1 to 64
+    pullPolicy: ""        # SERVICE_POD_PULL_POLICY; empty keeps the default. Always, IfNotPresent, or Never
     resources:
       requests:
         cpu: 100m         # SERVICE_POD_CPU_REQUEST
