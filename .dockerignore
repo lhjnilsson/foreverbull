@@ -14,3 +14,16 @@
 !web/vite.config.ts
 !web/tsconfig.json
 !web/src/**/*
+!web/scripts/**/*
+
+# Markdown the web docs build reads. File exceptions only, so the rest
+# of client/ and deploy/ stays out of the image context.
+!README.md
+!SECURITY.md
+!client/README.md
+!client/cli/README.md
+!client/zipline/README.md
+!client/testing/README.md
+!client/templates/README.md
+!deploy/README.md
+!deploy/helm/foreverbull/README.md

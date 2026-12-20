@@ -203,18 +203,21 @@ export function DetailHeading({
   subtitle,
   children,
   mono = true,
+  id,
 }: {
   title: string;
   subtitle?: ReactNode;
   children?: ReactNode;
   /** Entity names stay mono; section titles (Overview/Docs) pass false. */
   mono?: boolean;
+  id?: string;
 }) {
   return (
     <header className="mb-8 flex flex-wrap items-start justify-between gap-4 border-b pb-6">
       <div className="min-w-0">
         <h1
-          className={`break-all text-2xl font-medium leading-snug ${mono ? "font-mono" : ""}`}
+          id={id}
+          className={`text-2xl font-medium leading-snug ${mono ? "break-all font-mono" : ""}`}
         >
           {title}
         </h1>
