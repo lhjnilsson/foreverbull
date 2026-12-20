@@ -57,6 +57,7 @@ spec:
       labels:
         {{- include "foreverbull.labels" . | nindent 8 }}
         {{- include "foreverbull.selectorLabels" $sel | nindent 8 }}
+        {{- include "foreverbull.brokerComponentLabel" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "foreverbull.serviceAccountName" . }}
       automountServiceAccountToken: true

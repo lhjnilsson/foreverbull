@@ -447,6 +447,20 @@ app.kubernetes.io/name: {{ .name }}
 app.kubernetes.io/instance: {{ .root.Release.Name }}
 {{- end }}
 
+{{- /* Role label for broker pods. It stays off Deployment
+spec.selector.matchLabels, because that selector is immutable. */ -}}
+{{- define "foreverbull.brokerComponentLabel" -}}
+app.kubernetes.io/component: broker
+{{- end }}
+
+{{- /* NetworkPolicy identity for broker pods. The name label is not
+enough: a service pod sets app.kubernetes.io/name to the service
+name, and that name can be foreverbull. nameOverride is not read. */ -}}
+{{- define "foreverbull.brokerPodSelector" -}}
+{{- include "foreverbull.selectorLabels" (dict "name" "foreverbull" "root" .) }}
+{{ include "foreverbull.brokerComponentLabel" . }}
+{{- end }}
+
 {{- define "foreverbull.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
 {{- default "foreverbull" .Values.serviceAccount.name }}
