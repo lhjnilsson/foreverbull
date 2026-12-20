@@ -62,13 +62,15 @@ docker build -t lhjnilsson/my-algo:local -f service/Dockerfile .
 
 `FOREVERBULL_ALGORITHM` unset exits with `FOREVERBULL_ALGORITHM is not set, so this service has no algorithm to report.` A file that does not load exits with `Couldn't load the algorithm <path>: <error>`.
 
-The same process serves the run. `ConfigureExecution` dials the broker's worker sockets. `RunExecution` handles requests until the process is stopped. The interview pod is stopped after the algorithm is stored. A strategy run starts another pod from the same image tag.
+The same process serves the run. `ConfigureExecution` dials the broker's worker sockets. `RunExecution` handles requests until the process is stopped. The interview pod is stopped after the algorithm is stored. A strategy run starts another pod. A tag that ends in `:local` starts that tag. A remote image starts `repository@sha256:…` from the digest the check stored.
 
 The broker sets `LOGLEVEL` on the pod from its own log level (`debug`, `info`, `warning`, or `error`). Any other value exits with `LOGLEVEL must be debug, info, warning, or error, but it's set to '<value>'.`
 
 ## 3. `:local` on Kind, and a remote tag
 
-The pull policy is on the service pod the broker creates. A tag that ends in `:local` uses `PullIfNotPresent`. That includes `ghcr.io/lhjnilsson/service:local`. The node uses the image already loaded onto it. Any other tag uses `PullAlways`. The broker pulls that tag when it starts the pod and when a refresh starts the pod again.
+The pull policy is on the service pod the broker creates. A tag that ends in `:local` uses `PullIfNotPresent`. That includes `ghcr.io/lhjnilsson/service:local`. The node uses the image already loaded onto it. A pinned digest (`repository@sha256:…`) also uses `PullIfNotPresent`: the digest does not move, and the node pulls it only when it does not already have it. Any other tag uses `PullAlways`. The broker pulls that tag when a check starts the pod, so the check resolves the tag that is current. A run of a version that already has a digest does not start that tag.
+
+`SERVICE_POD_PULL_POLICY` may be `Always`, `IfNotPresent`, or `Never`. That value replaces the rules above for every service pod. `Always` overrides a `:local` tag too, so Kind tries to pull a tag the cluster cannot pull. `Never` does not pull a pinned digest the node does not already have, so a fresh node fails the start. Any other value stops the broker. Helm `broker.services.pullPolicy` sets it. Empty leaves the variable unset. An air-gapped cluster that preloads images sets `Never` or `IfNotPresent`.
 
 `VERSION=local` loads `ghcr.io/lhjnilsson/service:local` into the Kind cluster named `foreverbull`, together with the chart images. `fbenv create` and `fbenv update` do that load. Load `lhjnilsson/my-algo:local` with kind:
 
@@ -149,15 +151,17 @@ Rebuild the same tag, load a `:local` tag again (or push a remote tag), then che
 uv run fbull service refresh lhjnilsson/my-algo:local
 ```
 
-`fbull service refresh --help` says: `Check a READY service again after its image is rebuilt with the same tag.` and `Strategy versions already saved keep the algorithm they were checked with.` It also says `See docs/strategy-service-image.md in the foreverbull repository.`
+`fbull service refresh --help` says: `Check a READY service again after its image is rebuilt with the same tag.` and `Strategy versions already saved keep the algorithm they were checked with, and a remote image keeps the digest that check resolved.` It also says `See docs/strategy-service-image.md in the foreverbull repository.`
 
-The command prints: `Checking '<image>' again. The Services page shows INTERVIEW until the check finishes. Strategy versions already saved keep the algorithm they were checked with. Wait until the Services page shows READY or ERROR.`
+The command prints: `Checking '<image>' again. The Services page shows INTERVIEW until the check finishes. Strategy versions already saved keep the algorithm they were checked with, and a remote image keeps the digest that check resolved. Wait until the Services page shows READY or ERROR.`
 
-On the Services page a `READY` service has the button `Check this image again.` The note under it is: `Rebuild the image with the same tag first. Strategy versions already saved keep the algorithm they were checked with. A new version uses the algorithm this check stores.`
+On the Services page a `READY` service has the button `Check this image again.` The note under it is: `Rebuild the image with the same tag first. Strategy versions already saved keep the algorithm they were checked with, and a remote image keeps the digest that check resolved. A new version uses the algorithm and the digest this check stores.`
 
-Refresh keeps the service row. Before it stores the new definition, every strategy version that has no definition of its own is given a copy of the definition already on the service (function names, parameters, and defaults). Versions that already have a definition are left as they are. The service then stores the definition the new image reported. A version you add after the check uses that stored definition.
+### 📝 Pinned digest
 
-The copy is the definition. The pod starts from the image tag, so a run of an existing version after a same-tag rebuild runs the new image's code with that version's definition. Experiment rows and their executions stay as they are.
+Refresh keeps the service row. Before it stores the new definition, every strategy version that has no definition of its own is given a copy of the definition already on the service (function names, parameters, and defaults) and, when the service already has one, a copy of that digest. A version that already has a definition is not given a digest it did not have. The service then stores the definition the new image reported and the registry digest of the container that answered. A bare image ID is not that digest. A version you add after the check uses that stored definition and that digest.
+
+A run starts `repository@sha256:…` from the version's digest, or from the service's digest when the version has no definition of its own. A version that already has a definition and no digest is refused, so it does not run a newer image. Checking the image again can't add a digest to that version. Add a new version and run that one. A tag that ends in `:local` has no registry digest, so the run keeps the tag and `PullIfNotPresent`. A remote image that does not report a registry digest fails the check and stores nothing. Experiment rows and their executions stay as they are.
 
 A failed check ends in `ERROR`. Refresh from `ERROR` is refused:
 
