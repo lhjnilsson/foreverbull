@@ -153,6 +153,7 @@ dmypy.json
 .DS_Store
 node_modules/
 /dist/
+web/src/generated/
 
 # local env files
 .env.local

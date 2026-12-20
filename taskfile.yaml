@@ -122,6 +122,23 @@ tasks:
       - web/vite.config.ts
       - web/tsconfig.json
       - web/src/**/*
+      - web/scripts/**/*
+      - README.md
+      - SECURITY.md
+      - docs/**/*.md
+      - client/README.md
+      - client/cli/README.md
+      - client/zipline/README.md
+      - client/testing/README.md
+      - client/templates/README.md
+      - deploy/README.md
+      - deploy/helm/foreverbull/README.md
+      - pkg/backtest/universe.md
+      - pkg/backtest/reproducibility.md
+      - pkg/finance/profiles.md
+      - pkg/finance/trading.md
+      - pkg/strategy/implementation.md
+      - pkg/strategy/research-to-paper.md
     cmds:
       - docker build -t ghcr.io/lhjnilsson/foreverbull:local -f docker/Dockerfile .
 

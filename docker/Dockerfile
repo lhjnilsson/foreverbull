@@ -5,7 +5,22 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 
+# Repo-relative paths. The docs build reads FOREVERBULL_DOCS_ROOT.
+COPY README.md SECURITY.md /docs-src/
+COPY docs/ /docs-src/docs/
+COPY client/README.md /docs-src/client/README.md
+COPY client/cli/README.md /docs-src/client/cli/README.md
+COPY client/zipline/README.md /docs-src/client/zipline/README.md
+COPY client/testing/README.md /docs-src/client/testing/README.md
+COPY client/templates/README.md /docs-src/client/templates/README.md
+COPY deploy/README.md /docs-src/deploy/README.md
+COPY deploy/helm/foreverbull/README.md /docs-src/deploy/helm/foreverbull/README.md
+COPY pkg/backtest/universe.md pkg/backtest/reproducibility.md /docs-src/pkg/backtest/
+COPY pkg/finance/profiles.md pkg/finance/trading.md /docs-src/pkg/finance/
+COPY pkg/strategy/implementation.md pkg/strategy/research-to-paper.md /docs-src/pkg/strategy/
+
 COPY web/ ./
+ENV FOREVERBULL_DOCS_ROOT=/docs-src
 RUN npm run build
 
 FROM golang:1.27.5-alpine AS build

@@ -4,7 +4,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build"
+    "predev": "node scripts/generate-docs.mjs",
+    "build": "vite build",
+    "prebuild": "node scripts/generate-docs.mjs",
+    "docs:generate": "node scripts/generate-docs.mjs",
+    "test": "node --test"
   },
   "dependencies": {
     "lucide-react": "^1.90.0",
