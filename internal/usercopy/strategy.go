@@ -142,11 +142,29 @@ func ExperimentExecutionRunFailed(strategy, backtest string) string {
 }
 
 // ExperimentExecutionReported keeps a run's own sentence on the experiment.
-// sentence is the fixed text the run already produced. Its first letter is
-// lowercased so it continues the sentence after the colon. A sentence that
-// already starts in lowercase, such as "foreverbull...", is left as it is.
+// sentence is the fixed text the run already produced. A sentence that
+// already starts "Couldn't run backtest '...': ", or "Couldn't run backtest: "
+// with no name, would say Couldn't run twice, so that lead is dropped and
+// the rest stays as written. Any other sentence continues after the colon,
+// with its first letter lowercased. A sentence that already starts in
+// lowercase, such as "foreverbull...", is left as it is.
 func ExperimentExecutionReported(strategy, sentence string) string {
-	return fmt.Sprintf("Couldn't run experiment '%s': %s", strategy, lowerFirstASCII(sentence))
+	return fmt.Sprintf("Couldn't run experiment '%s': %s", strategy, experimentReportedDetail(sentence))
+}
+
+func experimentReportedDetail(sentence string) string {
+	const named = "Couldn't run backtest '"
+	if strings.HasPrefix(sentence, named) {
+		rest := sentence[len(named):]
+		if i := strings.Index(rest, "': "); i >= 0 {
+			return rest[i+len("': "):]
+		}
+	}
+	const unnamed = "Couldn't run backtest: "
+	if rest, ok := strings.CutPrefix(sentence, unnamed); ok {
+		return rest
+	}
+	return lowerFirstASCII(sentence)
 }
 
 func lowerFirstASCII(sentence string) string {
@@ -182,7 +200,7 @@ func ExperimentSessionNotStarted(strategy, backtest string) string {
 }
 
 // ExperimentSessionDidNotStart is the sentence when the session row has no
-// port, so nothing is listening. Experiments do not load prices. strategy
+// port, so nothing is listening. Experiments don't load prices. strategy
 // is the strategy name. An empty name leaves the experiment command out.
 func ExperimentSessionDidNotStart(strategy, backtest string) string {
 	name := strings.TrimSpace(strategy)
@@ -191,13 +209,20 @@ func ExperimentSessionDidNotStart(strategy, backtest string) string {
 	if name != "" {
 		subject = fmt.Sprintf("Couldn't run experiment '%s'", name)
 	}
-	lead := fmt.Sprintf("%s: the session for backtest '%s' didn't start, so the run wasn't started. "+
-		"Experiments don't load data on their own. Delete the backtest with `fbull backtest delete %s`, then create it again with `fbull backtest create`",
+	lead := fmt.Sprintf("%s: backtest '%s' has no data to run. Experiments don't load data on their own, "+
+		"so delete it with `fbull backtest delete %s`, then create it again with `fbull backtest create`",
 		subject, bt, bt)
 	if name == "" {
 		return lead + "."
 	}
 	return lead + fmt.Sprintf(", then run `%s` again.", ExperimentCommand(name, bt))
+}
+
+// ExperimentBacktestMissing is the sentence when an experiment names a
+// backtest that isn't stored. Experiments don't load prices, so the step
+// is to create it. name is the backtest name.
+func ExperimentBacktestMissing(name string) string {
+	return fmt.Sprintf("backtest '%s' wasn't found. Experiments don't load data on their own, so create it with `fbull backtest create`.", name)
 }
 
 // ExperimentExecutionResultNotStored is the sentence when the run finished

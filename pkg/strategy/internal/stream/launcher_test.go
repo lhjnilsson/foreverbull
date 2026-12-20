@@ -166,8 +166,8 @@ func TestSessionLauncherPassesTheAlgorithm(t *testing.T) {
 func TestSessionLauncherRefusesASessionWithoutAPort(t *testing.T) {
 	t.Parallel()
 
-	const want = "Couldn't run experiment 'mean-rev': the session for backtest 'spy' didn't start, so the run wasn't started. " +
-		"Experiments don't load data on their own. Delete the backtest with `fbull backtest delete spy`, then create it again with `fbull backtest create`, " +
+	const want = "Couldn't run experiment 'mean-rev': backtest 'spy' has no data to run. Experiments don't load data on their own, " +
+		"so delete it with `fbull backtest delete spy`, then create it again with `fbull backtest create`, " +
 		"then run `fbull strategy experiment mean-rev --backtest spy` again."
 	require.Equal(t, want, usercopy.ExperimentSessionDidNotStart("mean-rev", "spy"))
 
@@ -214,10 +214,11 @@ func TestSessionLauncherMissingBacktest(t *testing.T) {
 	}
 
 	_, err := launcher.Run(context.Background(), ss.RunInput{BacktestName: "missing"})
-	require.Error(t, err)
+	require.EqualError(t, err, "backtest 'missing' wasn't found. Experiments don't load data on their own, so create it with `fbull backtest create`.")
 	require.ErrorIs(t, err, ss.ErrBacktestMissing)
-	require.Contains(t, err.Error(), "fbull backtest create")
-	require.Contains(t, err.Error(), "do not auto-ingest")
+	require.NotContains(t, err.Error(), "do not")
+	require.NotContains(t, err.Error(), "—")
+	require.NotContains(t, err.Error(), "auto-ingest")
 	require.NotContains(t, err.Error(), "no rows")
 }
 
@@ -338,6 +339,40 @@ func TestSessionLauncherKeepsTheRunFailureSentence(t *testing.T) {
 	require.Contains(t, err.Error(), ": the backtest run stopped because your algorithm raised ValueError")
 	require.Contains(t, err.Error(), "raised ValueError")
 	require.NotContains(t, err.Error(), "fbenv status")
+	require.NotContains(t, err.Error(), "rpc error")
+}
+
+// A market refusal already starts "Couldn't run backtest". Wrapping it under
+// the experiment must not say Couldn't run twice.
+func TestSessionLauncherDropsTheBacktestLeadOnAMarketRefusal(t *testing.T) {
+	t.Parallel()
+
+	sentence := usercopy.GlobalMarketsRun("spy", []usercopy.MarketSymbol{{
+		Symbol: "AAPL", Place: "London", Currency: "GBP",
+	}}, nil)
+	port := int64(27001)
+	store := new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+	store.On("GetSession", mock.Anything, "session-1").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy", Port: &port}, nil)
+	eventStream := new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	client := new(mockSessionClient)
+	client.On("CreateExecution", mock.Anything, mock.Anything).Return(&servicePb.CreateExecutionResponse{
+		Execution: &backtestpb.Execution{Id: "exec-1", Session: "session-1"},
+	}, nil)
+	client.On("RunExecution", mock.Anything, "exec-1").Return(status.Error(codes.FailedPrecondition, sentence))
+	client.On("Close", mock.Anything).Return(nil)
+	launcher := &ss.SessionLauncher{
+		Store:  store,
+		Stream: eventStream,
+		Dial:   func(context.Context, int64) (ss.SessionClient, error) { return client, nil },
+	}
+	_, err := launcher.Run(context.Background(), ss.RunInput{
+		ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy",
+	})
+	require.EqualError(t, err, "Couldn't run experiment 'mean-rev': AAPL is listed outside the US (London, GBP). Global markets aren't supported yet. Nothing was run. Delete it with `fbull backtest delete spy`, remove AAPL from the backtest file, then create it again with `fbull backtest create`.")
+	require.NotContains(t, err.Error(), "couldn't run backtest")
 	require.NotContains(t, err.Error(), "rpc error")
 }
 

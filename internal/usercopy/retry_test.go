@@ -40,7 +40,6 @@ func TestBacktestRunUnreachableNamesAStep(t *testing.T) {
 		noCommand)
 	require.NotContains(t, noCommand, "try again")
 
-	require.PanicsWithValue(t, "RetryStep called with no command", func() {
-		usercopy.BacktestRunUnreachable("spy", "   ")
-	})
+	require.Equal(t, noCommand, usercopy.BacktestRunUnreachable("spy", "   "))
+	require.Equal(t, noCommand, usercopy.BacktestRunUnreachable("spy", "\t"))
 }
