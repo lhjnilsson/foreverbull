@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { canGrant, showTokenMint, type Me } from "./src/access.ts";
+import { canGrant, canRefresh, showTokenMint, type Me } from "./src/access.ts";
 
 function me(role: string, login = "ada"): Me {
   return { id: "1", role, login, login_kind: "password" };
@@ -15,6 +15,24 @@ test("a viewer response does not show a token mint control", () => {
   assert.equal(showTokenMint(me("editor")), true);
   assert.equal(showTokenMint(me("admin")), true);
   assert.equal(showTokenMint(null), false);
+});
+
+test("refresh is the owning editor or admin, and auth off allows every row", () => {
+  assert.equal(canRefresh("off", null, undefined), true);
+  assert.equal(canRefresh("off", null, "ada"), true);
+  assert.equal(canRefresh("loading", null, "ada"), false);
+  assert.equal(canRefresh("anonymous", null, "ada"), false);
+  assert.equal(canRefresh("in", null, "ada"), false);
+  assert.equal(canRefresh("in", me("viewer", "ada"), "ada"), false);
+  assert.equal(canRefresh("in", me("editor", "ada"), "ada"), true);
+  assert.equal(canRefresh("in", me("editor", " ada "), "ada"), true);
+  assert.equal(canRefresh("in", me("editor", "ada"), " ada "), true);
+  assert.equal(canRefresh("in", me("editor", "ada"), "other"), false);
+  assert.equal(canRefresh("in", me("editor", "ada"), ""), false);
+  assert.equal(canRefresh("in", me("editor", "ada"), undefined), false);
+  assert.equal(canRefresh("in", me("admin", "root"), "root"), true);
+  assert.equal(canRefresh("in", me("admin", "root"), "other"), false);
+  assert.equal(canRefresh("in", me("pending", "ada"), "ada"), false);
 });
 
 test("grant controls are the owning editor or an admin on every row", () => {

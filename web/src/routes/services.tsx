@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
-import { canCreate } from "../access";
+import { canCreate, canRefresh } from "../access";
 import { Grants } from "../auth";
 import { useAuth } from "../auth-context";
 import {
@@ -96,7 +96,11 @@ export function ServicesPage() {
       ) : selected?.Image ? (
         <ServiceDetail
           service={selected}
-          allowRefresh={canCreate(state.status, state.status === "in" ? state.account.role : undefined)}
+          allowRefresh={canRefresh(
+            state.status,
+            state.status === "in" ? state.account : null,
+            selected.ownerLogin,
+          )}
           onRefreshed={() => setRevision((current) => current + 1)}
         />
       ) : (
