@@ -31,6 +31,46 @@ func TestTradingProviderSentences(t *testing.T) {
 		TradingProviderUnknown("alpaca\x7f", ""))
 }
 
+func TestCalendarSentences(t *testing.T) {
+	t.Parallel()
+	require.Equal(t,
+		"trading: foreverbull has no XNYS trading sessions stored, so it won't trade. Restart foreverbull with `fbenv stop && fbenv start`, then run `fbull trading run` again.",
+		XNYSCalendarNotStored())
+	require.Equal(t,
+		"foreverbull has no XNYS trading calendar stored, so it can't schedule a session. Restart foreverbull with `fbenv stop && fbenv start`.",
+		ScheduleCalendarNotStored("XNYS"))
+	require.Equal(t,
+		"foreverbull has no XLON trading calendar. It loads XNYS sessions when it starts.",
+		ScheduleCalendarNotStored("XLON"))
+	require.Equal(t,
+		"foreverbull has no trading calendar for that exchange. It loads XNYS sessions when it starts.",
+		ScheduleCalendarNotStored("xnys"))
+	require.Equal(t,
+		"foreverbull has no trading calendar stored for XNYS.",
+		CalendarNotStored("XNYS"))
+	require.Equal(t,
+		"foreverbull has no trading calendar stored for that exchange.",
+		CalendarNotStored("not a code"))
+	require.Equal(t,
+		"1989-12-31 is before the XNYS calendar's first session 1990-01-02.",
+		CalendarOutside("XNYS", "1989-12-31", "1990-01-02", "1990-01-02", "2035-12-31"))
+	require.Equal(t,
+		"The XNYS calendar ends on 2035-12-31.",
+		CalendarOutside("XNYS", "2035-12-31", "2036-01-02", "1990-01-02", "2035-12-31"))
+	require.Equal(t,
+		"1989-12-31 is before the XNYS calendar's first session 1990-01-02, and the XNYS calendar ends on 2035-12-31.",
+		CalendarOutside("XNYS", "1989-12-31", "2036-01-02", "1990-01-02", "2035-12-31"))
+	require.Equal(t,
+		"The XNYS calendar has no session on 2024-03-29.",
+		CalendarOutside("XNYS", "2024-03-29", "2024-03-29", "1990-01-02", "2035-12-31"))
+	require.Equal(t,
+		"The XNYS calendar doesn't include every date from 2024-03-29 through 2024-03-31.",
+		CalendarOutside("XNYS", "2024-03-29", "2024-03-31", "1990-01-02", "2035-12-31"))
+	require.Equal(t,
+		"foreverbull's trading calendar doesn't cover that date.",
+		CalendarOutside("XNYS", "March", "2024-03-31", "1990-01-02", "2035-12-31"))
+}
+
 func TestStooqExchangeSentences(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "Stooq needs an exchange, but STOOQ_EXCHANGE isn't set on the broker. Set the Helm value broker.stooqExchange to US and upgrade the release, then run `fbull backtest create` or `fbull trading run` again. With US, foreverbull asks Stooq for symbols such as aapl.us.", StooqExchangeMissing)

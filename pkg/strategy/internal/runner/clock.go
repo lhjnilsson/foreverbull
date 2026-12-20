@@ -7,11 +7,31 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	commonpb "github.com/lhjnilsson/foreverbull/pkg/pb"
 )
 
-// ErrNoSession is returned when the calendar has no further session close.
+// ErrNoSession is returned when the calendar has sessions, and none of
+// them is after the cursor. An empty calendar is ErrCalendarNotStored.
 var ErrNoSession = errors.New("no calendar session")
+
+// ErrCalendarNotStored is a calendar code with no rows in
+// trading_calendar_date. The clock does not wait for a session that was
+// never stored.
+var ErrCalendarNotStored = errors.New("calendar not stored")
+
+type calendarNotStoredError struct {
+	code string
+}
+
+func (e *calendarNotStoredError) Error() string {
+	if e == nil {
+		return ErrCalendarNotStored.Error()
+	}
+	return usercopy.ScheduleCalendarNotStored(e.code)
+}
+
+func (e *calendarNotStoredError) Unwrap() error { return ErrCalendarNotStored }
 
 // SessionClose is one trading day's close on a calendar.
 type SessionClose struct {
@@ -67,6 +87,16 @@ func (c *CalendarClock) NextClose(ctx context.Context, calendarCode string, afte
 		calendarCode, last, c.Now(),
 	).Scan(&date, &closeTime)
 	if errors.Is(err, pgx.ErrNoRows) {
+		var stored int
+		countErr := c.conn.QueryRow(ctx,
+			`SELECT count(*) FROM trading_calendar_date WHERE code = $1`, calendarCode,
+		).Scan(&stored)
+		if countErr != nil {
+			return nil, countErr
+		}
+		if stored == 0 {
+			return nil, &calendarNotStoredError{code: calendarCode}
+		}
 		return nil, ErrNoSession
 	}
 	if err != nil {

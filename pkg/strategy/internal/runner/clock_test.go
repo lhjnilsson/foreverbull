@@ -133,6 +133,17 @@ func (test *CalendarClockTest) TestNextClose() {
 	test.ErrorIs(err, ErrNoSession)
 }
 
+func (test *CalendarClockTest) TestNextCloseOnAnEmptyCalendar() {
+	clock := NewCalendarClock(test.conn)
+	_, err := clock.NextClose(context.Background(), "XNYS", nil)
+	test.Require().ErrorIs(err, ErrCalendarNotStored)
+	test.Require().NotErrorIs(err, ErrNoSession)
+	test.Require().EqualError(err, "foreverbull has no XNYS trading calendar stored, so it can't schedule a session. Restart foreverbull with `fbenv stop && fbenv start`.")
+
+	_, err = clock.NextClose(context.Background(), "XLON", nil)
+	test.Require().EqualError(err, "foreverbull has no XLON trading calendar. It loads XNYS sessions when it starts.")
+}
+
 func (test *CalendarClockTest) TestWaitUntilPast() {
 	clock := NewCalendarClock(test.conn)
 	err := clock.WaitUntil(context.Background(), time.Now().Add(-time.Second))

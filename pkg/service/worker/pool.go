@@ -71,6 +71,10 @@ var ErrNoCompletedSession = errors.New("no completed session")
 // ErrCalendarNotConfigured is a trading step with no XNYS calendar.
 var ErrCalendarNotConfigured = errors.New("xnys calendar is not configured")
 
+// ErrCalendarEmpty is a trading step whose XNYS calendar table has no
+// sessions. The pool does not invent a weekday.
+var ErrCalendarEmpty = errors.New("xnys calendar is empty")
+
 // ErrCalendarRead is a trading step whose XNYS calendar query failed.
 // The user sentence does not include the database error. Unwrap keeps it
 // for errors.Is and errors.As.
@@ -616,6 +620,22 @@ func (calendarNotConfiguredError) Error() string {
 
 func (calendarNotConfiguredError) Unwrap() error {
 	return ErrCalendarNotConfigured
+}
+
+// CalendarEmpty is the refusal when trading_calendar_date has no XNYS row.
+// It wraps ErrCalendarEmpty.
+func CalendarEmpty() error {
+	return calendarEmptyError{}
+}
+
+type calendarEmptyError struct{}
+
+func (calendarEmptyError) Error() string {
+	return usercopy.XNYSCalendarNotStored()
+}
+
+func (calendarEmptyError) Unwrap() error {
+	return ErrCalendarEmpty
 }
 
 // CalendarReadFailed is the refusal when the XNYS calendar query fails.

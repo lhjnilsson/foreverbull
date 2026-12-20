@@ -116,6 +116,11 @@ var Module = fx.Options( //nolint: gochecknoglobals
 			if err := repository.CreateTables(stepCtx, conn); err != nil {
 				return err
 			}
+			// Paper trading and the strategy clock read trading_calendar_date.
+			// A fresh database has no sessions until this load.
+			if err := repository.LoadXNYSCalendar(stepCtx, conn); err != nil {
+				return fmt.Errorf("load XNYS trading calendar: %w", err)
+			}
 			var cancel context.CancelFunc
 			var pass sync.WaitGroup
 			lc.Append(fx.Hook{
