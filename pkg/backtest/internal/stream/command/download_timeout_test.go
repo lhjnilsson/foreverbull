@@ -17,7 +17,7 @@ import (
 // providerTimeoutCopy is the agreed create sentence for a provider that took
 // too long, word for word.
 const providerTimeoutCopy = "Couldn't load data for backtest 'oef-2024q1': alpaca took too long to respond for AAPL. " +
-	"The backtest wasn't saved. Try again later, or use another provider with --provider."
+	"The backtest wasn't saved. Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again."
 
 // A per-symbol provider timeout fails create with its own sentence, and the
 // backtest is removed.

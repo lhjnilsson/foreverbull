@@ -764,7 +764,7 @@ def test_backtest_create_no_price_data_prints_exact_copy_and_exits_1(monkeypatch
 
 _DOWNLOAD_OTHER_ERROR_COPY = (
     "Couldn't load data for backtest 'from_file': the price download failed for AAPL. The backtest wasn't saved. "
-    "Try again in a few minutes, or use another provider with --provider."
+    "Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again."
 )
 
 
@@ -3106,7 +3106,8 @@ def test_rpc_details_redacts_url_password():
 
 _PROVIDER_TIMEOUT_COPY = (
     "Couldn't load data for backtest 'oef-2024q1': alpaca took too long to respond for AAPL. "
-    "The backtest wasn't saved. Try again later, or use another provider with --provider."
+    "The backtest wasn't saved. Wait a few minutes, or use another provider with --provider, "
+    "then run `fbull backtest create` again."
 )
 
 
