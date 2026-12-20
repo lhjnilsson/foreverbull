@@ -339,22 +339,53 @@ func TestStartDataStepsReturnWithinStartupProbeWhileSchemaLockIsHeld(t *testing.
 }
 
 func TestSecondTryDoesNotReopenAFinishedStep(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	pool := newStartupPool(t)
 	startup.Reset()
-	t.Cleanup(startup.Reset)
-	ctx := context.Background()
+	t.Cleanup(func() {
+		stopStartupSteps(cancel)
+		startup.Reset()
+	})
+
 	var calls int
-	startup.Try(ctx, nil, startup.StepPointProviderSymbols, func(context.Context, postgres.Query) error {
+	startup.Try(ctx, pool, startup.StepPointProviderSymbols, func(ctx context.Context, q postgres.Query) error {
 		calls++
-		return nil
+		db, ok := q.(*pgxpool.Pool)
+		if !ok {
+			return errors.New("startup step: postgres pool is missing")
+		}
+		return startup.Locked(ctx, db, func(ctx context.Context, tx postgres.Query) error {
+			var one int
+			if err := tx.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil {
+				return err
+			}
+			if one != 1 {
+				return errors.New("startup probe read a value other than 1")
+			}
+			return nil
+		})
 	})
 	require.Equal(t, 1, calls)
 	require.JSONEq(t, `{"ok":true}`, healthBody(t))
 
-	startup.Try(ctx, nil, startup.StepPointProviderSymbols, func(context.Context, postgres.Query) error {
+	holder, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	require.NoError(t, stream.LockSchema(ctx, holder))
+	t.Cleanup(func() {
+		_ = stream.UnlockSchema(context.Background(), holder)
+		holder.Release()
+	})
+	same, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(same.Close)
+
+	start := time.Now()
+	startup.Try(ctx, same, startup.StepPointProviderSymbols, func(context.Context, postgres.Query) error {
 		calls++
 		return errors.New("schema lock is held")
 	})
 	require.Equal(t, 1, calls)
+	require.Less(t, time.Since(start), startup.SchemaLockWaitDefault)
 	require.JSONEq(t, `{"ok":true}`, healthBody(t))
 	require.False(t, startup.Unfinished(startup.StepPointProviderSymbols))
 }

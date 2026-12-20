@@ -2,6 +2,7 @@ package startup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"sort"
@@ -69,8 +70,28 @@ type Step struct {
 
 type stepState struct {
 	state string
-	db    string
+	id    databaseID
 	at    time.Time
+}
+
+// databaseID names one Postgres database. A finished startup step stays
+// done only when the server address, port, database name, and oid all
+// match. The name alone is not an identity: another server can use it,
+// and a database that was dropped and created again keeps the name and
+// gets a new oid.
+type databaseID struct {
+	host string
+	port uint16
+	name string
+	oid  uint32
+}
+
+func (id databaseID) complete() bool {
+	return id.host != "" && id.port != 0 && id.name != "" && id.oid != 0
+}
+
+func sameDatabase(recorded, current databaseID) bool {
+	return recorded.complete() && recorded == current
 }
 
 var (
@@ -105,19 +126,36 @@ func Locked(ctx context.Context, pool *pgxpool.Pool, fn func(context.Context, po
 // that overlapped a later success does not undo that success.
 func Try(ctx context.Context, pool *pgxpool.Pool, name string, fn func(context.Context, postgres.Query) error) {
 	started := time.Now()
-	db := databaseName(pool)
+	id, err := databaseIdentity(ctx, pool)
+	if err != nil {
+		// A finished step names its database. An attempt that cannot
+		// read an identity must not clear that, and must not run.
+		if knownDone(name) {
+			log.Error().Str("step", name).Err(err).Msg("startup step could not read its database")
+			return
+		}
+		if !finish(name, databaseID{}, started, false) {
+			return
+		}
+		log.Error().Str("step", name).Err(err).Msg("startup step failed, retrying")
+		if ctx.Err() != nil {
+			return
+		}
+		schedule(ctx, pool, name, fn)
+		return
+	}
 	// Pending until this attempt records a result, so health is not ok
 	// while the step is still running. A step that already finished on
 	// this database is left done: finance runs this after backtest.
-	if !begin(name, db) {
+	if !begin(name, id) {
 		return
 	}
-	err := fn(ctx, pool)
+	err = fn(ctx, pool)
 	if err == nil {
-		finish(name, db, started, true)
+		finish(name, id, started, true)
 		return
 	}
-	if !finish(name, db, started, false) {
+	if !finish(name, id, started, false) {
 		return
 	}
 	log.Error().Str("step", name).Err(err).Msg("startup step failed, retrying")
@@ -154,29 +192,52 @@ func Snapshot() (ok bool, steps []Step) {
 }
 
 // Begin records name as pending, before its attempt has a result.
-// It does not reopen a step that is already done, and reports false then.
+// It does not carry a database identity, so it does not match a step
+// that already finished on a known database.
 func Begin(name string) bool {
-	return begin(name, "")
+	return begin(name, databaseID{})
 }
 
-// begin is Begin for one database. A finished step on that database stays
-// done. A different database still runs: tests rebuild a fresh database
-// in the same process.
-func begin(name, db string) bool {
+// begin records name as pending for id. A finished step stays done only
+// when id is that same database. A different server, port, name, or oid
+// still runs: tests rebuild a fresh database in the same process.
+func begin(name string, id databaseID) bool {
 	statusMu.Lock()
 	defer statusMu.Unlock()
-	if cur, ok := status[name]; ok && cur.state == stateDone && cur.db == db {
+	if cur, ok := status[name]; ok && cur.state == stateDone && sameDatabase(cur.id, id) {
 		return false
 	}
-	status[name] = stepState{state: StatePending, db: db, at: time.Now()}
+	status[name] = stepState{state: StatePending, id: id, at: time.Now()}
 	return true
 }
 
-func databaseName(pool *pgxpool.Pool) string {
-	if pool == nil || pool.Config() == nil || pool.Config().ConnConfig == nil {
-		return ""
+// databaseIdentity reads the server address, port, database name, and oid.
+// A missing pool or a missing value is an error. Nothing is filled in.
+func databaseIdentity(ctx context.Context, pool *pgxpool.Pool) (databaseID, error) {
+	if pool == nil {
+		return databaseID{}, errors.New("startup step: postgres pool is missing")
 	}
-	return pool.Config().ConnConfig.Database
+	var id databaseID
+	var port int32
+	err := pool.QueryRow(ctx, `
+		SELECT d.datname, d.oid, host(inet_server_addr()), inet_server_port()
+		  FROM pg_database d
+		 WHERE d.datname = current_database()`).Scan(&id.name, &id.oid, &id.host, &port)
+	if err != nil {
+		return databaseID{}, fmt.Errorf("startup step: read database identity: %w", err)
+	}
+	if id.host == "" || id.name == "" || id.oid == 0 || port <= 0 || port > 65535 {
+		return databaseID{}, errors.New("startup step: database identity is incomplete")
+	}
+	id.port = uint16(port)
+	return id, nil
+}
+
+func knownDone(name string) bool {
+	statusMu.Lock()
+	defer statusMu.Unlock()
+	cur, ok := status[name]
+	return ok && cur.state == stateDone && cur.id.complete()
 }
 
 // Unfinished reports that name was started and has not succeeded.
@@ -194,7 +255,7 @@ func Unfinished(name string) bool {
 
 // Report records a step result. A nil error is success. Tests use it.
 func Report(name string, err error) {
-	finish(name, "", time.Now(), err == nil)
+	finish(name, databaseID{}, time.Now(), err == nil)
 }
 
 // Reset clears recorded steps. It does not stop a retry; cancel that
@@ -215,21 +276,18 @@ const stateDone = "done"
 // finish records the attempt that began at started. A failure is ignored
 // when a success was recorded after that attempt began, so an overlapping
 // caller cannot put a finished step back to not done.
-func finish(name, db string, started time.Time, done bool) bool {
+func finish(name string, id databaseID, started time.Time, done bool) bool {
 	statusMu.Lock()
 	defer statusMu.Unlock()
 	cur, ok := status[name]
-	if !done && ok && cur.state == stateDone && cur.db == db && cur.at.After(started) {
+	if !done && ok && cur.state == stateDone && cur.at.After(started) && (sameDatabase(cur.id, id) || !id.complete()) {
 		return false
 	}
 	state := stateDone
 	if !done {
 		state = StateFailed
 	}
-	if db == "" && ok {
-		db = cur.db
-	}
-	status[name] = stepState{state: state, db: db, at: time.Now()}
+	status[name] = stepState{state: state, id: id, at: time.Now()}
 	return true
 }
 
@@ -269,17 +327,29 @@ func retry(ctx context.Context, pool *pgxpool.Pool, name string, fn func(context
 		case <-timer.C:
 		}
 		started := time.Now()
-		db := databaseName(pool)
-		err := fn(ctx, pool)
+		id, err := databaseIdentity(ctx, pool)
+		if err != nil {
+			if knownDone(name) {
+				log.Error().Str("step", name).Err(err).Msg("startup step could not read its database")
+				return
+			}
+			if !finish(name, databaseID{}, started, false) {
+				return
+			}
+			log.Error().Str("step", name).Err(err).Msg("startup step failed, retrying")
+			delay = nextDelay(delay)
+			continue
+		}
+		err = fn(ctx, pool)
 		if err == nil {
 			log.Info().Str("step", name).Msg("startup step finished")
-			finish(name, db, started, true)
+			finish(name, id, started, true)
 			return
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		if !finish(name, db, started, false) {
+		if !finish(name, id, started, false) {
 			return
 		}
 		log.Error().Str("step", name).Err(err).Msg("startup step failed, retrying")
