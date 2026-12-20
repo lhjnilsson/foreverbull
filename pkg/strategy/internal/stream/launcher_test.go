@@ -344,7 +344,8 @@ func TestSessionLauncherKeepsTheRunFailureSentence(t *testing.T) {
 }
 
 // A market refusal already starts "Couldn't run backtest". Wrapping it under
-// the experiment must not say Couldn't run twice.
+// the experiment must not say Couldn't run twice. The session server tags
+// that sentence with USER_COPY; an unmarked status stays off the experiment.
 func TestSessionLauncherDropsTheBacktestLeadOnAMarketRefusal(t *testing.T) {
 	t.Parallel()
 
@@ -362,7 +363,7 @@ func TestSessionLauncherDropsTheBacktestLeadOnAMarketRefusal(t *testing.T) {
 	client.On("CreateExecution", mock.Anything, mock.Anything).Return(&servicePb.CreateExecutionResponse{
 		Execution: &backtestpb.Execution{Id: "exec-1", Session: "session-1"},
 	}, nil)
-	client.On("RunExecution", mock.Anything, "exec-1").Return(status.Error(codes.FailedPrecondition, sentence))
+	client.On("RunExecution", mock.Anything, "exec-1").Return(fbgrpc.UserSentence(codes.FailedPrecondition, sentence))
 	client.On("Close", mock.Anything).Return(nil)
 	launcher := &ss.SessionLauncher{
 		Store:  store,

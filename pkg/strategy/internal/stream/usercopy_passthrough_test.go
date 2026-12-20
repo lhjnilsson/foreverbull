@@ -195,6 +195,7 @@ var usercopyConstructors = []any{
 	usercopy.ExperimentSessionNotCreated,
 	usercopy.ExperimentSessionNotStarted,
 	usercopy.ExperimentSessionDidNotStart,
+	usercopy.ExperimentBacktestMissing,
 	usercopy.ExperimentExecutionResultNotStored,
 	usercopy.DeploymentListingNotStored,
 	usercopy.DeploymentStartFailed,
