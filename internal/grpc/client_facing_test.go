@@ -12,6 +12,16 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func TestClientInternalNamesTheNextStep(t *testing.T) {
+	t.Parallel()
+
+	const want = "Something went wrong. Run `fbenv status` to check that the environment is running, then run the same command again."
+	require.Equal(t, want, clientInternal)
+	require.Equal(t, want, clientInternalDatabase)
+	require.NotContains(t, want, "try again")
+	require.NotContains(t, want, "Try again")
+}
+
 func TestClientFacingError(t *testing.T) {
 	t.Parallel()
 

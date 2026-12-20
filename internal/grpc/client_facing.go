@@ -22,7 +22,7 @@ const (
 	// clientInternal is the only message for an unmapped fault.
 	// Handlers that return a plain error (fmt.Errorf wrapping a DB or
 	// dial failure) land here so the client never sees the cause.
-	clientInternal = "Something went wrong. Try again, or run `fbenv status` if things look unhealthy."
+	clientInternal = "Something went wrong. Run `fbenv status` to check that the environment is running, then run the same command again."
 	// clientInternalDatabase aliases clientInternal for the pgx default path
 	// and for status messages that still look like they name a credential.
 	clientInternalDatabase = clientInternal
