@@ -72,8 +72,8 @@ jobs:
           version: v2.15.0
 
   # GitHub Actions loads workflows only from the repository root. The scaffold
-  # under the plugin directory never runs, so this job is what executes the
-  # plugin Jest suite.
+  # under the plugin directory never runs, so this job typechecks, lints, and
+  # runs the plugin Jest suite.
   grafana-plugin-jest:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -93,6 +93,10 @@ jobs:
           cache-dependency-path: grafana/lhjnilsson-foreverbull-datasource/package-lock.json
       - name: Install dependencies
         run: npm ci
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: Lint
+        run: npm run lint
       - name: Jest
         run: npm run test:ci
 
