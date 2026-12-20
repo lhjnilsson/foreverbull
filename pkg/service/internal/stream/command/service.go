@@ -115,9 +115,11 @@ func ServiceStart(ctx context.Context, message stream.Message) error {
 	started, err := runtime.Start(ctx, command.Image, command.InstanceID)
 	if err != nil {
 		// A redelivery or a duplicate start finds the pod already there.
-		// Recording ERROR would overwrite a healthy row. The pod stays.
+		// Recording ERROR would overwrite a healthy row. A row that is
+		// already ERROR is a start whose Remove failed, and that pod is
+		// deleted here so it does not stay until the broker pod is replaced.
 		if apierrors.IsAlreadyExists(err) {
-			return err
+			return removePodLeftByFailedStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, err)
 		}
 
 		return failServiceStart(ctx, services, runtime, command.Image, command.InstanceID, ownerID, false, err)
@@ -201,11 +203,13 @@ func serviceStartProvider(ctx context.Context, db postgres.Query, command ss.Ser
 // failServiceStart stores ERROR. A pull failure and a wait that ends
 // store their own sentences. Any other cause is an internal fault.
 // The returned error keeps the cause, which the command log records.
-// Remove runs only after this call's Start succeeded, so a redelivered
-// message that finds the pod already there does not delete it.
+// Remove runs only after this call's Start succeeded. A redelivery that
+// finds the pod already there is handled before this function, and it
+// deletes the pod only when the row is already ERROR.
 func failServiceStart(ctx context.Context, services repository.Service, runtime container.Engine, image, podName, ownerID string, started bool, cause error) error {
 	text := usercopy.ServiceStartInternal(image)
 	var pull *container.ImagePullError
+	var exited *container.PodExitError
 	var waiting *container.NotRunningError
 	var capped *container.PodCapError
 	var uncounted *container.PodCountError
@@ -218,6 +222,10 @@ func failServiceStart(ctx context.Context, services repository.Service, runtime 
 		text = usercopy.ServicePodsUncounted(image)
 	case errors.As(cause, &pull):
 		text = usercopy.ServiceImagePull(image)
+	case errors.As(cause, &exited):
+		if sentence, ok := usercopy.ServiceStoppedBeforeRunning(image, exited.Phase, exited.Reason); ok {
+			text = sentence
+		}
 	case errors.As(cause, &waiting):
 		text = usercopy.ServiceDidNotRun(image, container.ServiceRunningWait)
 	}
@@ -254,4 +262,58 @@ func failServiceStart(ctx context.Context, services repository.Service, runtime 
 	}
 
 	return fmt.Errorf("%s: %w", text, cause)
+}
+
+// removePodLeftByFailedStart deletes a pod that a failed start left behind.
+// The ERROR row already has its sentence, and this does not write another.
+// Any other status keeps the pod: it may be the start that is still in
+// progress, or a start that finished.
+func removePodLeftByFailedStart(ctx context.Context, services repository.Service, runtime container.Engine, image, podName, ownerID string, already error) error {
+	status, err := serviceRowStatus(ctx, services, image, ownerID)
+	if err != nil {
+		return fmt.Errorf("error getting service: %w", errors.Join(err, already))
+	}
+	if status != pb.Service_Status_ERROR {
+		return already
+	}
+
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interviewStopWait)
+	defer cancel()
+	if removeErr := runtime.Remove(writeCtx, podName); removeErr != nil {
+		return fmt.Errorf("error removing instance: %w", errors.Join(already, removeErr))
+	}
+	return already
+}
+
+func serviceRowStatus(ctx context.Context, services repository.Service, image, ownerID string) (pb.Service_Status_Status, error) {
+	var svc *pb.Service
+	var err error
+	if strings.TrimSpace(ownerID) != "" {
+		svc, err = services.GetOwned(ctx, ownerID, image)
+	} else {
+		svc, err = services.Get(ctx, image)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return latestServiceStatus(svc)
+}
+
+func latestServiceStatus(svc *pb.Service) (pb.Service_Status_Status, error) {
+	if svc == nil {
+		return 0, fmt.Errorf("service is missing")
+	}
+	var latest *pb.Service_Status
+	for _, status := range svc.GetStatuses() {
+		if status == nil {
+			continue
+		}
+		if latest == nil || status.GetOccurredAt().AsTime().After(latest.GetOccurredAt().AsTime()) {
+			latest = status
+		}
+	}
+	if latest == nil {
+		return 0, fmt.Errorf("service status is missing")
+	}
+	return latest.GetStatus(), nil
 }

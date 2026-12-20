@@ -34,12 +34,14 @@ type Engine interface {
 	Start(ctx context.Context, image, name string) (Container, error)
 	// WaitRunning reports when the named pod is running. An image-pull
 	// failure is returned as soon as the kubelet records it. A Failed or
-	// Succeeded phase is returned as soon as it is observed.
+	// Succeeded phase is returned as PodExitError as soon as it is
+	// observed, not as the startup timeout.
 	WaitRunning(ctx context.Context, name string) error
 	// Remove deletes the named service pod and waits until it is gone.
 	// A missing pod is success. A pod without platform=foreverbull and
 	// type=service is refused. The name is exact: a pod found only by
-	// label is left alone.
+	// label is left alone. The delete is for the UID that was read, so a
+	// pod recreated with the same name is left alone.
 	Remove(ctx context.Context, name string) error
 	StopAll(ctx context.Context, remove bool) error
 }

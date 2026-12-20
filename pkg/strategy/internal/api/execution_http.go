@@ -212,6 +212,15 @@ func writeExecutionStartError(w http.ResponseWriter, backtest, image string, err
 		web.NotFound(w)
 		return
 	}
+	var exited *container.PodExitError
+	if errors.As(err, &exited) {
+		if text, ok := usercopy.ServiceStoppedBeforeRunning(image, exited.Phase, exited.Reason); ok {
+			web.ServerSentence(w, text)
+			return
+		}
+		web.WriteError(w, err)
+		return
+	}
 	text := err.Error()
 	switch text {
 	case usercopy.BacktestServiceNotStarted(backtest, image),

@@ -17,6 +17,37 @@ func TestServiceImagePull(t *testing.T) {
 	)
 }
 
+func TestServiceStoppedBeforeRunning(t *testing.T) {
+	image := "ghcr.io/lhjnilsson/zipline:local"
+	guide := "https://github.com/lhjnilsson/foreverbull/blob/main/docs/strategy-service-image.md"
+	failed, ok := usercopy.ServiceStoppedBeforeRunning(image, "Failed", "OOMKilled")
+	require.True(t, ok)
+	require.Equal(t,
+		"The service for image 'ghcr.io/lhjnilsson/zipline:local' failed before it was running (OOMKilled). Check that the image starts a foreverbull service ("+guide+") and keeps running, then register the service again.",
+		failed,
+	)
+	failed, ok = usercopy.ServiceStoppedBeforeRunning(image, "Failed", "")
+	require.True(t, ok)
+	require.Equal(t,
+		"The service for image 'ghcr.io/lhjnilsson/zipline:local' failed before it was running. Check that the image starts a foreverbull service ("+guide+") and keeps running, then register the service again.",
+		failed,
+	)
+	exited, ok := usercopy.ServiceStoppedBeforeRunning(image, "Succeeded", "Completed")
+	require.True(t, ok)
+	require.Equal(t,
+		"The service for image 'ghcr.io/lhjnilsson/zipline:local' exited before it was running (Completed). Check that the image starts a foreverbull service ("+guide+") and keeps running, then register the service again.",
+		exited,
+	)
+	exited, ok = usercopy.ServiceStoppedBeforeRunning(image, "Succeeded", "secret token")
+	require.True(t, ok)
+	require.Equal(t,
+		"The service for image 'ghcr.io/lhjnilsson/zipline:local' exited before it was running. Check that the image starts a foreverbull service ("+guide+") and keeps running, then register the service again.",
+		exited,
+	)
+	_, ok = usercopy.ServiceStoppedBeforeRunning(image, "Pending", "OOMKilled")
+	require.False(t, ok)
+}
+
 func TestInstanceLeftByRestart(t *testing.T) {
 	require.Equal(t,
 		"foreverbull restarted before this service was ready, so it isn't running. Start it again if you still want it running.",

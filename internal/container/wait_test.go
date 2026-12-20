@@ -90,13 +90,42 @@ func TestWaitRunningReturnsAtOnceWhenThePhaseIsTerminal(t *testing.T) {
 			err = eng.WaitRunning(context.Background(), "worker-1")
 			require.Less(t, time.Since(started), time.Second)
 
+			var exited *PodExitError
+			require.ErrorAs(t, err, &exited)
+			require.Equal(t, "worker-1", exited.Name)
+			require.Equal(t, string(phase), exited.Phase)
+			require.Empty(t, exited.Reason)
 			var pending *NotRunningError
-			require.ErrorAs(t, err, &pending)
-			require.Equal(t, "worker-1", pending.Name)
+			require.NotErrorAs(t, err, &pending)
 			var pull *ImagePullError
 			require.NotErrorAs(t, err, &pull)
 		})
 	}
+}
+
+func TestWaitRunningReportsTheTerminatedReason(t *testing.T) {
+	eng := testEngine(t)
+	_, err := eng.Start(context.Background(), "ghcr.io/lhjnilsson/zipline:local", "worker-1")
+	require.NoError(t, err)
+	setPodStatus(t, eng, "worker-1", corev1.PodStatus{
+		Phase: corev1.PodFailed,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			Name: "service",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				Reason:   "OOMKilled",
+				Message:  "secret token sk-live and a stack",
+				ExitCode: 137,
+			}},
+		}},
+	})
+
+	err = eng.WaitRunning(context.Background(), "worker-1")
+	var exited *PodExitError
+	require.ErrorAs(t, err, &exited)
+	require.Equal(t, PodPhaseFailed, exited.Phase)
+	require.Equal(t, "OOMKilled", exited.Reason)
+	require.NotContains(t, err.Error(), "sk-live")
+	require.NotContains(t, err.Error(), "10")
 }
 
 func TestWaitRunningStopsWhenThePodStaysPending(t *testing.T) {
