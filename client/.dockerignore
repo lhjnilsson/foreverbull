@@ -14,3 +14,8 @@ zipline/**
 dist/**
 !dist/foreverbull-0.*-py3-none-any.whl
 !foreverbull-0.*-py3-none-any.whl
+# Bytecode sits next to the sources. !zipline/src/** would copy it
+# back, so these patterns stay after that allowlist. The last match
+# wins.
+**/__pycache__
+**/*.pyc
