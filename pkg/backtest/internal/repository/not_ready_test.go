@@ -2,11 +2,16 @@ package repository
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/pkg/pb"
 	"github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
@@ -61,6 +66,7 @@ func TestOldExecutionResultIsRefusedWhileBackfillPending(t *testing.T) {
 	listed := seedStartupBook(t, ctx, pool, "pending-result", "US5949181045", "MSFT")
 	startup.Reset()
 	startup.Begin(startup.StepBackfillManifests)
+	clearStoredBackfill(t, ctx, pool)
 
 	_, err := ResultManifest(ctx, pool, listed.execution)
 	var notReady *NotReadyError
@@ -129,6 +135,7 @@ func TestNewRunBuildsItsOwnManifestWhileBackfillPending(t *testing.T) {
 	listed := seedStartupBook(t, ctx, pool, "pending-run", "US0378331005", "AAPL")
 	startup.Reset()
 	startup.Begin(startup.StepBackfillManifests)
+	clearStoredBackfill(t, ctx, pool)
 
 	var session string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT session FROM backtest_execution WHERE id = $1`, listed.execution).Scan(&session))
@@ -145,6 +152,136 @@ func TestNewRunBuildsItsOwnManifestWhileBackfillPending(t *testing.T) {
 	_, err = ResultManifest(ctx, pool, created.GetId())
 	require.NoError(t, err)
 }
+
+// TestResultManifestUsesStoredBackfillState checks that a result read
+// follows the completion row in Postgres. startup.Reset is a fresh
+// process: its memory is empty. The opposite memory state is set on
+// purpose and must not change the answer.
+func TestResultManifestUsesStoredBackfillState(t *testing.T) {
+	ctx := context.Background()
+	pool := newStartupPool(t)
+	t.Cleanup(startup.Reset)
+	listed := seedStartupBook(t, ctx, pool, "stored-backfill", "US0378331005", "AAPL")
+	require.Equal(t, 0, manifestCount(t, ctx, pool, listed.execution))
+	require.True(t, backfillRowStored(t, ctx, pool))
+	noManifest := "execution " + listed.execution + " has no manifest, so its result was not stored"
+
+	t.Run("fresh process, stored done", func(t *testing.T) {
+		require.NoError(t, securitymaster.RecordManifestBackfill(ctx, pool))
+		startup.Reset()
+		_, err := ResultManifest(ctx, pool, listed.execution)
+		var missing *NoManifestError
+		require.ErrorAs(t, err, &missing)
+		require.Equal(t, listed.execution, missing.ExecutionID)
+		require.EqualError(t, err, noManifest)
+	})
+
+	t.Run("fresh process, stored not done", func(t *testing.T) {
+		startup.Reset()
+		clearStoredBackfill(t, ctx, pool)
+		_, err := ResultManifest(ctx, pool, listed.execution)
+		var notReady *NotReadyError
+		require.ErrorAs(t, err, &notReady)
+		require.Equal(t, startup.StepBackfillManifests, notReady.Step)
+		require.EqualError(t, err, manifestNotStored)
+	})
+
+	t.Run("memory done does not override a missing row", func(t *testing.T) {
+		startup.Reset()
+		clearStoredBackfill(t, ctx, pool)
+		startup.Report(startup.StepBackfillManifests, nil)
+		require.False(t, startup.Unfinished(startup.StepBackfillManifests))
+		_, err := ResultManifest(ctx, pool, listed.execution)
+		var notReady *NotReadyError
+		require.ErrorAs(t, err, &notReady)
+		require.Equal(t, startup.StepBackfillManifests, notReady.Step)
+		require.EqualError(t, err, manifestNotStored)
+	})
+
+	t.Run("memory pending does not override a stored row", func(t *testing.T) {
+		startup.Reset()
+		require.NoError(t, securitymaster.RecordManifestBackfill(ctx, pool))
+		startup.Begin(startup.StepBackfillManifests)
+		require.True(t, startup.Unfinished(startup.StepBackfillManifests))
+		_, err := ResultManifest(ctx, pool, listed.execution)
+		var missing *NoManifestError
+		require.ErrorAs(t, err, &missing)
+		require.EqualError(t, err, noManifest)
+	})
+
+	t.Run("a failed read is not treated as done", func(t *testing.T) {
+		startup.Reset()
+		startup.Report(startup.StepBackfillManifests, nil)
+		require.False(t, startup.Unfinished(startup.StepBackfillManifests))
+		_, err := ResultManifest(ctx, backfillFailQuery{inner: pool}, listed.execution)
+		require.ErrorContains(t, err, "manifest backfill read failed")
+		var notReady *NotReadyError
+		require.NotErrorAs(t, err, &notReady)
+		var missing *NoManifestError
+		require.NotErrorAs(t, err, &missing)
+		require.NotContains(t, err.Error(), "still storing")
+	})
+}
+
+func clearStoredBackfill(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	_, err := pool.Exec(ctx, `DELETE FROM manifest_backfill`)
+	require.NoError(t, err)
+	require.False(t, backfillRowStored(t, ctx, pool))
+}
+
+func backfillRowStored(t *testing.T, ctx context.Context, pool *pgxpool.Pool) bool {
+	t.Helper()
+	finished, err := securitymaster.ManifestBackfillFinished(ctx, pool)
+	require.NoError(t, err)
+	return finished
+}
+
+// backfillFailQuery fails the read of the stored backfill row. Other
+// queries go to the database, so the failure is that check and not an
+// earlier one.
+type backfillFailQuery struct {
+	inner postgres.Query
+}
+
+func (q backfillFailQuery) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return q.inner.Query(ctx, sql, args...)
+}
+
+func (q backfillFailQuery) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return q.inner.Exec(ctx, sql, args...)
+}
+
+func (q backfillFailQuery) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if backfillRead(sql, args) {
+		return failRow{err: errBackfillRead}
+	}
+	return q.inner.QueryRow(ctx, sql, args...)
+}
+
+func backfillRead(sql string, args []any) bool {
+	if strings.Contains(sql, "manifest_backfill") {
+		return true
+	}
+	for _, arg := range args {
+		if name, ok := arg.(string); ok && name == "manifest_backfill" {
+			return true
+		}
+	}
+	return false
+}
+
+var errBackfillRead = errString("manifest backfill read failed")
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
+type failRow struct {
+	err error
+}
+
+func (f failRow) Scan(...any) error { return f.err }
 
 func runExecution(session string) *backtest.Execution {
 	return &backtest.Execution{

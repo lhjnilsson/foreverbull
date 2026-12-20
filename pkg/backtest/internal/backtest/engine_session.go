@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
-	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/internal/storage"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/repository"
@@ -533,8 +532,8 @@ func (z *ZipelineSession) GetResult(ctx context.Context, executionId string) (*s
 }
 
 // loadManifest reads the manifest the broker stored for this execution.
-// A missing row is an error and names the execution. The database error
-// stays on the chain. The URL is not part of the text.
+// Not-ready and a missing manifest come back from that read. The database
+// error stays on the chain. The URL is not part of the text.
 func (z *ZipelineSession) loadManifest(ctx context.Context, executionID string) (repository.Manifest, error) {
 	manifest, found, err := z.readManifest(ctx, executionID)
 	if err != nil {
@@ -549,10 +548,7 @@ func (z *ZipelineSession) loadManifest(ctx context.Context, executionID string) 
 		return repository.Manifest{}, &engine.ResultUnread{Err: fmt.Errorf("execution %s: the manifest could not be read: %w", executionID, err)}
 	}
 	if !found || len(manifest.Sids) == 0 {
-		if startup.Unfinished(startup.StepBackfillManifests) {
-			return repository.Manifest{}, &repository.NotReadyError{Step: startup.StepBackfillManifests}
-		}
-		return repository.Manifest{}, &engine.ResultUnread{Err: fmt.Errorf("execution %s has no manifest, so its result was not stored", executionID)}
+		return repository.Manifest{}, &engine.ResultUnread{Err: &repository.NoManifestError{ExecutionID: executionID}}
 	}
 	return manifest, nil
 }
