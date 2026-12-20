@@ -512,6 +512,7 @@ awk '
   END { flush() }
 ' "${first_render}" > "${service_policy}"
 if ! grep -q 'app.kubernetes.io/name: foreverbull' "${service_policy}" \
+  || ! grep -q 'app.kubernetes.io/component: broker' "${service_policy}" \
   || ! grep -q 'port: 53' "${service_policy}"; then
   echo "service pods must be allowed to reach the broker and DNS" >&2
   exit 1
@@ -533,7 +534,8 @@ if [[ -z "${ingress_doc}" ]]; then
   echo "service pods must have an ingress policy" >&2
   exit 1
 fi
-if ! grep -q 'app.kubernetes.io/name: foreverbull' <<<"${ingress_doc}"; then
+if ! grep -q 'app.kubernetes.io/name: foreverbull' <<<"${ingress_doc}" \
+  || ! grep -q 'app.kubernetes.io/component: broker' <<<"${ingress_doc}"; then
   echo "service pod ingress must allow the broker" >&2
   exit 1
 fi
@@ -559,6 +561,7 @@ awk '
   END { flush() }
 ' "${first_render}" > "${grafana_policy}"
 if ! grep -q 'app.kubernetes.io/name: grafana' "${grafana_policy}" \
+  || ! grep -q 'app.kubernetes.io/component: broker' "${grafana_policy}" \
   || ! grep -q 'port: 50055' "${grafana_policy}"; then
   echo "grafana must be allowed to reach broker gRPC" >&2
   exit 1
@@ -568,6 +571,92 @@ if grep -E 'port: 4222|port: 9000|port: 5432|name: postgres' "${grafana_policy}"
   exit 1
 fi
 rm -f "${policy}" "${service_policy}" "${grafana_policy}"
+
+# The role label is on the broker pod, not the immutable Deployment
+# selector. A service named foreverbull carries the name label and
+# must not match. nameOverride must not move either side.
+assert_broker_network_selectors() {
+  local render="$1"
+  local note="$2"
+  python3 - "${render}" "${note}" << 'PY'
+import re
+import sys
+
+path, note = sys.argv[1], sys.argv[2]
+text = open(path).read()
+docs = re.split(r"(?m)^---\n", text)
+
+def fail(msg):
+    print(f"{note}: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+broker = None
+for doc in docs:
+    if re.search(r"(?m)^kind: Deployment$", doc) and re.search(r"(?m)^  name: foreverbull$", doc):
+        broker = doc
+        break
+if broker is None:
+    fail("missing broker Deployment")
+
+sel = re.search(r"(?m)^  selector:\n    matchLabels:\n((?:      \S.*\n)+)", broker)
+pod = re.search(r"(?m)^  template:\n    metadata:\n      labels:\n((?:        \S.*\n)+)", broker)
+if not sel or not pod:
+    fail("could not read broker selector or pod labels")
+
+def pairs(block, indent):
+    out = {}
+    for line in block.splitlines():
+        body = line[indent:]
+        key, _, value = body.partition(":")
+        out[key.strip()] = value.strip().strip('"')
+    return out
+
+selector = pairs(sel.group(1), 6)
+pod_labels = pairs(pod.group(1), 8)
+if "app.kubernetes.io/component" in selector:
+    fail("Deployment selector must not include the broker role label")
+for key in ("app.kubernetes.io/name", "app.kubernetes.io/instance"):
+    if not selector.get(key) or selector.get(key) != pod_labels.get(key):
+        fail(f"selector {key}={selector.get(key)!r} does not match the pod")
+if pod_labels.get("app.kubernetes.io/component") != "broker":
+    fail("broker pod is missing app.kubernetes.io/component=broker")
+if pod_labels.get("app.kubernetes.io/name") != "foreverbull":
+    fail("broker name label must stay foreverbull")
+
+expected = {
+    "app.kubernetes.io/name": pod_labels["app.kubernetes.io/name"],
+    "app.kubernetes.io/instance": pod_labels["app.kubernetes.io/instance"],
+    "app.kubernetes.io/component": "broker",
+}
+found = []
+for doc in docs:
+    if not re.search(r"(?m)^kind: NetworkPolicy$", doc):
+        continue
+    for match in re.finditer(
+        r"(?m)^([ ]*)- podSelector:\n\1    matchLabels:\n((?:\1      \S.*\n)+)",
+        doc,
+    ):
+        labels = {}
+        for line in match.group(2).splitlines():
+            key, _, value = line.strip().partition(":")
+            labels[key.strip()] = value.strip().strip('"')
+        if "app.kubernetes.io/component" in labels or labels.get("app.kubernetes.io/name") == "foreverbull":
+            found.append(labels)
+if len(found) != 3:
+    fail(f"expected 3 broker pod selectors, found {len(found)}")
+for labels in found:
+    if labels != expected:
+        fail(f"broker selector {labels} does not match pod labels {expected}")
+if text.count("app.kubernetes.io/component: broker") != 4:
+    fail("broker role label must be on the pod and the three policy selectors only")
+PY
+}
+
+assert_broker_network_selectors "${first_render}" "default values"
+override_render="$(mktemp)"
+helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set nameOverride=custom > "${override_render}"
+assert_broker_network_selectors "${override_render}" "nameOverride=custom"
+rm -f "${override_render}"
 if ! grep -q 'name: foreverbull-nats$' "${first_render}"; then
   echo "chart must create Secret foreverbull-nats" >&2
   exit 1

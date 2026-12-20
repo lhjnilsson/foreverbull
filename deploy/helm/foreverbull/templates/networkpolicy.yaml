@@ -1,4 +1,4 @@
-{{- /* Service pods are created by the broker, not by this chart. They carry platform=foreverbull and type=service. */ -}}
+{{- /* Service pods are created by the broker, not by this chart. They carry platform=foreverbull and type=service. Broker traffic uses foreverbull.brokerPodSelector so a service named foreverbull is not the broker. */ -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -18,7 +18,7 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: foreverbull
+              {{- include "foreverbull.brokerPodSelector" . | nindent 14 }}
       ports:
         - protocol: TCP
           port: 50055
@@ -27,7 +27,7 @@ spec:
     - to:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: foreverbull
+              {{- include "foreverbull.brokerPodSelector" . | nindent 14 }}
       ports:
         - protocol: TCP
           port: {{ .Values.broker.grpcPort }}
@@ -54,7 +54,7 @@ spec:
     - to:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: foreverbull
+              {{- include "foreverbull.brokerPodSelector" . | nindent 14 }}
       ports:
         - protocol: TCP
           port: {{ .Values.broker.grpcPort }}

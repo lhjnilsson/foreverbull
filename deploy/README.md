@@ -334,9 +334,14 @@ Their NetworkPolicy allows DNS (UDP and TCP 53) only to the pods selected by
 `networkPolicy.dns` (default `k8s-app: kube-dns` in the namespace
 `kube-system`) and the broker (gRPC and the session ports the worker dials).
 It does not allow Postgres, MinIO, or NATS. Ingress allows TCP 50055 only
-from pods labeled `app.kubernetes.io/name: foreverbull` (the broker). A
-service pod listens on that port and does not accept other clients. A
-cluster that runs NodeLocal DNSCache does not use those kube-dns pods.
+from broker pods. Those pods are labeled `app.kubernetes.io/name:
+foreverbull`, `app.kubernetes.io/instance` for this release, and
+`app.kubernetes.io/component: broker`. The component label is not part
+of the Deployment selector, which cannot change on upgrade. A service
+pod's name label is the service name, so a service named foreverbull is
+not the broker. A service pod listens on that port and does not accept
+other clients. A cluster that runs NodeLocal DNSCache does not use
+those kube-dns pods.
 Set `networkPolicy.dns.namespace` and `networkPolicy.dns.podLabels` to
 the cache, or service pods and Grafana cannot resolve names. The Zipline
 deployment is the platform image and still uses the database owner URL.
