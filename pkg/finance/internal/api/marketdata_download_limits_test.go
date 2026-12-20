@@ -7,11 +7,16 @@ import (
 	"io"
 	"time"
 
+	"buf.build/go/protovalidate"
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/api"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 	internal_pb "github.com/lhjnilsson/foreverbull/pkg/pb"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/finance"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/finance/service"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/mock"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -78,8 +83,7 @@ func distinctSymbols(n int) []string {
 }
 
 // download starts a download that fails within a few seconds instead of at
-// the test binary's timeout when the server never ends the stream (10,000
-// symbols take under a second here, with -race).
+// the test binary's timeout when the server never ends the stream.
 func (suite *MarketdataTest) download(symbols []string) servicePb.Marketdata_DownloadHistoricalDataClient {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	suite.T().Cleanup(cancel)
@@ -110,12 +114,6 @@ func (suite *MarketdataTest) requireRefused(rsp servicePb.Marketdata_DownloadHis
 	suite.Zero(bars, "nothing may be stored for a refused download")
 }
 
-// acceptAll lets every GetAsset fail, so an accepted download reports each
-// symbol once without storing anything.
-func (suite *MarketdataTest) acceptAll() {
-	suite.marketdata.On("GetAsset", mock.Anything, mock.Anything).Return(nil, errors.New("not found"))
-}
-
 func (suite *MarketdataTest) TestDownloadSymbolCapIsTenThousand() {
 	suite.Equal(10_000, marketdata.MaxDownloadSymbols)
 }
@@ -132,18 +130,106 @@ func (suite *MarketdataTest) TestDownloadHistoricalDataRefusesOneOverTheCap() {
 // Exactly the cap is allowed, and repeats on top don't count.
 func (suite *MarketdataTest) TestDownloadHistoricalDataAllowsExactlyTheCap() {
 	symbols := distinctSymbols(marketdata.MaxDownloadSymbols)
-	suite.acceptAll()
-	rsp := suite.download(append(symbols, symbols[0], symbols[1]))
-	suite.Len(suite.recvAll(rsp), marketdata.MaxDownloadSymbols)
+	suite.requireCapDownload(append(symbols, symbols[0], symbols[1]), symbols)
 }
 
 // The cap counts folded names: 9,999 symbols plus BRKB (from BRK.B,
 // BRK-B and BRKB) is exactly the cap, so it is allowed.
 func (suite *MarketdataTest) TestDownloadHistoricalDataCountsShareClassSpellingsOnceAgainstTheCap() {
-	symbols := append(distinctSymbols(marketdata.MaxDownloadSymbols-1), "BRK.B", "BRK-B", "BRKB")
-	suite.acceptAll()
-	rsp := suite.download(symbols)
-	suite.Len(suite.recvAll(rsp), marketdata.MaxDownloadSymbols)
+	plain := distinctSymbols(marketdata.MaxDownloadSymbols - 1)
+	suite.requireCapDownload(append(plain, "BRK.B", "BRK-B", "BRKB"), append(plain, "BRK.B"))
+}
+
+// errCapNotFound is the asset lookup answer for a cap download. Every symbol
+// fails before a bar is stored, so the stream length is the cap check.
+var errCapNotFound = errors.New("not found")
+
+// capNotFound answers every lookup with errCapNotFound and nothing else.
+type capNotFound struct{}
+
+func (capNotFound) GetAsset(context.Context, string) (*pb.Asset, error) {
+	return nil, errCapNotFound
+}
+
+func (capNotFound) SearchAsset(context.Context, string) ([]*pb.Asset, error) {
+	return nil, errCapNotFound
+}
+
+func (capNotFound) GetIndex(context.Context, string) ([]*pb.Asset, error) {
+	return nil, errCapNotFound
+}
+
+func (capNotFound) GetOHLC(context.Context, string, time.Time, *time.Time) ([]*pb.OHLC, error) {
+	return nil, errCapNotFound
+}
+
+// capStream records each result in this process. The suite client writes
+// through a 1MB bufconn, and Send blocks while that window is full. With
+// 10,000 results that wait meets the 10s deadline and the RPC ends
+// DeadlineExceeded.
+type capStream struct {
+	grpc.ServerStream
+
+	ctx  context.Context
+	sent []*servicePb.DownloadHistoricalDataResponse
+}
+
+func (s *capStream) Context() context.Context { return s.ctx }
+
+func (s *capStream) Send(rsp *servicePb.DownloadHistoricalDataResponse) error {
+	s.sent = append(s.sent, rsp)
+	return nil
+}
+
+// capNotFoundSentence is the STATUS_ERROR text for a symbol whose asset
+// lookup failed. The provider's own "not found" stays in the log.
+func capNotFoundSentence(symbol string) string {
+	return fmt.Sprintf("couldn't download prices for %s. Try again in a few minutes, "+
+		"or use another provider with --provider.", symbol)
+}
+
+// requireCapDownload runs symbols, which are exactly the cap, to completion.
+// The handler call skips the gRPC interceptor, so protovalidate runs on the
+// request here. The 10s deadline is the same bound as download. It fires
+// only when the workers do not finish. Result lines are not written to
+// stderr: 10,000 error logs fill the pipe and block the workers on the write.
+// expected is each distinct symbol, reported once, in the spelling the
+// download keeps (BRK.B, not also BRK-B and BRKB).
+func (suite *MarketdataTest) requireCapDownload(symbols, expected []string) {
+	// MarketdataTest stays sequential. No parallel subtest or suite may run
+	// while this swaps the process-wide logger.
+	prev := log.Logger
+	log.Logger = zerolog.New(io.Discard).Level(zerolog.Disabled)
+	defer func() { log.Logger = prev }()
+
+	req := &servicePb.DownloadHistoricalDataRequest{
+		Symbols:   symbols,
+		StartDate: &internal_pb.Date{Year: 2024, Month: 6, Day: 3},
+		Provider:  "yahoo",
+	}
+	validator, err := protovalidate.New()
+	suite.Require().NoError(err)
+	suite.Require().NoError(validator.Validate(req))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	suite.T().Cleanup(cancel)
+	stream := &capStream{ctx: ctx}
+	err = api.NewMarketdataServer(suite.pgx, dividendFree{capNotFound{}}).DownloadHistoricalData(req, stream)
+	suite.Require().NoError(err)
+
+	got := make(map[string]string, len(stream.sent))
+	for _, msg := range stream.sent {
+		_, seen := got[msg.GetSymbol()]
+		suite.False(seen, "symbol reported twice: %s", msg.GetSymbol())
+		suite.Equal(servicePb.DownloadHistoricalDataResponse_STATUS_ERROR, msg.GetStatus(), msg.GetSymbol())
+		got[msg.GetSymbol()] = msg.GetError()
+	}
+	suite.Len(got, len(expected))
+	for _, symbol := range expected {
+		errText, ok := got[symbol]
+		suite.True(ok, "missing symbol %s", symbol)
+		suite.Equal(capNotFoundSentence(symbol), errText)
+	}
 }
 
 // More than 20,000 raw symbols is refused by the request's validation rule
