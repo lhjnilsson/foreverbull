@@ -116,6 +116,10 @@ func (h executionRoutes) start(w http.ResponseWriter, r *http.Request) {
 	if serviceImage == "" {
 		serviceImage = image
 	}
+	serviceImage, err = h.runImageOrWrite(w, r.Context(), name, serviceImage, "", "")
+	if err != nil {
+		return
+	}
 	// StartDate and EndDate stay unset so SessionLauncher uses the backtest period.
 	// Algorithm is the stored one. A nil algorithm is refused above and is not passed.
 	out, err := h.launcher.Run(r.Context(), stream.RunInput{
@@ -192,6 +196,10 @@ func (h executionRoutes) startOwned(w http.ResponseWriter, r *http.Request, name
 	if serviceImage == "" {
 		serviceImage = image
 	}
+	serviceImage, err = h.runImageOrWrite(w, r.Context(), name, serviceImage, "", serviceID)
+	if err != nil {
+		return
+	}
 	out, err := h.launcher.Run(r.Context(), stream.RunInput{
 		BacktestName: name,
 		BacktestID:   backtestID,
@@ -203,6 +211,38 @@ func (h executionRoutes) startOwned(w http.ResponseWriter, r *http.Request, name
 		return
 	}
 	h.writeStarted(r.Context(), w, name, out)
+}
+
+// runImageOrWrite resolves the digest a run must start. A missing database
+// keeps a :local tag, which has no digest to pin. A remote image without
+// a database, or without a stored digest, writes the sentence and returns
+// an error so the caller does not start the tag.
+func (h executionRoutes) runImageOrWrite(w http.ResponseWriter, ctx context.Context, backtest, image, versionID, serviceID string) (string, error) {
+	if h.db == nil {
+		if container.LocalTag(image) {
+			return image, nil
+		}
+		err := errors.New(usercopy.BacktestDigestMissing(backtest, image))
+		writeExecutionStartError(w, backtest, image, err)
+		return "", err
+	}
+	ref, err := service.RunImage(ctx, h.db, image, versionID, serviceID)
+	if err != nil {
+		var pre *service.PreDigestVersionError
+		var missing *container.ImageDigestMissingError
+		switch {
+		case errors.As(err, &pre):
+			err = errors.New(usercopy.BacktestPreDigest(backtest, image))
+		case errors.As(err, &missing):
+			err = errors.New(usercopy.BacktestDigestMissing(backtest, image))
+		default:
+			web.WriteError(w, err)
+			return "", err
+		}
+		writeExecutionStartError(w, backtest, image, err)
+		return "", err
+	}
+	return ref, nil
 }
 
 // writeExecutionStartError shows a fixed start sentence. A running-pod
@@ -233,6 +273,8 @@ func writeExecutionStartError(w http.ResponseWriter, backtest, image string, err
 	}
 	switch text {
 	case usercopy.BacktestServiceNotStarted(backtest, image),
+		usercopy.BacktestDigestMissing(backtest, image),
+		usercopy.BacktestPreDigest(backtest, image),
 		usercopy.ServiceImagePull(image),
 		usercopy.ServiceDidNotRun(image, container.ServiceRunningWait):
 		encoded, encErr := json.Marshal(struct {

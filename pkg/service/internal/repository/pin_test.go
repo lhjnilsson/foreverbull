@@ -22,7 +22,8 @@ func TestPinAlgorithmsKeepsVersionsAndExperiments(t *testing.T) {
 		CREATE TABLE strategy_version (
 			id text PRIMARY KEY,
 			service_image text NOT NULL,
-			algorithm jsonb
+			algorithm jsonb,
+			image_digest text
 		);
 		CREATE TABLE strategy_experiment (
 			id text PRIMARY KEY,
@@ -121,7 +122,8 @@ func TestPinAlgorithmsStaysOnOneOwner(t *testing.T) {
 			id text PRIMARY KEY,
 			service_image text NOT NULL,
 			service_id text NOT NULL,
-			algorithm jsonb
+			algorithm jsonb,
+			image_digest text
 		)`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
@@ -176,7 +178,8 @@ func TestPinAndSetAlgorithmIsAtomic(t *testing.T) {
 		CREATE TABLE strategy_version (
 			id text PRIMARY KEY,
 			service_image text NOT NULL,
-			algorithm jsonb
+			algorithm jsonb,
+			image_digest text
 		)`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
@@ -203,7 +206,7 @@ func TestPinAndSetAlgorithmIsAtomic(t *testing.T) {
 	require.NoError(t, err)
 
 	boom := &pb.Algorithm{FilePath: "boom.py", Functions: []*pb.Algorithm_Function{{Name: "boom"}}}
-	changed, err := services.PinAndSetAlgorithm(ctx, "algo:local", "", boom)
+	changed, err := services.PinAndSetAlgorithm(ctx, "algo:local", "", boom, "")
 	require.Error(t, err)
 	require.False(t, changed)
 	var pinned []byte
@@ -216,7 +219,7 @@ func TestPinAndSetAlgorithmIsAtomic(t *testing.T) {
 	require.JSONEq(t, string(oldRaw), string(stored))
 
 	next := &pb.Algorithm{FilePath: "new.py", Functions: []*pb.Algorithm_Function{{Name: "rebalance"}}}
-	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", "", next)
+	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", "", next, "")
 	require.NoError(t, err)
 	require.True(t, changed)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT algorithm FROM strategy_version WHERE id = 'v1'`).Scan(&pinned))
@@ -234,7 +237,7 @@ func TestPinAndSetAlgorithmIsAtomic(t *testing.T) {
 	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", "", &pb.Algorithm{
 		FilePath:  "later.py",
 		Functions: []*pb.Algorithm_Function{{Name: "later"}},
-	})
+	}, "")
 	require.NoError(t, err)
 	require.False(t, changed)
 	var late []byte
@@ -252,7 +255,8 @@ func TestPinAlgorithmsAcrossTwoRefreshes(t *testing.T) {
 		CREATE TABLE strategy_version (
 			id text PRIMARY KEY,
 			service_image text NOT NULL,
-			algorithm jsonb
+			algorithm jsonb,
+			image_digest text
 		)`)
 	require.NoError(t, err)
 
@@ -267,7 +271,7 @@ func TestPinAlgorithmsAcrossTwoRefreshes(t *testing.T) {
 	_, err = pool.Exec(ctx, `INSERT INTO strategy_version (id, service_image) VALUES ('v1', 'algo:local')`)
 	require.NoError(t, err)
 
-	changed, err := services.PinAndSetAlgorithm(ctx, "algo:local", "", second)
+	changed, err := services.PinAndSetAlgorithm(ctx, "algo:local", "", second, "")
 	require.NoError(t, err)
 	require.True(t, changed)
 	ready, err := services.FinishStatus(ctx, "algo:local", pb.Service_Status_READY, nil)
@@ -276,12 +280,12 @@ func TestPinAlgorithmsAcrossTwoRefreshes(t *testing.T) {
 
 	_, err = pool.Exec(ctx, `INSERT INTO strategy_version (id, service_image) VALUES ('v2', 'algo:local')`)
 	require.NoError(t, err)
-	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", "", third)
+	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", "", third, "")
 	require.NoError(t, err)
 	require.False(t, changed)
 
 	require.NoError(t, services.UpdateStatus(ctx, "algo:local", pb.Service_Status_INTERVIEW, nil))
-	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", "", third)
+	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", "", third, "")
 	require.NoError(t, err)
 	require.True(t, changed)
 
@@ -316,7 +320,8 @@ func TestPinAndSetAlgorithmWaitsForTheServiceRow(t *testing.T) {
 		CREATE TABLE strategy_version (
 			id text PRIMARY KEY,
 			service_image text NOT NULL,
-			algorithm jsonb
+			algorithm jsonb,
+			image_digest text
 		)`)
 	require.NoError(t, err)
 
@@ -345,7 +350,7 @@ func TestPinAndSetAlgorithmWaitsForTheServiceRow(t *testing.T) {
 	}
 	done := make(chan pinResult, 1)
 	go func() {
-		changed, pinErr := services.PinAndSetAlgorithm(context.Background(), "algo:local", "", next)
+		changed, pinErr := services.PinAndSetAlgorithm(context.Background(), "algo:local", "", next, "")
 		done <- pinResult{changed: changed, err: pinErr}
 	}()
 	select {
@@ -407,7 +412,8 @@ func TestPinAndSetAlgorithmStaysOnOneOwner(t *testing.T) {
 			id text PRIMARY KEY,
 			service_image text NOT NULL,
 			service_id text NOT NULL,
-			algorithm jsonb
+			algorithm jsonb,
+			image_digest text
 		)`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `
@@ -417,10 +423,10 @@ func TestPinAndSetAlgorithmStaysOnOneOwner(t *testing.T) {
 	require.NoError(t, err)
 
 	next := &pb.Algorithm{FilePath: "new.py", Functions: []*pb.Algorithm_Function{{Name: "rebalance"}}}
-	changed, err := services.PinAndSetAlgorithm(ctx, "algo:local", editor, next)
+	changed, err := services.PinAndSetAlgorithm(ctx, "algo:local", editor, next, "")
 	require.NoError(t, err)
 	require.True(t, changed)
-	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", other, next)
+	changed, err = services.PinAndSetAlgorithm(ctx, "algo:local", other, next, "")
 	require.NoError(t, err)
 	require.False(t, changed)
 

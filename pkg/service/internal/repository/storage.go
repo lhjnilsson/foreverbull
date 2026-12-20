@@ -36,6 +36,10 @@ func createServiceTables(ctx context.Context, conn *pgxpool.Pool) error {
 		return fmt.Errorf("error creating service table: %w", err)
 	}
 
+	if err := MigrateServiceImageDigest(ctx, conn); err != nil {
+		return err
+	}
+
 	if err := MigrateServiceStatus(ctx, conn); err != nil {
 		return err
 	}

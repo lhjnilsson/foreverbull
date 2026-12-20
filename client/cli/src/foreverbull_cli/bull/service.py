@@ -23,7 +23,7 @@ def checking_line(image: str) -> str:
     """What a queued check prints. The page shows INTERVIEW until the check finishes."""
     return (
         f"Checking '{image}' again. The Services page shows INTERVIEW until the check finishes. "
-        "Strategy versions already saved keep the algorithm they were checked with. "
+        "Strategy versions already saved keep the algorithm they were checked with, and a remote image keeps the digest that check resolved. "
         "Wait until the Services page shows READY or ERROR."
     )
 
@@ -148,7 +148,7 @@ def refresh(
 ):
     """Check a READY service again after its image is rebuilt with the same tag.
 
-    Strategy versions already saved keep the algorithm they were checked with.
+    Strategy versions already saved keep the algorithm they were checked with, and a remote image keeps the digest that check resolved.
 
     \b
     See docs/strategy-service-image.md in the foreverbull repository.

@@ -16,6 +16,7 @@ import (
 	service "github.com/lhjnilsson/foreverbull/pkg/pb/service"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy/service"
+	svc "github.com/lhjnilsson/foreverbull/pkg/service"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/repository"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream"
 	"github.com/rs/zerolog/log"
@@ -230,12 +231,17 @@ func (s *StrategyServer) createExperimentAuthed(
 		return experimentRunError(run, failExperiment(ctx, &experiments, run,
 			usercopy.CauseStartNotSent, fmt.Errorf("send running: %w", err)))
 	}
+	runImage, imageErr := svc.RunImage(ctx, s.pgx, version.GetServiceImage(), version.GetId(), "")
+	if imageErr != nil {
+		return failExperimentRun(ctx, serverStream, rsp, &experiments, run,
+			stream.ImageRunError(imageErr, version.GetServiceImage(), req.GetStrategyName()))
+	}
 	out, runErr := s.launcher.Run(ctx, stream.RunInput{
 		ExperimentID: experiment.GetId(),
 		StrategyName: req.GetStrategyName(),
 		BacktestName: req.GetBacktestName(),
 		BacktestID:   backtestID,
-		ServiceImage: version.GetServiceImage(),
+		ServiceImage: runImage,
 		Algorithm:    algorithm,
 		RecordPod: func(ctx context.Context, name string) error {
 			return experiments.SetPodName(ctx, experiment.GetId(), name)

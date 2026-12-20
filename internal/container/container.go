@@ -46,6 +46,16 @@ type Engine interface {
 	StopAll(ctx context.Context, remove bool) error
 }
 
+// ImageDigester reads the digest a running service container resolved.
+// A runtime that cannot read it does not implement this. Callers of a
+// remote image treat a missing reader as a failure, not as "no digest".
+type ImageDigester interface {
+	// ImageDigest returns sha256 and 64 hex digits, or empty when the
+	// pod is running and recorded no image ID. An error is a failed read
+	// or an image ID that is not a sha256 digest.
+	ImageDigest(ctx context.Context, name string) (string, error)
+}
+
 // ServicePodPresence lists service pods that still exist.
 // A runner that cannot list pods does not implement this. Callers must
 // not treat that as an empty cluster: a missing list is not "every pod is gone".

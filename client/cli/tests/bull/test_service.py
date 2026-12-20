@@ -1,3 +1,5 @@
+import re
+
 from unittest.mock import patch
 
 import pytest
@@ -25,9 +27,15 @@ IN_ERROR = (
 def test_refresh_help_names_the_saved_versions():
     result = CliRunner().invoke(cli, ["service", "refresh", "--help"])
     assert result.exit_code == 0, result.output
-    text = result.output.replace("\n", " ")
+    # Rich wraps the sentence at the terminal width and paints each row.
+    # Color bytes sit on the break, so the check reads the plain words.
+    plain = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", result.output)
+    text = " ".join(plain.replace("│", " ").split())
     assert "Check a READY service again after its image is rebuilt with the same tag." in text
-    assert "Strategy versions already saved keep the algorithm they were checked with." in text
+    assert (
+        "Strategy versions already saved keep the algorithm they were checked with, and a remote image keeps the digest that check resolved."
+        in text
+    )
     assert "See docs/strategy-service-image.md in the foreverbull repository." in text
 
 
@@ -41,7 +49,7 @@ def test_refresh_queues_the_check_and_prints_the_line():
     assert result.exit_code == 0, result.output
     assert checking_line(IMAGE) == (
         f"Checking '{IMAGE}' again. The Services page shows INTERVIEW until the check finishes. "
-        "Strategy versions already saved keep the algorithm they were checked with. "
+        "Strategy versions already saved keep the algorithm they were checked with, and a remote image keeps the digest that check resolved. "
         "Wait until the Services page shows READY or ERROR."
     )
     assert checking_line(IMAGE) in result.output.replace("\n", " ")

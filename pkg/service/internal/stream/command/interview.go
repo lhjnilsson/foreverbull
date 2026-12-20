@@ -135,11 +135,16 @@ func runInterview(ctx context.Context, db postgres.Query, runtime container.Engi
 	if sentence != "" {
 		return failRegistration(ctx, db, runtime, image, ownerID, sentence, errors.New("algorithm is over a register limit"), instanceID)
 	}
+	digest, err := interviewedDigest(ctx, runtime, image, instanceID)
+	if err != nil {
+		return failRegistration(ctx, db, runtime, image, ownerID, interviewSentence(err), interviewCause(err), instanceID)
+	}
 	services := repository.Service{Conn: db}
-	// One statement copies the current definition onto versions that have
-	// none, then stores the new definition, and only while the row is still
-	// INTERVIEW. A version created after that statement reads the new one.
-	changed, err := services.PinAndSetAlgorithm(ctx, image, ownerID, algo)
+	// One statement copies the current definition and digest onto versions
+	// that have none, then stores the new definition and the digest this
+	// container resolved, and only while the row is still INTERVIEW. A
+	// version created after that statement reads the new ones.
+	changed, err := services.PinAndSetAlgorithm(ctx, image, ownerID, algo, digest)
 	if err != nil {
 		return failRegistration(ctx, db, runtime, image, ownerID, usercopy.InterviewNotStored(), err, instanceID)
 	}
@@ -189,6 +194,65 @@ func sanityCheck(ctx context.Context, db postgres.Query, runtime container.Engin
 		return failRegistration(ctx, db, runtime, image, "", interviewSentence(err), interviewCause(err), ids...)
 	}
 	return nil
+}
+
+// interviewedDigest is the sha256 the running container resolved.
+// A :local tag returns empty: Kind has no registry digest to pin, and
+// the run keeps the tag. A remote image with no digest, a digest the
+// runtime cannot read, or a digest that is not the one in the image
+// name fails the check. The sentence is the text failRegistration stores.
+func interviewedDigest(ctx context.Context, runtime container.Engine, image, instanceID string) (string, error) {
+	image = strings.TrimSpace(image)
+	if container.LocalTag(image) {
+		return "", nil
+	}
+	reader, ok := runtime.(container.ImageDigester)
+	if !ok {
+		return "", &interviewError{
+			sentence: usercopy.InterviewNoDigest(),
+			cause:    errors.New("runtime does not report an image digest"),
+		}
+	}
+	raw, err := reader.ImageDigest(ctx, instanceID)
+	if err != nil {
+		return "", &interviewError{sentence: usercopy.InterviewDigestUnreadable(), cause: err}
+	}
+	digest, err := registryOrResolvedDigest(raw)
+	if err != nil {
+		return "", &interviewError{sentence: usercopy.InterviewDigestUnreadable(), cause: err}
+	}
+	if digest == "" {
+		return "", &interviewError{sentence: usercopy.InterviewNoDigest(), cause: errors.New("running image has no digest")}
+	}
+	requested, hasDigest, err := container.DigestFromReference(image)
+	if err != nil {
+		return "", &interviewError{sentence: usercopy.InterviewDigestUnreadable(), cause: err}
+	}
+	if hasDigest && requested != digest {
+		return "", &interviewError{
+			sentence: usercopy.InterviewDigestMismatch(),
+			cause:    fmt.Errorf("running digest %s does not match %s", digest, requested),
+		}
+	}
+	return digest, nil
+}
+
+// registryOrResolvedDigest keeps a registry digest from an image ID.
+// A bare sha256 that is the whole value is the digest ImageDigest already
+// resolved. docker://sha256 and any other local ID are not a digest.
+func registryOrResolvedDigest(raw string) (string, error) {
+	digest, err := container.RegistryDigest(raw)
+	if err != nil || digest != "" {
+		return digest, err
+	}
+	canonical, err := container.NormalizeDigest(raw)
+	if err != nil {
+		return "", err
+	}
+	if canonical != "" && strings.EqualFold(strings.TrimSpace(raw), canonical) {
+		return canonical, nil
+	}
+	return "", nil
 }
 
 func interviewSentence(err error) string {

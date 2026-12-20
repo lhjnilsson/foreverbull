@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
@@ -118,6 +119,65 @@ func TestStartPullPolicy(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Equal(t, corev1.PullAlways, remote.Spec.Containers[0].ImagePullPolicy)
+
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	_, err = eng.Start(context.Background(), "ghcr.io/acme/algo@"+digest, "worker-digest")
+	require.NoError(t, err)
+	pinned, err := eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-digest", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "ghcr.io/acme/algo@"+digest, pinned.Spec.Containers[0].Image)
+	require.Equal(t, corev1.PullIfNotPresent, pinned.Spec.Containers[0].ImagePullPolicy)
+}
+
+func TestImageDigestReadsTheServiceContainer(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("cd", 32)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "worker-1",
+			Namespace: testNamespace,
+			Labels:    workerLabels("worker-1"),
+		},
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    "service",
+				Image:   "ghcr.io/acme/algo:v1",
+				ImageID: "docker-pullable://ghcr.io/acme/algo@" + digest,
+			}},
+		},
+	}
+	eng := testEngine(t, pod)
+	got, err := eng.(ImageDigester).ImageDigest(context.Background(), "worker-1")
+	require.NoError(t, err)
+	require.Equal(t, digest, got)
+}
+
+func TestImageDigestRefusesALocalImageID(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	for _, imageID := range []string{
+		digest,
+		"docker://sha256:" + strings.Repeat("AB", 32),
+	} {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "worker-1",
+				Namespace: testNamespace,
+				Labels:    workerLabels("worker-1"),
+			},
+			Status: corev1.PodStatus{
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:    "service",
+					Image:   "ghcr.io/acme/algo:v1",
+					ImageID: imageID,
+				}},
+			},
+		}
+		eng := testEngine(t, pod)
+		got, err := eng.(ImageDigester).ImageDigest(context.Background(), "worker-1")
+		require.NoError(t, err, imageID)
+		require.Empty(t, got, imageID)
+	}
 }
 
 func TestStartSetsOHLCProviderFromContext(t *testing.T) {

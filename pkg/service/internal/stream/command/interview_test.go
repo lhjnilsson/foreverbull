@@ -390,6 +390,71 @@ func statusExecIndex(conn *recordingConn, want pb.Service_Status_Status) int {
 	return -1
 }
 
+type digestEngine struct {
+	container.Engine
+	digest string
+	err    error
+}
+
+func (d digestEngine) ImageDigest(context.Context, string) (string, error) {
+	return d.digest, d.err
+}
+
+func TestInterviewStoresRegistryDigestFromImageID(t *testing.T) {
+	const image = "ghcr.io/acme/algo:v1"
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	algo := &pb.Algorithm{
+		FilePath:  "crossover.py",
+		Functions: []*pb.Algorithm_Function{{Name: "rebalance"}},
+	}
+	host, port := startInfoServer(t, algo, nil)
+	conn := &recordingConn{image: image, host: host, port: port}
+	eng := new(container.MockEngine)
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
+	runtime := digestEngine{Engine: eng, digest: "docker-pullable://ghcr.io/acme/algo@" + digest}
+
+	err := command.InstanceInterview(context.Background(), interviewMessage(t, conn, runtime, image, "worker-1"))
+	require.NoError(t, err)
+	stored := conn.storedAlgorithm()
+	require.NotNil(t, stored)
+	var pinned string
+	for _, call := range conn.execs {
+		if strings.Contains(call.sql, "UPDATE service SET algorithm") && strings.Contains(call.sql, "image_digest") {
+			pinned, _ = call.args[2].(string)
+		}
+	}
+	require.Equal(t, digest, pinned)
+}
+
+func TestInstanceInterviewRefusesARemoteImageWithoutADigest(t *testing.T) {
+	const image = "ghcr.io/acme/algo:v1"
+	algo := &pb.Algorithm{
+		FilePath:  "crossover.py",
+		Functions: []*pb.Algorithm_Function{{Name: "rebalance"}},
+	}
+	host, port := startInfoServer(t, algo, nil)
+	conn := &recordingConn{image: image, host: host, port: port}
+	eng := new(container.MockEngine)
+	eng.On("Remove", mock.Anything, "worker-1").Return(nil)
+
+	err := command.InstanceInterview(context.Background(), interviewMessage(t, conn, eng, image, "worker-1"))
+	require.EqualError(t, err, usercopy.InterviewNoDigest())
+	require.Nil(t, conn.storedAlgorithm())
+
+	conn = &recordingConn{image: image, host: host, port: port}
+	localID := digestEngine{Engine: eng, digest: "docker://sha256:" + strings.Repeat("ab", 32)}
+	err = command.InstanceInterview(context.Background(), interviewMessage(t, conn, localID, image, "worker-1"))
+	require.EqualError(t, err, usercopy.InterviewNoDigest())
+	require.Nil(t, conn.storedAlgorithm())
+
+	conn = &recordingConn{image: image, host: host, port: port}
+	runtime := digestEngine{Engine: eng, digest: "sha256:" + strings.Repeat("cd", 32)}
+	pinnedImage := image + "@sha256:" + strings.Repeat("ab", 32)
+	err = command.InstanceInterview(context.Background(), interviewMessage(t, conn, runtime, pinnedImage, "worker-1"))
+	require.EqualError(t, err, usercopy.InterviewDigestMismatch())
+	require.Nil(t, conn.storedAlgorithm())
+}
+
 func captureCommandLog(t *testing.T) *strings.Builder {
 	t.Helper()
 	var buf strings.Builder

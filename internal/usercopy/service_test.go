@@ -124,6 +124,18 @@ func TestInterviewSentences(t *testing.T) {
 		usercopy.InterviewNoInfo(),
 	)
 	require.Equal(t,
+		"The image started but didn't report an image digest, so the service isn't ready. A tag that doesn't end in :local has to resolve to a sha256 digest so a later run stays on this image. Nothing was saved. Push the image to a registry or use a :local tag, then register the image again. If it still fails, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.InterviewNoDigest(),
+	)
+	require.Equal(t,
+		"The image started, but foreverbull couldn't read a sha256 digest to pin it, so the service isn't ready. Nothing was saved. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		usercopy.InterviewDigestUnreadable(),
+	)
+	require.Equal(t,
+		"The image that started doesn't match the digest in its name, so the service isn't ready. Nothing was saved. Register the image again with the tag, or with the digest the registry published.",
+		usercopy.InterviewDigestMismatch(),
+	)
+	require.Equal(t,
 		"The image answered with an error when foreverbull asked for its algorithm, so the service isn't ready. Registering the same image again will fail the same way. Fix the algorithm, rebuild the image, then register it again.",
 		usercopy.InterviewUnreachable(),
 	)

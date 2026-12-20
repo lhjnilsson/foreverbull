@@ -9,7 +9,7 @@ test("a READY service can be checked again", () => {
   assert.equal(refreshButtonLabel, "Check this image again.");
   assert.equal(
     refreshNote,
-    "Rebuild the image with the same tag first. Strategy versions already saved keep the algorithm they were checked with. A new version uses the algorithm this check stores.",
+    "Rebuild the image with the same tag first. Strategy versions already saved keep the algorithm they were checked with, and a remote image keeps the digest that check resolved. A new version uses the algorithm and the digest this check stores.",
   );
   assert.equal(showRefresh("READY", true), true);
   assert.equal(showRefresh("READY", false), false);
