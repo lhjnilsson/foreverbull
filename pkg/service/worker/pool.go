@@ -359,6 +359,11 @@ func (p *pool) Process(ctx context.Context, timestamp time.Time, symbols []strin
 	return orders, nil
 }
 
+// exceptionTypeLimit is the longest exception class name kept from a worker.
+// The sentence that names the class accepts the same limit. A longer name
+// is cut on character boundaries, so a multi-byte character is not split.
+const exceptionTypeLimit = 64
+
 // workerResponseError is the worker's own failure. The text is already the
 // sentence a caller should show. A market-data permission failure is the
 // install-bug sentence, with no SQL. The CLI adds the backtest name.
@@ -367,7 +372,7 @@ func workerResponseError(response *servicePb.WorkerResponse) error {
 		return nil
 	}
 	message := strings.TrimSpace(response.GetError())
-	exceptionType := strings.TrimSpace(response.GetExceptionType())
+	exceptionType := limitExceptionType(strings.TrimSpace(response.GetExceptionType()))
 	if message == "" && exceptionType == "" {
 		return nil
 	}
@@ -375,6 +380,14 @@ func workerResponseError(response *servicePb.WorkerResponse) error {
 		return fmt.Errorf("worker failure has exception type %q and no error", exceptionType)
 	}
 	return &ReportedError{Message: message, ExceptionType: exceptionType}
+}
+
+func limitExceptionType(name string) string {
+	chars := []rune(name)
+	if len(chars) <= exceptionTypeLimit {
+		return name
+	}
+	return string(chars[:exceptionTypeLimit])
 }
 
 func (p *pool) lookupBars(ctx context.Context, symbols []string, asOf time.Time) ([]*finance_pb.OHLC, error) {
