@@ -12,6 +12,15 @@ import (
 // Down drops the tables and columns Migrate added and puts the previous
 // primary keys back. Instrument ids, ISINs, alias windows, members, and
 // period symbols stay.
+//
+// Run and backfill execution manifests, and provider_symbol rows whose
+// evidence is manual or broker, are operator data a later Migrate cannot
+// rebuild. guardP2Down raises and leaves those rows in place unless the
+// session parameter foreverbull.allow_p2_down is true. AllowP2DownEnv set
+// to true sets that parameter on this transaction. With the parameter,
+// Down copies the rows into the p2_down_* tables and leaves those tables
+// in place. Each opted-in run is one p2_down_audit row, and every
+// archived row stores that audit_id.
 func Down(ctx context.Context, conn postgres.Query) error {
 	_, err := inTx(ctx, conn, func(ctx context.Context, q postgres.Query) (Report, error) {
 		return Report{}, downIn(ctx, q)
@@ -23,14 +32,22 @@ func downIn(ctx context.Context, conn postgres.Query) error {
 	if err := refuseOpaqueIDs(ctx, conn); err != nil {
 		return err
 	}
+	// The guard copies protected rows, or raises before any delete. A row
+	// that is still present stops the drop that follows.
+	if err := guardP2Down(ctx, conn); err != nil {
+		return err
+	}
+	if err := refuseUnarchivedProtected(ctx, conn); err != nil {
+		return err
+	}
 	if err := DropManifest(ctx, conn); err != nil {
 		return err
 	}
-	// Manual and broker provider_symbol rows, and providers this migration
-	// added, are removed before the old checks are put back. One such row
-	// must not block Down, the same way a backtest pin does not. Rows whose
-	// provider is yahoo, stooq, or alpaca and whose evidence is download,
-	// snapshot, or migration stay.
+	// Manual and broker provider_symbol rows are already archived, or
+	// there were none. Providers this migration added are removed here so
+	// the old checks can return. A manual or broker row that is still
+	// present stops Down. Rows whose provider is yahoo, stooq, or alpaca
+	// and whose evidence is download, snapshot, or migration stay.
 	if err := dropBlockingProviderSymbols(ctx, conn); err != nil {
 		return err
 	}
@@ -91,7 +108,7 @@ func downIn(ctx context.Context, conn postgres.Query) error {
 	if err != nil {
 		return fmt.Errorf("down triggers: %w", err)
 	}
-	return nil
+	return noticeP2Down(ctx, conn)
 }
 
 func dropBacktestMarket(ctx context.Context, conn postgres.Query) error {

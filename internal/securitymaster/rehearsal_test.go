@@ -154,6 +154,20 @@ func dumpPins(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
 		 ORDER BY backtest_id, instrument_id, as_of`)
 }
 
+// withoutP2DownArchive drops the backup tables Down leaves behind, so a
+// schema round trip can still compare the restored tables.
+func withoutP2DownArchive(snapshot string) string {
+	var kept []string
+	for _, line := range strings.Split(snapshot, "\n") {
+		name, _, _ := strings.Cut(line, "|")
+		if strings.HasPrefix(name, "p2_down_") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func schemaSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
 	t.Helper()
 	return strings.Join([]string{
@@ -245,8 +259,11 @@ func TestRehearsalRoundTripWithManifestIsSchemaOnly(t *testing.T) {
 		VALUES ('US0378331005', 'openfigi', 'AAPL', '2020-01-02', 'broker', $1)`, listing)
 	require.NoError(t, err)
 
+	// The run manifest and the broker provider_symbol row are protected.
+	// Down archives them when the operator opts in, then restores the schema.
+	t.Setenv(AllowP2DownEnv, "true")
 	require.NoError(t, Down(ctx, pool))
-	require.Equal(t, beforeSchema, schemaSnapshot(t, ctx, pool))
+	require.Equal(t, beforeSchema, withoutP2DownArchive(schemaSnapshot(t, ctx, pool)))
 	require.Equal(t, beforeSymbols, mustText(t, ctx, pool, `SELECT provider || '|' || symbol || '|' || evidence FROM provider_symbol ORDER BY 1`))
 	require.False(t, tableExistsTest(t, ctx, pool, "execution_manifest"))
 

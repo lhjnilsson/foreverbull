@@ -252,7 +252,8 @@ func ProviderSymbolsPointed(ctx context.Context, conn postgres.Query) (bool, err
 }
 
 // DropManifest removes the manifest tables. It does nothing when they
-// were never created.
+// were never created. Down calls it after protected rows are archived or
+// were absent. Drop uses it to reset a test database.
 func DropManifest(ctx context.Context, conn postgres.Query) error {
 	for _, table := range []string{
 		manifestBackfillTableName,
@@ -407,9 +408,18 @@ func dropListingPointer(ctx context.Context, conn postgres.Query) error {
 }
 
 // dropBlockingProviderSymbols removes rows the previous provider_symbol
-// checks cannot hold. Down then restores those checks. The rows that
-// already matched the previous checks are left in place.
+// checks cannot hold. Down then restores those checks. Manual and broker
+// rows are archived by the Down guard before this runs. One that is still
+// here stops Down. Rows whose provider is yahoo, stooq, or alpaca and
+// whose evidence is download, snapshot, or migration stay.
 func dropBlockingProviderSymbols(ctx context.Context, conn postgres.Query) error {
+	n, err := countManualBrokerSymbols(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return fmt.Errorf("provider_symbol: %d manual or broker rows are still present", n)
+	}
 	exists, err := tableExists(ctx, conn, "provider_symbol")
 	if err != nil || !exists {
 		return err
