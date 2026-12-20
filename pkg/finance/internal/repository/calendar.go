@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	commonpb "github.com/lhjnilsson/foreverbull/pkg/pb"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/finance"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -25,6 +26,28 @@ var (
 	ErrMissingCalendarDate = errors.New("missing calendar date")
 )
 
+// CalendarRangeError is a requested exchange or date range that
+// trading_calendar_date does not cover. It wraps ErrMissingCalendarDate.
+type CalendarRangeError struct {
+	Code  string
+	From  string
+	To    string
+	First string
+	Last  string
+}
+
+func (e *CalendarRangeError) Error() string {
+	if e == nil {
+		return ErrMissingCalendarDate.Error()
+	}
+	if e.First == "" || e.Last == "" {
+		return usercopy.CalendarNotStored(e.Code)
+	}
+	return usercopy.CalendarOutside(e.Code, e.From, e.To, e.First, e.Last)
+}
+
+func (e *CalendarRangeError) Unwrap() error { return ErrMissingCalendarDate }
+
 type Calendar struct {
 	Conn postgres.Query
 }
@@ -36,8 +59,18 @@ func (db *Calendar) StoreCalendarDate(ctx context.Context, calendarCode string, 
 }
 
 func (db *Calendar) ListCalendarDates(ctx context.Context, calendarCode string, start, end *commonpb.Date) ([]*pb.CalendarDate, error) {
-	startstr, endstr := commonpb.DateToDateString(start), commonpb.DateToDateString(end)
-	rows, err := db.Conn.Query(ctx, `SELECT date, open, close FROM trading_calendar_date WHERE code = $1 AND date >= $2 AND date <= $3`, calendarCode, startstr, endstr)
+	from, to, err := calendarBounds(start, end)
+	if err != nil {
+		return nil, err
+	}
+	first, last, known, err := db.span(ctx, calendarCode)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read calendar dates: %w", err)
+	}
+	if !known || from.Before(first) || to.After(last) {
+		return nil, rangeError(calendarCode, from, to, first, last, known)
+	}
+	rows, err := db.Conn.Query(ctx, `SELECT date, open, close FROM trading_calendar_date WHERE code = $1 AND date >= $2 AND date <= $3`, calendarCode, from.Format(time.DateOnly), to.Format(time.DateOnly))
 	if err != nil {
 		return nil, fmt.Errorf("failed to list calendar dates: %w", err)
 	}
@@ -63,10 +96,13 @@ func (db *Calendar) ListCalendarDates(ctx context.Context, calendarCode string, 
 }
 
 func (db *Calendar) CalendarHasTradingDates(ctx context.Context, calendarCode, provider string, symbols []string, fromDate, toDate *commonpb.Date) (bool, error) {
+	from, to, err := calendarBounds(fromDate, toDate)
+	if err != nil {
+		return false, err
+	}
 	var MissingTradingDates bool
 	var MissingCalendarDates bool
-	strFromDate, strToDate := commonpb.DateToDateString(fromDate), commonpb.DateToDateString(toDate)
-	err := db.Conn.QueryRow(ctx, `
+	err = db.Conn.QueryRow(ctx, `
 	with calendar_dates as (
 		select date from trading_calendar_date 
 		where code = $1 and date >= $3 and date <= $4
@@ -95,15 +131,61 @@ func (db *Calendar) CalendarHasTradingDates(ctx context.Context, calendarCode, p
 		t.has_missing_trading as missing_trading_dates
 	from missing_trading_dates t
 	cross join missing_calendar_dates m
-	`, calendarCode, symbols, strFromDate, strToDate, priceProvider(provider)).Scan(&MissingCalendarDates, &MissingTradingDates)
+	`, calendarCode, symbols, from.Format(time.DateOnly), to.Format(time.DateOnly), priceProvider(provider)).Scan(&MissingCalendarDates, &MissingTradingDates)
 	if err != nil {
 		return false, err
 	}
 	if MissingCalendarDates {
-		return false, ErrMissingCalendarDate
+		first, last, known, spanErr := db.span(ctx, calendarCode)
+		if spanErr != nil {
+			return false, spanErr
+		}
+		return false, rangeError(calendarCode, from, to, first, last, known)
 	}
 	if MissingTradingDates {
 		return false, ErrMissingTradingDate
 	}
 	return true, nil
+}
+
+func calendarBounds(start, end *commonpb.Date) (time.Time, time.Time, error) {
+	if start == nil || end == nil {
+		return time.Time{}, time.Time{}, errors.New("calendar range is missing a start or an end")
+	}
+	from, to := commonpb.DateToTime(start), commonpb.DateToTime(end)
+	if to.Before(from) {
+		return time.Time{}, time.Time{}, fmt.Errorf("calendar range %s through %s is backwards",
+			from.Format(time.DateOnly), to.Format(time.DateOnly))
+	}
+	return from, to, nil
+}
+
+func (db *Calendar) span(ctx context.Context, code string) (time.Time, time.Time, bool, error) {
+	var first, last *time.Time
+	err := db.Conn.QueryRow(ctx,
+		`SELECT min(date), max(date) FROM trading_calendar_date WHERE code = $1`, code,
+	).Scan(&first, &last)
+	if err != nil {
+		return time.Time{}, time.Time{}, false, err
+	}
+	if first == nil && last == nil {
+		return time.Time{}, time.Time{}, false, nil
+	}
+	if first == nil || last == nil {
+		return time.Time{}, time.Time{}, false, errors.New("calendar bounds are incomplete")
+	}
+	return dateOnly(*first), dateOnly(*last), true, nil
+}
+
+func rangeError(code string, from, to, first, last time.Time, known bool) error {
+	err := &CalendarRangeError{
+		Code: code,
+		From: from.Format(time.DateOnly),
+		To:   to.Format(time.DateOnly),
+	}
+	if known {
+		err.First = first.Format(time.DateOnly)
+		err.Last = last.Format(time.DateOnly)
+	}
+	return err
 }

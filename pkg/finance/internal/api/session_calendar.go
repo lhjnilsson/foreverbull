@@ -66,7 +66,30 @@ func (c xnysCalendar) LastSession(ctx context.Context, asOf time.Time) (time.Tim
 	if err := rows.Err(); err != nil {
 		return time.Time{}, calendarReadResult(ctx, err)
 	}
+	if len(sessions) == 0 {
+		empty, err := c.noStoredSessions(ctx)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if empty {
+			return time.Time{}, worker.CalendarEmpty()
+		}
+	}
 	return worker.LastFinishedSession(sessions, asOf)
+}
+
+// noStoredSessions is true when trading_calendar_date has no XNYS row.
+// A clock with later sessions, none of them finished, is not empty.
+func (c xnysCalendar) noStoredSessions(ctx context.Context) (bool, error) {
+	var stored int
+	err := c.conn.QueryRow(ctx,
+		`SELECT count(*) FROM trading_calendar_date WHERE code = $1`,
+		xnysCalendarCode,
+	).Scan(&stored)
+	if err != nil {
+		return false, calendarReadResult(ctx, err)
+	}
+	return stored == 0, nil
 }
 
 // calendarReadResult returns a canceled or timed-out context as itself.

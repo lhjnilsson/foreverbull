@@ -2,6 +2,7 @@ package usercopy
 
 import (
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -66,4 +67,98 @@ func shownSetting(raw string) string {
 		return "that value"
 	}
 	return "'" + raw + "'"
+}
+
+// XNYSCalendarNotStored is the trading refusal when trading_calendar_date
+// has no XNYS row. The broker loads those sessions when it starts.
+func XNYSCalendarNotStored() string {
+	return "trading: foreverbull has no XNYS trading sessions stored, so it won't trade. " +
+		"Restart foreverbull with `fbenv stop && fbenv start`, then run `fbull trading run` again."
+}
+
+// ScheduleCalendarNotStored is the sentence stored on a deployment whose
+// calendar has no sessions. XNYS is loaded when foreverbull starts. Any
+// other code is not.
+func ScheduleCalendarNotStored(code string) string {
+	name, ok := shownCalendar(code)
+	if ok && name == "XNYS" {
+		return "foreverbull has no XNYS trading calendar stored, so it can't schedule a session. " +
+			"Restart foreverbull with `fbenv stop && fbenv start`."
+	}
+	if !ok {
+		return "foreverbull has no trading calendar for that exchange. It loads XNYS sessions when it starts."
+	}
+	return "foreverbull has no " + name + " trading calendar. It loads XNYS sessions when it starts."
+}
+
+// CalendarNotStored is the sentence when a calendar code has no rows.
+func CalendarNotStored(code string) string {
+	name, ok := shownCalendar(code)
+	if !ok {
+		return "foreverbull has no trading calendar stored for that exchange."
+	}
+	return "foreverbull has no trading calendar stored for " + name + "."
+}
+
+// calendarDateUnusable is the sentence when a date in a calendar error is
+// not a civil date. The raw value is not echoed.
+const calendarDateUnusable = "foreverbull's trading calendar doesn't cover that date."
+
+// CalendarOutside names why from and to are not covered by a calendar whose
+// stored sessions run from first through last, all YYYY-MM-DD. A date that
+// is not that shape is not echoed.
+func CalendarOutside(code, from, to, first, last string) string {
+	fromDate, fromOK := civilDate(from)
+	toDate, toOK := civilDate(to)
+	firstDate, firstOK := civilDate(first)
+	lastDate, lastOK := civilDate(last)
+	if !fromOK || !toOK || !firstOK || !lastOK {
+		return calendarDateUnusable
+	}
+	name := calendarName(code)
+	before := fromDate < firstDate
+	after := toDate > lastDate
+	if before && after {
+		return fromDate + " is before the " + name + " calendar's first session " + firstDate +
+			", and the " + name + " calendar ends on " + lastDate + "."
+	}
+	if before {
+		return fromDate + " is before the " + name + " calendar's first session " + firstDate + "."
+	}
+	if after {
+		return "The " + name + " calendar ends on " + lastDate + "."
+	}
+	if fromDate == toDate {
+		return "The " + name + " calendar has no session on " + fromDate + "."
+	}
+	return "The " + name + " calendar doesn't include every date from " + fromDate + " through " + toDate + "."
+}
+
+func calendarName(code string) string {
+	name, ok := shownCalendar(code)
+	if !ok {
+		return "trading"
+	}
+	return name
+}
+
+func shownCalendar(code string) (string, bool) {
+	code = strings.TrimSpace(code)
+	if code == "" || len(code) > 8 {
+		return "", false
+	}
+	for _, r := range code {
+		if (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return "", false
+		}
+	}
+	return code, true
+}
+
+func civilDate(raw string) (string, bool) {
+	parsed, err := time.Parse(time.DateOnly, raw)
+	if err != nil || parsed.Format(time.DateOnly) != raw {
+		return "", false
+	}
+	return raw, true
 }
