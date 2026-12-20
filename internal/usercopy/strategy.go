@@ -388,6 +388,21 @@ func StrategyCreateNeedsName() string {
 		"Run `fbull strategy create <name>` with a name that isn't blank."
 }
 
+// StrategyNameHasControl is a name that contains a control character,
+// including a NUL byte. The submitted name is not repeated.
+func StrategyNameHasControl() string {
+	return "The strategy name has a character that isn't allowed, so nothing was created. " +
+		"Use letters, numbers, spaces, and ordinary symbols, then run `fbull strategy create <name>`."
+}
+
+// StrategyNameTooLong is a name over the character cap. length is the
+// trimmed name in characters. limit is that cap. The name is not repeated.
+func StrategyNameTooLong(length, limit int) string {
+	return fmt.Sprintf("The strategy name is %d characters long, over foreverbull's limit of %d, so nothing was created. "+
+		"Shorten it to %d characters or fewer, then run `fbull strategy create <name>`.",
+		length, limit, limit)
+}
+
 // StrategyAlreadyExists is a duplicate strategy name. The image in the
 // suggested command is a placeholder: create does not know an image.
 func StrategyAlreadyExists(name string) string {
@@ -421,6 +436,38 @@ func VersionNeedsImage(name string) string {
 	return fmt.Sprintf("A version needs a service image, so nothing was added to '%s'. "+
 		"Run `fbull strategy version add %s --image <image>` with an image from the Services page.",
 		name, name)
+}
+
+// VersionStrategyNameHasControl is a strategy name on CreateVersion that
+// contains a control character. The name is not repeated.
+func VersionStrategyNameHasControl() string {
+	return "The strategy name has a character that isn't allowed, so nothing was added. " +
+		"Use letters, numbers, spaces, and ordinary symbols, then run `fbull strategy version add <name> --image <image>`."
+}
+
+// VersionStrategyNameTooLong is a strategy name on CreateVersion over the
+// character cap. length is the trimmed name in characters. limit is that cap.
+func VersionStrategyNameTooLong(length, limit int) string {
+	return fmt.Sprintf("The strategy name is %d characters long, over foreverbull's limit of %d, so nothing was added. "+
+		"Shorten it to %d characters or fewer, then run `fbull strategy version add <name> --image <image>`.",
+		length, limit, limit)
+}
+
+// VersionImageHasControl is a service image that contains a control
+// character. name is the strategy. The image is not repeated.
+func VersionImageHasControl(name string) string {
+	return fmt.Sprintf("The service image has a character that isn't allowed, so nothing was added to '%s'. "+
+		"Use the image name from the Services page, then run `fbull strategy version add %s --image <image>`.",
+		name, name)
+}
+
+// VersionImageTooLong is a service image over the character cap. name is
+// the strategy. length is the trimmed image in characters. limit is that cap.
+// The image is not repeated.
+func VersionImageTooLong(name string, length, limit int) string {
+	return fmt.Sprintf("The service image is %d characters long, over foreverbull's limit of %d, so nothing was added to '%s'. "+
+		"Use an image of %d characters or fewer from the Services page, then run `fbull strategy version add %s --image <image>`.",
+		length, limit, name, limit, name)
 }
 
 // VersionStrategyMissing is an unknown or hidden strategy. One sentence

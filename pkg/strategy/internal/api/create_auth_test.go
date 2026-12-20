@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -29,6 +30,20 @@ func TestCreateStrategyAuth(t *testing.T) {
 		requireStatus(t, err, codes.InvalidArgument,
 			"A strategy needs a name, so nothing was created. "+
 				"Run `fbull strategy create <name>` with a name that isn't blank.")
+		require.Equal(t, 0, strategyCount(t, pool))
+	})
+
+	t.Run("control character and over-long name", func(t *testing.T) {
+		_, err := server.CreateStrategy(editorCtx, &servicePb.CreateStrategyRequest{Name: "mean\x00rev"})
+		requireStatus(t, err, codes.InvalidArgument,
+			"The strategy name has a character that isn't allowed, so nothing was created. "+
+				"Use letters, numbers, spaces, and ordinary symbols, then run `fbull strategy create <name>`.")
+		_, err = server.CreateStrategy(editorCtx, &servicePb.CreateStrategyRequest{
+			Name: strings.Repeat("n", strategyNameMaxRunes+1),
+		})
+		requireStatus(t, err, codes.InvalidArgument,
+			"The strategy name is 257 characters long, over foreverbull's limit of 256, so nothing was created. "+
+				"Shorten it to 256 characters or fewer, then run `fbull strategy create <name>`.")
 		require.Equal(t, 0, strategyCount(t, pool))
 	})
 
@@ -82,6 +97,34 @@ func TestCreateVersionAuth(t *testing.T) {
 	ctx := context.Background()
 	server := &StrategyServer{pgx: pool}
 	editorCtx := auth.WithAccount(ctx, editor)
+
+	t.Run("control character and over-long name or image", func(t *testing.T) {
+		_, err := server.CreateVersion(editorCtx, &servicePb.CreateVersionRequest{
+			StrategyName: "mean\x00rev", ServiceImage: "algo:local",
+		})
+		requireStatus(t, err, codes.InvalidArgument,
+			"The strategy name has a character that isn't allowed, so nothing was added. "+
+				"Use letters, numbers, spaces, and ordinary symbols, then run `fbull strategy version add <name> --image <image>`.")
+		_, err = server.CreateVersion(editorCtx, &servicePb.CreateVersionRequest{
+			StrategyName: strings.Repeat("é", strategyNameMaxRunes+1), ServiceImage: "algo:local",
+		})
+		requireStatus(t, err, codes.InvalidArgument,
+			"The strategy name is 257 characters long, over foreverbull's limit of 256, so nothing was added. "+
+				"Shorten it to 256 characters or fewer, then run `fbull strategy version add <name> --image <image>`.")
+		_, err = server.CreateVersion(editorCtx, &servicePb.CreateVersionRequest{
+			StrategyName: "mean-rev", ServiceImage: "algo\x00:local",
+		})
+		requireStatus(t, err, codes.InvalidArgument,
+			"The service image has a character that isn't allowed, so nothing was added to 'mean-rev'. "+
+				"Use the image name from the Services page, then run `fbull strategy version add mean-rev --image <image>`.")
+		_, err = server.CreateVersion(editorCtx, &servicePb.CreateVersionRequest{
+			StrategyName: "mean-rev", ServiceImage: strings.Repeat("a", serviceImageMaxRunes+1),
+		})
+		requireStatus(t, err, codes.InvalidArgument,
+			"The service image is 457 characters long, over foreverbull's limit of 456, so nothing was added to 'mean-rev'. "+
+				"Use an image of 456 characters or fewer from the Services page, then run `fbull strategy version add mean-rev --image <image>`.")
+		require.Equal(t, 0, versionCount(t, pool))
+	})
 
 	var serviceID string
 	err := pool.QueryRow(ctx, `
@@ -145,16 +188,57 @@ func TestCreateVersionAuth(t *testing.T) {
 
 func TestMapVersionCreateSentences(t *testing.T) {
 	image := "lhjnilsson/my-algo:local"
-	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{Code: "23502"}),
-		codes.NotFound, "There's no strategy named 'mean-rev', so nothing was added. "+
-			"Create it with `fbull strategy create mean-rev`, then add the version.")
-	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{Code: "23503"}),
-		codes.FailedPrecondition, "There's no service with image 'lhjnilsson/my-algo:local', so nothing was added to 'mean-rev'. "+
-			"Register the image on the Services page, wait until it shows READY, "+
-			"then run `fbull strategy version add mean-rev --image lhjnilsson/my-algo:local` again.")
-	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{Code: "23505"}),
-		codes.AlreadyExists, "Another version of 'mean-rev' was added at the same moment, so this one wasn't saved. "+
-			"Run `fbull strategy version add mean-rev --image lhjnilsson/my-algo:local` again to add it as the next rev.")
+	strategyMissing := "There's no strategy named 'mean-rev', so nothing was added. " +
+		"Create it with `fbull strategy create mean-rev`, then add the version."
+	imageMissing := "There's no service with image 'lhjnilsson/my-algo:local', so nothing was added to 'mean-rev'. " +
+		"Register the image on the Services page, wait until it shows READY, " +
+		"then run `fbull strategy version add mean-rev --image lhjnilsson/my-algo:local` again."
+	revConflict := "Another version of 'mean-rev' was added at the same moment, so this one wasn't saved. " +
+		"Run `fbull strategy version add mean-rev --image lhjnilsson/my-algo:local` again to add it as the next rev."
+
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23503", ConstraintName: versionStrategyIDFK,
+	}), codes.NotFound, strategyMissing)
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23502", ConstraintName: versionStrategyIDNotNull,
+	}), codes.NotFound, strategyMissing)
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23502", ColumnName: "strategy_id",
+	}), codes.NotFound, strategyMissing)
+
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23503", ConstraintName: versionServiceImageFK,
+	}), codes.FailedPrecondition, imageMissing)
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23503", ConstraintName: versionServiceIDFK,
+	}), codes.FailedPrecondition, imageMissing)
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23502", ColumnName: "service_image",
+	}), codes.FailedPrecondition, imageMissing)
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23502", ColumnName: "service_id",
+	}), codes.FailedPrecondition, imageMissing)
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23502", ConstraintName: versionServiceImageNotNull,
+	}), codes.FailedPrecondition, imageMissing)
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23502", ConstraintName: versionServiceIDNotNull,
+	}), codes.FailedPrecondition, imageMissing)
+
+	requireStatus(t, mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23505", ConstraintName: versionStrategyRevKey,
+	}), codes.AlreadyExists, revConflict)
+
+	// An unnamed foreign-key error is not a missing image. That guess is
+	// what reported a deleted strategy as a missing service image.
+	unnamed := mapVersionCreate("mean-rev", image, &pgconn.PgError{Code: "23503"})
+	require.Error(t, unnamed)
+	require.Equal(t, codes.Internal, status.Code(unnamed))
+	require.NotContains(t, unnamed.Error(), imageMissing)
+	require.NotContains(t, unnamed.Error(), "service image not found")
+	require.NotContains(t, status.Convert(mapVersionCreate("mean-rev", image, &pgconn.PgError{
+		Code: "23503", ConstraintName: versionStrategyIDFK,
+	})).Message(), "no service with image")
 	requireStatus(t, refuseVersionService("mean-rev", image, auth.ErrForbidden),
 		codes.PermissionDenied, "Your account can't use the service with image 'lhjnilsson/my-algo:local', so nothing was added to 'mean-rev'. "+
 			"Ask the service's owner to give your account viewer access to it.")

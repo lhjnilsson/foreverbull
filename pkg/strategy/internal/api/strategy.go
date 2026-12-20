@@ -98,9 +98,9 @@ func (s *StrategyServer) CreateStrategy(ctx context.Context, req *servicePb.Crea
 	if s.pgx == nil {
 		return nil, status.Error(codes.Internal, "strategy storage is not configured")
 	}
-	name, ok := requiredText(req.GetName())
-	if !ok {
-		return nil, status.Error(codes.InvalidArgument, usercopy.StrategyCreateNeedsName())
+	name, sentence := strategyCreateText(req.GetName())
+	if sentence != "" {
+		return nil, status.Error(codes.InvalidArgument, sentence)
 	}
 	description := optionalDescription(req.Description)
 	if environment.GetAuthEnabled() {
@@ -129,13 +129,13 @@ func (s *StrategyServer) CreateVersion(ctx context.Context, req *servicePb.Creat
 	if s.pgx == nil {
 		return nil, status.Error(codes.Internal, "strategy storage is not configured")
 	}
-	name, ok := requiredText(req.GetStrategyName())
-	if !ok {
-		return nil, status.Error(codes.InvalidArgument, usercopy.VersionNeedsStrategyName())
+	name, sentence := versionStrategyText(req.GetStrategyName())
+	if sentence != "" {
+		return nil, status.Error(codes.InvalidArgument, sentence)
 	}
-	image, ok := requiredText(req.GetServiceImage())
-	if !ok {
-		return nil, status.Error(codes.InvalidArgument, usercopy.VersionNeedsImage(name))
+	image, sentence := versionImageText(name, req.GetServiceImage())
+	if sentence != "" {
+		return nil, status.Error(codes.InvalidArgument, sentence)
 	}
 	if environment.GetAuthEnabled() {
 		return s.createVersionAuthed(ctx, req, name, image)
@@ -175,18 +175,40 @@ func (s *StrategyServer) requireServiceImage(ctx context.Context, name, image st
 	return nil
 }
 
+const (
+	// Names Postgres assigns on strategy_version. A foreign-key failure is
+	// one of these, so a deleted strategy is not reported as a missing image.
+	versionStrategyIDFK        = "strategy_version_strategy_id_fkey"
+	versionStrategyIDNotNull   = "strategy_version_strategy_id_not_null"
+	versionServiceImageFK      = "strategy_version_service_image_fkey"
+	versionServiceIDFK         = "strategy_version_service_id_fkey"
+	versionServiceImageNotNull = "strategy_version_service_image_not_null"
+	versionServiceIDNotNull    = "strategy_version_service_id_not_null"
+	versionStrategyRevKey      = "strategy_version_strategy_id_rev_key"
+)
+
 func mapVersionCreate(name, image string, err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "23505":
-			return status.Error(codes.AlreadyExists, usercopy.VersionRevConflict(name, image))
-		case "23503":
-			return status.Error(codes.FailedPrecondition, usercopy.VersionImageMissing(name, image))
-		case "23502":
+	if !errors.As(err, &pgErr) {
+		return status.Errorf(codes.Internal, "create version: %v", err)
+	}
+	switch pgErr.ConstraintName {
+	case versionStrategyIDFK, versionStrategyIDNotNull:
+		return status.Error(codes.NotFound, usercopy.VersionStrategyMissing(name))
+	case versionServiceImageFK, versionServiceIDFK, versionServiceImageNotNull, versionServiceIDNotNull:
+		return status.Error(codes.FailedPrecondition, usercopy.VersionImageMissing(name, image))
+	case versionStrategyRevKey:
+		return status.Error(codes.AlreadyExists, usercopy.VersionRevConflict(name, image))
+	}
+	// A NOT NULL failure names the column and leaves ConstraintName empty,
+	// including on Postgres 19. The name lookup inserts a null strategy id
+	// when the strategy is deleted before the insert.
+	if pgErr.Code == "23502" {
+		switch pgErr.ColumnName {
+		case "strategy_id":
 			return status.Error(codes.NotFound, usercopy.VersionStrategyMissing(name))
-		default:
-			return status.Errorf(codes.Internal, "create version: %v", err)
+		case "service_image", "service_id":
+			return status.Error(codes.FailedPrecondition, usercopy.VersionImageMissing(name, image))
 		}
 	}
 	return status.Errorf(codes.Internal, "create version: %v", err)

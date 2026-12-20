@@ -5,9 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode"
+
+	"github.com/distribution/reference"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/internal/web"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy/service"
@@ -55,11 +59,113 @@ type strategyCreateBody struct {
 	Name string `json:"name"`
 }
 
-// requiredText trims a name or image. POST /api/strategies and the create
-// RPCs both refuse the blank result, so a space-only value is not stored.
-func requiredText(raw string) (string, bool) {
+const (
+	// strategyNameMaxRunes is the longest strategy name. strategy.name is
+	// unbounded text. 256 is the cap already used for a stored algorithm name.
+	strategyNameMaxRunes = 256
+
+	// serviceImageTagMaxRunes is the longest Docker tag: one character,
+	// then up to 127 more.
+	serviceImageTagMaxRunes = 128
+
+	// serviceImageDigestRunes is the digest this broker stores: "sha256:"
+	// and 64 hex digits.
+	serviceImageDigestRunes = len("sha256:") + 64
+
+	// serviceImageMaxRunes is a repository name, a tag, and a sha256 digest.
+	// The repository cap is distribution/reference's. service.image and
+	// strategy_version.service_image are unbounded text.
+	serviceImageMaxRunes = reference.RepositoryNameTotalLengthMax +
+		len(":") + serviceImageTagMaxRunes +
+		len("@") + serviceImageDigestRunes
+)
+
+// textProblem is why a trimmed name or image cannot be stored.
+// textOK means the text can be stored.
+type textProblem int
+
+const (
+	textOK textProblem = iota
+	textEmpty
+	textControl
+	textTooLong
+)
+
+// requiredText trims a name or image, then refuses an empty result, a
+// control character (including NUL), or a value over limit characters.
+// POST /api/strategies and the create RPCs share it, so a space-only
+// value is not stored and a NUL does not reach Postgres.
+func requiredText(raw string, limit int) (string, textProblem, int) {
 	text := strings.TrimSpace(raw)
-	return text, text != ""
+	if text == "" {
+		return "", textEmpty, 0
+	}
+	runes := 0
+	for _, r := range text {
+		if unicode.IsControl(r) {
+			return "", textControl, 0
+		}
+		runes++
+	}
+	if runes > limit {
+		return "", textTooLong, runes
+	}
+	return text, textOK, runes
+}
+
+// strategyCreateText is the stored name, or the sentence POST /api/strategies
+// and CreateStrategy return. An accepted name has an empty sentence.
+func strategyCreateText(raw string) (string, string) {
+	text, problem, runes := requiredText(raw, strategyNameMaxRunes)
+	switch problem {
+	case textOK:
+		return text, ""
+	case textEmpty:
+		return "", usercopy.StrategyCreateNeedsName()
+	case textControl:
+		return "", usercopy.StrategyNameHasControl()
+	case textTooLong:
+		return "", usercopy.StrategyNameTooLong(runes, strategyNameMaxRunes)
+	default:
+		return "", usercopy.StrategyCreateNeedsName()
+	}
+}
+
+// versionStrategyText is the stored strategy name, or the sentence
+// CreateVersion returns. An accepted name has an empty sentence.
+func versionStrategyText(raw string) (string, string) {
+	text, problem, runes := requiredText(raw, strategyNameMaxRunes)
+	switch problem {
+	case textOK:
+		return text, ""
+	case textEmpty:
+		return "", usercopy.VersionNeedsStrategyName()
+	case textControl:
+		return "", usercopy.VersionStrategyNameHasControl()
+	case textTooLong:
+		return "", usercopy.VersionStrategyNameTooLong(runes, strategyNameMaxRunes)
+	default:
+		return "", usercopy.VersionNeedsStrategyName()
+	}
+}
+
+// versionImageText is the stored service image, or the sentence
+// CreateVersion returns. name is the strategy, already accepted.
+// An accepted image has an empty sentence.
+func versionImageText(name, raw string) (string, string) {
+	text, problem, runes := requiredText(raw, serviceImageMaxRunes)
+	switch problem {
+	case textOK:
+		return text, ""
+	case textEmpty:
+		return "", usercopy.VersionNeedsImage(name)
+	case textControl:
+		return "", usercopy.VersionImageHasControl(name)
+	case textTooLong:
+		return "", usercopy.VersionImageTooLong(name, runes, serviceImageMaxRunes)
+	default:
+		return "", usercopy.VersionNeedsImage(name)
+	}
 }
 
 // optionalDescription stores a trimmed description, or nil when the caller
@@ -85,9 +191,9 @@ func (h strategyRoutes) create(w http.ResponseWriter, r *http.Request) {
 		web.BadRequest(w)
 		return
 	}
-	name, ok := requiredText(body.Name)
-	if !ok {
-		web.BadRequest(w)
+	name, sentence := strategyCreateText(body.Name)
+	if sentence != "" {
+		web.BadRequestSentence(w, sentence)
 		return
 	}
 	if environment.GetAuthEnabled() {
