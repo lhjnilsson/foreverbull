@@ -34,8 +34,11 @@ func TestNoSecurityRecordCapsTheList(t *testing.T) {
 	require.NotContains(t, got, "no record of K")
 }
 
-func TestStartupNotFinished(t *testing.T) {
-	require.Equal(t, "foreverbull is still finishing startup, so it can't run backtests or read their results yet. Wait a minute, then run the same command again. If you still see this after 5 minutes, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.", StartupNotFinished())
+func TestStartupGateSentencesNameWhatIsBlocked(t *testing.T) {
+	require.Equal(t, "foreverbull is still matching symbols to their listings, so a backtest can't start and a result that has no stored manifest can't be read yet. Wait a minute, then run the same command again. If you still see this after 5 minutes, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.", SymbolsNotPointed())
+	require.Equal(t, "foreverbull is still storing this backtest's manifest, so its result can't be read yet. A new backtest can start. Wait a minute, then run the same command again. If you still see this after 5 minutes, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.", ManifestNotStored())
+	require.NotContains(t, SymbolsNotPointed(), "or read their results")
+	require.NotContains(t, ManifestNotStored(), "can't run backtests")
 }
 
 func TestRunManifestFailed(t *testing.T) {

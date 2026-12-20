@@ -64,8 +64,8 @@ export function Sidebar() {
         {answered ? (
           <span
             role="img"
-            aria-label={finishing ? "foreverbull is still finishing startup" : "Broker answered"}
-            title={finishing ? "foreverbull is still finishing startup" : "Broker answered"}
+            aria-label={finishing ? "foreverbull is still finishing a startup step" : "Broker answered"}
+            title={finishing ? "foreverbull is still finishing a startup step" : "Broker answered"}
             className={`h-1.5 w-1.5 rounded-full ${finishing ? "bg-status-pending" : "bg-status-ready"}`}
           />
         ) : null}
