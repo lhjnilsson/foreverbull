@@ -34,10 +34,18 @@ func NoSecurityRecord(name string, symbols []string) string {
 	return strings.Join(lines, "\n")
 }
 
-// StartupNotFinished is a run or a stored result asked for while startup
-// data steps have not finished. The database error stays in the log.
-func StartupNotFinished() string {
-	return "foreverbull is still finishing startup, so it can't run backtests or read their results yet. Wait a minute, then run the same command again. If you still see this after 5 minutes, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+// SymbolsNotPointed is a backtest start, or a read of a result that has
+// no stored manifest, while a provider symbol has no listing. A result
+// that already has a manifest can be read. The database error stays in
+// the log.
+func SymbolsNotPointed() string {
+	return "foreverbull is still matching symbols to their listings, so a backtest can't start and a result that has no stored manifest can't be read yet. Wait a minute, then run the same command again. If you still see this after 5 minutes, please report it at " + IssuesURL + " with this message."
+}
+
+// ManifestNotStored is a read of a result whose manifest is not stored
+// yet. A new backtest can start. The database error stays in the log.
+func ManifestNotStored() string {
+	return "foreverbull is still storing this backtest's manifest, so its result can't be read yet. A new backtest can start. Wait a minute, then run the same command again. If you still see this after 5 minutes, please report it at " + IssuesURL + " with this message."
 }
 
 // RunManifestFailed is a manifest failure that is not a missing ticker.

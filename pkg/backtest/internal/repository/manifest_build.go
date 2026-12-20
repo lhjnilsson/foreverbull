@@ -379,7 +379,7 @@ func aliasWindows(ctx context.Context, conn postgres.Query, instrumentID string)
 }
 
 func storedProviderWindows(ctx context.Context, conn postgres.Query, instrumentID string, listingID int64) ([]ManifestWindow, error) {
-	pointed, err := auth.ColumnExists(ctx, conn, "provider_symbol", "listing_id")
+	pointed, err := securitymaster.ProviderSymbolsPointed(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +390,7 @@ func storedProviderWindows(ctx context.Context, conn postgres.Query, instrumentI
 		SELECT provider, symbol, from_date, to_date
 		  FROM provider_symbol
 		 WHERE instrument_id = $1
-		   AND (listing_id IS NULL OR listing_id = $2)
+		   AND listing_id = $2
 		 ORDER BY provider, from_date`, instrumentID, listingID)
 	if err != nil {
 		return nil, fmt.Errorf("provider symbol: %w", err)
