@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	ktesting "k8s.io/client-go/testing"
 )
 
 const testNamespace = "foreverbull"
@@ -1035,4 +1037,49 @@ func TestGetByLabelSkipsTerminatingZiplinePod(t *testing.T) {
 	ip, err := got.GetIpAddress()
 	require.NoError(t, err)
 	require.Equal(t, "10.42.0.41", ip)
+}
+
+func TestServicePodNamesListsAServicePodThatHasAlreadyFailed(t *testing.T) {
+	other := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "zipline",
+			Namespace: testNamespace,
+			Labels:    map[string]string{LabelPlatform: LabelPlatformValue, LabelAppName: "zipline"},
+		},
+	}
+	eng := testEngine(t, other)
+	_, err := eng.Start(context.Background(), "img:tag", "worker-1")
+	require.NoError(t, err)
+	setPodStatus(t, eng, "worker-1", corev1.PodStatus{Phase: corev1.PodFailed})
+
+	names, err := eng.(ServicePodPresence).ServicePodNames(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []string{"worker-1"}, names)
+}
+
+func TestServicePodNamesFailsWhenTheListDoesNotFinish(t *testing.T) {
+	eng := testEngine(t)
+	client := eng.(*engine).client.(*fake.Clientset)
+	var pages int
+	client.PrependReactor("list", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+		pages++
+		return true, &corev1.PodList{ListMeta: metav1.ListMeta{Continue: "more"}}, nil
+	})
+
+	names, err := eng.(ServicePodPresence).ServicePodNames(context.Background())
+	require.Nil(t, names)
+	require.EqualError(t, err, "service pod list did not finish")
+	require.Equal(t, servicePodListPages, pages)
+}
+
+func TestServicePodNamesReturnsTheListError(t *testing.T) {
+	eng := testEngine(t)
+	client := eng.(*engine).client.(*fake.Clientset)
+	client.PrependReactor("list", "pods", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("api down")
+	})
+
+	names, err := eng.(ServicePodPresence).ServicePodNames(context.Background())
+	require.Nil(t, names)
+	require.ErrorContains(t, err, "api down")
 }

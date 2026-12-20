@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,10 @@ type startupDB struct {
 }
 
 func (db *startupDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "status <>") {
+		*db.order = append(*db.order, "reconcile")
+		return startupEmpty{}, nil
+	}
 	if strings.Contains(sql, "WHERE status") {
 		*db.order = append(*db.order, "recover")
 		return &startupImages{}, nil
@@ -143,3 +148,82 @@ func (r *startupPods) TypeMap() *pgtype.Map   { return nil }
 type startupRow struct{}
 
 func (startupRow) Scan(...any) error { return nil }
+
+func TestStartupReconcilesInstancesBeforeConsumers(t *testing.T) {
+	order := make([]string, 0)
+	db := &startupDB{order: &order}
+	eng := container.NewMockEngine(t)
+	eng.On("Remove", mock.Anything, "pod-1").Return(nil)
+	sub := &startupSub{order: &order}
+	app := fx.New(
+		fx.NopLogger,
+		fx.Provide(
+			func() postgres.Query { return db },
+			func() container.Engine { return &startupLister{Engine: eng} },
+			func() Subscriber { return sub },
+		),
+		fx.Invoke(startServiceCommands),
+	)
+	require.NoError(t, app.Err())
+	require.NoError(t, app.Start(context.Background()))
+	require.NoError(t, app.Stop(context.Background()))
+
+	require.Equal(t, []string{
+		"recover",
+		"reconcile",
+		"service.start",
+		"instance.interview",
+		"instance.sanity_check",
+		"instance.stop",
+		"service.status",
+	}, order)
+}
+
+func TestStartupStopsWhenInstanceReconcileCannotListPods(t *testing.T) {
+	order := make([]string, 0)
+	db := &startupDB{order: &order}
+	eng := container.NewMockEngine(t)
+	eng.On("Remove", mock.Anything, "pod-1").Return(nil)
+	sub := &startupSub{order: &order}
+	app := fx.New(
+		fx.NopLogger,
+		fx.Provide(
+			func() postgres.Query { return db },
+			func() container.Engine {
+				return &startupLister{Engine: eng, err: errors.New("api down")}
+			},
+			func() Subscriber { return sub },
+		),
+		fx.Invoke(startServiceCommands),
+	)
+	require.NoError(t, app.Err())
+	err := app.Start(context.Background())
+	require.ErrorContains(t, err, "reconcile stale service instances")
+	require.ErrorContains(t, err, "api down")
+	require.Equal(t, []string{"recover"}, order)
+}
+
+type startupLister struct {
+	container.Engine
+	err error
+}
+
+func (s *startupLister) ServicePodNames(context.Context) ([]string, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return nil, nil
+}
+
+type startupEmpty struct{}
+
+func (startupEmpty) Close()                                       {}
+func (startupEmpty) Err() error                                   { return nil }
+func (startupEmpty) CommandTag() pgconn.CommandTag                { return pgconn.CommandTag{} }
+func (startupEmpty) FieldDescriptions() []pgconn.FieldDescription { return nil }
+func (startupEmpty) Next() bool                                   { return false }
+func (startupEmpty) Scan(...any) error                            { return errors.New("no row") }
+func (startupEmpty) Values() ([]any, error)                       { return nil, nil }
+func (startupEmpty) RawValues() [][]byte                          { return nil }
+func (startupEmpty) Conn() *pgx.Conn                              { return nil }
+func (startupEmpty) TypeMap() *pgtype.Map                         { return nil }

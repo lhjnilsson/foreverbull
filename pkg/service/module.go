@@ -52,6 +52,11 @@ func startServiceCommands(lc fx.Lifecycle, sub Subscriber, db postgres.Query, po
 			if err := command.RecoverInterruptedChecks(ctx, db, pods); err != nil {
 				return fmt.Errorf("recover interrupted service checks: %w", err)
 			}
+			// Pods owned by the previous broker are already gone. Close the
+			// rows that still say they are running. Do not start them again.
+			if err := command.ReconcileStaleInstances(ctx, db, pods); err != nil {
+				return fmt.Errorf("reconcile stale service instances: %w", err)
+			}
 			err := sub.Subscribe("service", "start", command.ServiceStart)
 			if err != nil {
 				return fmt.Errorf("error subscribing to service.start: %w", err)

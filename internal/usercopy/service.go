@@ -124,6 +124,13 @@ func InterviewInterruptedNotStopped() string {
 	return "foreverbull restarted before it finished checking the image, so the service isn't ready, " + imageMayStillBeRunning + ". Register the image again to check it. An image left running is a bug in foreverbull. " + ReportIt
 }
 
+// InstanceLeftByRestart is the instance ERROR text when a restart finds a
+// service instance that never became ready and whose pod is gone.
+// Nothing starts that pod again.
+func InstanceLeftByRestart() string {
+	return "foreverbull restarted before this service was ready, so it isn't running. Start it again if you still want it running."
+}
+
 // InterviewNotReady is the ERROR text when the algorithm was saved but the READY status was not.
 func InterviewNotReady() string {
 	return "foreverbull saved the image's algorithm and stopped the image it started, but couldn't mark the service ready. Run `fbenv status` to check that the environment is running, then register the image again. If it fails again, please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
