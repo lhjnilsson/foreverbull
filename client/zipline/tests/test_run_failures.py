@@ -17,10 +17,25 @@ from foreverbull_zipline.returns import DividendBook
 from foreverbull_zipline.returns import UnpaidDividendError
 from foreverbull_zipline.session_service import ENGINE_RESULT_ERROR_TAG
 from foreverbull_zipline.session_service import SessionServiceServicer
+from foreverbull_zipline.user_sentence import STATUS_DETAILS_BIN
+from foreverbull_zipline.user_sentence import USER_COPY_DOMAIN
+from foreverbull_zipline.user_sentence import USER_COPY_REASON
+from foreverbull_zipline.user_sentence import USER_COPY_TYPE
 from protobuf import merge_from_binary
 from pynng.exceptions import nng as _nng
 
 from foreverbull.pb.foreverbull import common_pb
+
+
+def _assert_user_copy(metadata: tuple[tuple[str, bytes | str], ...], sentence: str) -> None:
+    blob = b""
+    for key, value in metadata:
+        if key == STATUS_DETAILS_BIN:
+            blob = value if isinstance(value, bytes) else value.encode()
+    assert USER_COPY_REASON.encode() in blob
+    assert USER_COPY_DOMAIN.encode() in blob
+    assert USER_COPY_TYPE.encode() in blob
+    assert sentence.encode() in blob
 
 
 UNPAID = (
@@ -38,9 +53,16 @@ class _Context:
     def __init__(self):
         self.code: grpc.StatusCode | None = None
         self.details: str | None = None
+        self.trailing_metadata: tuple[tuple[str, bytes | str], ...] = ()
 
     def abort(self, code, details):
         self.code, self.details = code, details
+        raise _Aborted
+
+    def abort_with_status(self, status: grpc.Status):
+        self.code = status.code
+        self.details = status.details
+        self.trailing_metadata = tuple(status.trailing_metadata or ())
         raise _Aborted
 
 
@@ -102,6 +124,7 @@ def test_the_period_request_after_a_named_failure_tells_it_to_the_broker():
         SessionServiceServicer(_Stopped()).get_current_period(None, context)  # type: ignore[arg-type]
     assert context.code == grpc.StatusCode.FAILED_PRECONDITION
     assert context.details == UNPAID
+    _assert_user_copy(context.trailing_metadata, UNPAID)
 
 
 def test_an_engine_result_error_is_tagged_for_the_broker():

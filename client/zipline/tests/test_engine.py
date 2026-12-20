@@ -29,6 +29,10 @@ from foreverbull_zipline.errors import PlainSentence
 from foreverbull_zipline.returns import BenchmarkReturns
 from foreverbull_zipline.service import BacktestService
 from foreverbull_zipline.session_service import SessionServiceServicer
+from foreverbull_zipline.user_sentence import STATUS_DETAILS_BIN
+from foreverbull_zipline.user_sentence import USER_COPY_DOMAIN
+from foreverbull_zipline.user_sentence import USER_COPY_REASON
+from foreverbull_zipline.user_sentence import USER_COPY_TYPE
 from protobuf import merge_from_binary
 from zipline.data import bundles
 from zipline.data.data_portal import DataPortal
@@ -814,6 +818,7 @@ def test_a_benchmark_gap_reaches_the_session_client_as_written(run_stub):
 
     assert error.value.code() == grpc.StatusCode.FAILED_PRECONDITION
     assert error.value.details() == _gap_line("1 trading day", f"{sessions[5]:%Y-%m-%d}")
+    _assert_refusal_is_marked(error.value)
 
 
 def test_a_damaged_version_marker_reaches_the_session_client_as_written(run_stub):
@@ -829,6 +834,7 @@ def test_a_damaged_version_marker_reaches_the_session_client_as_written(run_stub
         "The price data for backtest 'oef-2024q1' can't be read: its version marker is damaged. "
         "Run `fbull backtest create` again to rebuild it."
     )
+    _assert_refusal_is_marked(error.value)
 
 
 def test_a_bundle_from_before_dividends_is_refused(run_stub):
@@ -845,3 +851,15 @@ def test_a_bundle_from_before_dividends_is_refused(run_stub):
         "so its returns would leave them out. Nothing was run. "
         "Run `fbull backtest delete oef-2024q1`, then `fbull backtest create` again."
     )
+    _assert_refusal_is_marked(error.value)
+
+
+def _assert_refusal_is_marked(error: Any) -> None:
+    blob = b""
+    for key, value in error.trailing_metadata():
+        if key == STATUS_DETAILS_BIN:
+            blob = value if isinstance(value, bytes) else str(value).encode()
+    assert USER_COPY_REASON.encode() in blob
+    assert USER_COPY_DOMAIN.encode() in blob
+    assert USER_COPY_TYPE.encode() in blob
+    assert error.details().encode() in blob

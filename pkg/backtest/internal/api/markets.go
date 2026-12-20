@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	fbgrpc "github.com/lhjnilsson/foreverbull/internal/grpc"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/repository"
 	"github.com/lhjnilsson/foreverbull/pkg/finance"
@@ -42,16 +43,18 @@ func (s *grpcSessionServer) refuseRunMarkets(ctx context.Context, stored *backte
 	}
 	listed, bench, err := finance.RefuseListed(ctx, stored.GetProvider(), stored.GetProfile(), members, stored.GetBenchmark())
 	if err != nil && !isRunLookup(err) {
+		// This text is err.Error(), which can name a file. It is not marked,
+		// so an experiment does not show it.
 		return status.Error(codes.FailedPrecondition, err.Error())
 	}
 	names, provider := runLookupNames(err)
 	switch {
 	case len(names) > 0 && (len(listed) > 0 || bench != nil):
-		return status.Error(codes.FailedPrecondition, usercopy.GlobalMarketsRunMixed(stored.GetName(), listed, bench, provider, names))
+		return fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.GlobalMarketsRunMixed(stored.GetName(), listed, bench, provider, names))
 	case len(names) > 0:
-		return status.Error(codes.FailedPrecondition, usercopy.LookupRun(stored.GetName(), provider, names))
+		return fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.LookupRun(stored.GetName(), provider, names))
 	case len(listed) > 0 || bench != nil:
-		return status.Error(codes.FailedPrecondition, usercopy.GlobalMarketsRun(stored.GetName(), listed, bench))
+		return fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.GlobalMarketsRun(stored.GetName(), listed, bench))
 	}
 	// An unknown symbol is not a refusal and not a failed lookup. It also
 	// did not answer, so the decision is not stored and the next run asks again.

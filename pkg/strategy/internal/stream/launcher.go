@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	fbgrpc "github.com/lhjnilsson/foreverbull/internal/grpc"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest"
@@ -19,7 +19,6 @@ import (
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest/service"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -334,98 +333,12 @@ func executionCreateError(strategy, backtest string, err error) error {
 	return errors.New(usercopy.ExperimentExecutionNotCreated(strategy, backtest))
 }
 
-// fixedRunStatus is the message of a gRPC status built from a fixed
-// sentence. FailedPrecondition and Canceled are included only for those
-// sentences too: the same codes also carry a raw cause, such as a
-// profiles-file path.
+// fixedRunStatus is the message of a gRPC status the broker or the engine
+// marked as a fixed sentence. The mark is a status detail. The text is not
+// matched: the same codes also carry a raw cause, such as markets.go:45,
+// and an unmarked message stays off the experiment.
 func fixedRunStatus(err error) (string, bool) {
-	st, ok := status.FromError(err)
-	if !ok {
-		return "", false
-	}
-	message := strings.TrimSpace(st.Message())
-	if message == "" || !fixedRunMessage(message) {
-		return "", false
-	}
-	code := st.Code()
-	if code == codes.FailedPrecondition || code == codes.Canceled ||
-		code == codes.Internal || code == codes.Unavailable || code == codes.DeadlineExceeded {
-		return message, true
-	}
-	return "", false
-}
-
-func fixedRunMessage(message string) bool {
-	switch message {
-	case usercopy.RunWorkerLost(),
-		usercopy.RunEngineLost(),
-		usercopy.RunAlgorithmTypeUnread(),
-		usercopy.RunFailureUnclassified(),
-		usercopy.RunCanceled(),
-		usercopy.SymbolsNotPointed(),
-		usercopy.ManifestNotStored(),
-		usercopy.ExecutionResultNotStored(),
-		usercopy.ExecutionNoticesNotSaved(),
-		usercopy.ExecutionClientLost(),
-		unpaidDividendSentence:
-		return true
-	}
-	if algorithmFaultSentence(message) {
-		return true
-	}
-	if strings.Contains(message, "stopped because the backtest engine hit an unexpected error") &&
-		strings.Contains(message, "This is a bug in foreverbull.") {
-		return true
-	}
-	if strings.Contains(message, "the data service can't read market data") &&
-		strings.Contains(message, "not in your strategy") {
-		return true
-	}
-	if strings.Contains(message, "foreverbull has no record of") &&
-		strings.Contains(message, "can't tell which stock the backtest means") {
-		return true
-	}
-	if strings.Contains(message, "foreverbull couldn't read which stocks it holds") {
-		return true
-	}
-	if strings.Contains(message, "Global markets aren't supported yet.") ||
-		strings.Contains(message, "didn't respond when checking where ") {
-		return true
-	}
-	if strings.Contains(message, "already finished as ") &&
-		strings.Contains(message, "so it wasn't run again. Start a new run instead.") {
-		return true
-	}
-	return strings.Contains(message, "has no data to run") &&
-		strings.Contains(message, "fbull backtest create")
-}
-
-// unpaidDividendSentence is the fixed line the engine returns when a
-// dividend is still unpaid at a close.
-const unpaidDividendSentence = "The backtest run stopped: foreverbull didn't pay a dividend on its ex-date. " +
-	"This is a problem in foreverbull, not in your algo. " +
-	"Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
-
-func algorithmFaultSentence(message string) bool {
-	const prefix = "The backtest run stopped because your algorithm raised "
-	const suffix = ", and no result was saved. Running it again will fail the same way. Fix the algorithm, then run the same command again."
-	if !strings.HasPrefix(message, prefix) || !strings.HasSuffix(message, suffix) {
-		return false
-	}
-	name := strings.TrimSuffix(strings.TrimPrefix(message, prefix), suffix)
-	if name == "" || len(name) > 64 {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if i == 0 && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && c != '_' {
-			return false
-		}
-		if i > 0 && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
-			return false
-		}
-	}
-	return true
+	return fbgrpc.UserSentenceMessage(err)
 }
 
 func periodRange(bt *backtestpb.Backtest) (*common.Date, *common.Date, error) {

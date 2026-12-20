@@ -79,6 +79,14 @@ func ExecutionResultNotStored() string {
 	return "The backtest finished, but its result couldn't be saved. This is a bug in foreverbull. " + ReportIt
 }
 
+// ResultUnreadable is the sentence when the engine finished a run and could
+// not hand over the result. The engine's text can name an internal check,
+// so it stays in the log.
+func ResultUnreadable() string {
+	return "The backtest finished, but foreverbull couldn't read its result. " +
+		"This is a problem in foreverbull, not in your algo. " + ReportIt
+}
+
 // ExecutionAlreadyFinished is the refusal to run an execution again after
 // it has finished. status is completed, failed, or aborted. The stored
 // status and its reason are left as they are.

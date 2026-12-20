@@ -12,6 +12,7 @@ import (
 
 	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	fbgrpc "github.com/lhjnilsson/foreverbull/internal/grpc"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
@@ -230,14 +231,14 @@ func (s *grpcSessionServer) CreateExecution(ctx context.Context, req *servicePb.
 		var notReady *repository.NotReadyError
 		if errors.As(err, &notReady) {
 			log.Error().Err(err).Str("step", notReady.Step).Msg("execution refused until startup finishes")
-			return nil, status.Error(codes.FailedPrecondition, notReady.Error())
+			return nil, fbgrpc.UserSentence(codes.FailedPrecondition, notReady.Error())
 		}
 		var missing *repository.NoRecordError
 		if errors.As(err, &missing) && len(missing.Symbols) > 0 {
-			return nil, status.Error(codes.FailedPrecondition, usercopy.NoSecurityRecord(missing.Backtest, missing.Symbols))
+			return nil, fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.NoSecurityRecord(missing.Backtest, missing.Symbols))
 		}
 		if errors.As(err, &missing) {
-			return nil, status.Error(codes.FailedPrecondition, usercopy.RunManifestFailed(stored.GetName()))
+			return nil, fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.RunManifestFailed(stored.GetName()))
 		}
 		log.Error().Err(err).Str("session", s.session.GetId()).Str("backtest", stored.GetName()).Msg("error creating execution")
 		return nil, status.Error(codes.Internal, usercopy.ExecutionCreateFailed(stored.GetName()))
@@ -251,7 +252,7 @@ func (s *grpcSessionServer) CreateExecution(ctx context.Context, req *servicePb.
 	if err != nil {
 		log.Error().Err(err).Str("execution_id", execution.GetId()).Str("backtest", stored.GetName()).Msg("error creating worker pool")
 		sentence := usercopy.ExecutionWorkersNotStarted(stored.GetName())
-		return nil, s.writeExecutionStatus(execution.GetId(), true, sentence, status.Error(codes.Internal, sentence))
+		return nil, s.writeExecutionStatus(execution.GetId(), true, sentence, fbgrpc.UserSentence(codes.Internal, sentence))
 	}
 
 	configuration := s.wp.Configure()
@@ -313,7 +314,7 @@ func (s *grpcSessionServer) RunExecution(req *servicePb.RunExecutionRequest, str
 		if err := executions.SetNotices(ctx, execution.GetId(), noticed.RunNotices()); err != nil {
 			log.Error().Err(err).Str("execution_id", execution.GetId()).Msg("error storing run notices")
 			sentence := usercopy.ExecutionNoticesNotSaved()
-			return s.writeExecutionStatus(execution.GetId(), true, sentence, status.Error(codes.Internal, sentence))
+			return s.writeExecutionStatus(execution.GetId(), true, sentence, fbgrpc.UserSentence(codes.Internal, sentence))
 		}
 	}
 	return nil
@@ -349,7 +350,7 @@ func (s *grpcSessionServer) recordExecutionStop(executionID string, err error) e
 	st, ok := status.FromError(clientErr)
 	if !ok {
 		sentence := usercopy.RunFailureUnclassified()
-		return s.writeExecutionStatus(executionID, true, sentence, status.Error(codes.Internal, sentence))
+		return s.writeExecutionStatus(executionID, true, sentence, fbgrpc.UserSentence(codes.Internal, sentence))
 	}
 	if st.Code() == codes.Canceled {
 		return s.writeExecutionStatus(executionID, false, st.Message(), clientErr)
@@ -360,10 +361,10 @@ func (s *grpcSessionServer) recordExecutionStop(executionID string, err error) e
 func (s *grpcSessionServer) recordStreamClosed(executionID string, streamCtx context.Context, err error) error {
 	log.Error().Err(err).Str("execution_id", executionID).Msg("execution stream closed")
 	if errors.Is(streamCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {
-		return s.writeExecutionStatus(executionID, false, usercopy.RunCanceled(), status.Error(codes.Canceled, usercopy.RunCanceled()))
+		return s.writeExecutionStatus(executionID, false, usercopy.RunCanceled(), fbgrpc.UserSentence(codes.Canceled, usercopy.RunCanceled()))
 	}
 	if status.Code(err) == codes.Unavailable || transportLost(err.Error()) {
-		return s.writeExecutionStatus(executionID, false, usercopy.ExecutionClientLost(), status.Error(codes.Canceled, usercopy.ExecutionClientLost()))
+		return s.writeExecutionStatus(executionID, false, usercopy.ExecutionClientLost(), fbgrpc.UserSentence(codes.Canceled, usercopy.ExecutionClientLost()))
 	}
 	return s.recordExecutionStop(executionID, err)
 }
@@ -381,13 +382,17 @@ func (s *grpcSessionServer) recordStoreStop(executionID string, err error) error
 func storeStopOutcome(err error) (abort bool, sentence string, clientErr error) {
 	if errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {
 		sentence = usercopy.RunCanceled()
-		return true, sentence, status.Error(codes.Canceled, sentence)
+		return true, sentence, fbgrpc.UserSentence(codes.Canceled, sentence)
+	}
+	if message, tagged := fbgrpc.UserSentenceMessage(err); tagged && status.Code(err) == codes.FailedPrecondition {
+		return false, message, fbgrpc.UserSentence(codes.FailedPrecondition, message)
 	}
 	if st, ok := status.FromError(err); ok && st.Code() == codes.FailedPrecondition && strings.TrimSpace(st.Message()) != "" {
+		// An unmarked FailedPrecondition can be a raw cause. It is not marked.
 		return false, st.Message(), status.Error(codes.FailedPrecondition, st.Message())
 	}
 	sentence = usercopy.ExecutionResultNotStored()
-	return false, sentence, status.Error(codes.Internal, sentence)
+	return false, sentence, fbgrpc.UserSentence(codes.Internal, sentence)
 }
 
 // failBeforeRun marks a running execution failed with the sentence the
@@ -419,7 +424,7 @@ func executionAlreadyFinished(execution *backtest.Execution) error {
 	if !finished {
 		return nil
 	}
-	return status.Error(codes.FailedPrecondition, usercopy.ExecutionAlreadyFinished(execution.GetId(), word))
+	return fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.ExecutionAlreadyFinished(execution.GetId(), word))
 }
 
 func finishedExecutionWord(status backtest.ExecutionStatus) (string, bool) {
@@ -469,7 +474,15 @@ func runFailureError(executionID string, err error) error {
 	}
 	event.Msg("backtest run failed")
 	code, message := classifyRunFailure(executionID, err)
-	return status.Error(code, message)
+	// Zipline's FailedPrecondition is a fixed sentence only when the engine
+	// marked it. The same code also carries a raw cause, which stays unmarked
+	// so an experiment does not show it.
+	if engine, ok := engineStatus(err); ok && engine.Code() == codes.FailedPrecondition {
+		if _, tagged := fbgrpc.UserSentenceMessage(err); !tagged {
+			return status.Error(code, message)
+		}
+	}
+	return fbgrpc.UserSentence(code, message)
 }
 
 // engineStatus is the gRPC status the engine answered with, also when err
@@ -494,7 +507,7 @@ func getResultError(executionID string, err error) error {
 	var notReady *repository.NotReadyError
 	if errors.As(err, &notReady) {
 		log.Error().Err(err).Str("step", notReady.Step).Str("execution_id", executionID).Msg("result is not ready")
-		return status.Error(codes.FailedPrecondition, notReady.Error())
+		return fbgrpc.UserSentence(codes.FailedPrecondition, notReady.Error())
 	}
 	var unread *engine.ResultUnread
 	if errors.As(err, &unread) {
@@ -507,18 +520,11 @@ func getResultError(executionID string, err error) error {
 	return fmt.Errorf("error getting result: %w", err)
 }
 
-// resultUnreadable is the run's failure when the engine couldn't hand over
-// its result, such as an internal check of the dividend book or a metric
-// with no value. Those are foreverbull's bugs, not the algo's.
-const resultUnreadable = "The backtest finished, but foreverbull couldn't read its result. " +
-	"This is a problem in foreverbull, not in your algo. " +
-	"Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
-
 // resultUnreadableError logs why the result couldn't be read and returns the
 // fixed sentence: the engine's text can name internal checks and values.
 func resultUnreadableError(executionID string, err error) error {
 	log.Error().Err(err).Str("execution_id", executionID).Msg("error getting result")
-	return status.Error(codes.FailedPrecondition, resultUnreadable)
+	return fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.ResultUnreadable())
 }
 
 // returnBasis is what a run's return measures, by its price provider.

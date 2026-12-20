@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	fbgrpc "github.com/lhjnilsson/foreverbull/internal/grpc"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest"
@@ -311,7 +312,7 @@ func TestSessionLauncherKeepsTheRunFailureSentence(t *testing.T) {
 
 	fault, err := usercopy.RunAlgorithmFault("ValueError")
 	require.NoError(t, err)
-	runErr := status.Error(codes.FailedPrecondition, fault)
+	runErr := fbgrpc.UserSentence(codes.FailedPrecondition, fault)
 
 	port := int64(27001)
 	store := new(mockStore)
@@ -356,7 +357,7 @@ func TestSessionLauncherKeepsAnAlreadyFinishedSentence(t *testing.T) {
 	client.On("CreateExecution", mock.Anything, mock.Anything).Return(&servicePb.CreateExecutionResponse{
 		Execution: &backtestpb.Execution{Id: "exec-1", Session: "session-1"},
 	}, nil)
-	client.On("RunExecution", mock.Anything, "exec-1").Return(status.Error(codes.FailedPrecondition, sentence))
+	client.On("RunExecution", mock.Anything, "exec-1").Return(fbgrpc.UserSentence(codes.FailedPrecondition, sentence))
 	client.On("Close", mock.Anything).Return(nil)
 	launcher := &ss.SessionLauncher{
 		Store:  store,
@@ -368,6 +369,79 @@ func TestSessionLauncherKeepsAnAlreadyFinishedSentence(t *testing.T) {
 	})
 	require.EqualError(t, err, "Couldn't run experiment 'mean-rev': execution e-1 already finished as completed, so it wasn't run again. Start a new run instead.")
 	require.NotContains(t, err.Error(), "rpc error")
+}
+
+func TestSessionLauncherKeepsEngineRefusalSentences(t *testing.T) {
+	t.Parallel()
+
+	benchmark := "Couldn't run backtest 'spy': the benchmark SPY has no prices on 1 trading day: 2024-01-03. " +
+		"Nothing was run. Run `fbull backtest create` again to reload its prices, or choose another benchmark."
+	unread := usercopy.ResultUnreadable()
+	workers := usercopy.ExecutionWorkersNotStarted("spy")
+	hint := "Start 2023-12-29 is before backtest 'spy' begins. " +
+		"Pick dates between 2024-01-01 and 2024-12-31, or leave out the dates to run the whole backtest."
+
+	t.Run("benchmark missing", func(t *testing.T) {
+		t.Parallel()
+		err := runMarkedSentence(t, nil, fbgrpc.UserSentence(codes.FailedPrecondition, benchmark), nil)
+		require.EqualError(t, err, usercopy.ExperimentExecutionReported("mean-rev", benchmark))
+		require.Contains(t, err.Error(), "the benchmark SPY has no prices")
+		require.NotContains(t, err.Error(), "the backtest run failed, and no result was saved")
+	})
+	t.Run("result unreadable", func(t *testing.T) {
+		t.Parallel()
+		err := runMarkedSentence(t, nil, nil, fbgrpc.UserSentence(codes.FailedPrecondition, unread))
+		require.EqualError(t, err, usercopy.ExperimentExecutionReported("mean-rev", unread))
+		require.Contains(t, err.Error(), "couldn't read its result")
+		require.NotContains(t, err.Error(), "its result couldn't be saved")
+	})
+	t.Run("worker pool", func(t *testing.T) {
+		t.Parallel()
+		err := runMarkedSentence(t, fbgrpc.UserSentence(codes.Internal, workers), nil, nil)
+		require.EqualError(t, err, usercopy.ExperimentExecutionReported("mean-rev", workers))
+		require.Contains(t, err.Error(), "couldn't prepare the workers")
+	})
+	t.Run("date hint", func(t *testing.T) {
+		t.Parallel()
+		err := runMarkedSentence(t, fbgrpc.UserSentence(codes.InvalidArgument, hint), nil, nil)
+		require.EqualError(t, err, usercopy.ExperimentExecutionReported("mean-rev", hint))
+		require.Contains(t, err.Error(), "before backtest 'spy' begins")
+	})
+}
+
+// runMarkedSentence runs the launcher until the first of createErr, runErr,
+// or storeErr. A nil error is success for that step.
+func runMarkedSentence(t *testing.T, createErr, runErr, storeErr error) error {
+	t.Helper()
+	port := int64(27001)
+	store := new(mockStore)
+	store.On("GetBacktest", mock.Anything, "spy").Return(&backtestpb.Backtest{Name: "spy", Periods: []*backtestpb.Backtest_Period{spyPeriod()}}, nil)
+	store.On("CreateSession", mock.Anything, "spy").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy"}, nil)
+	store.On("GetSession", mock.Anything, "session-1").Return(&backtestpb.Session{Id: "session-1", Backtest: "spy", Port: &port}, nil)
+	eventStream := new(stream.MockStream)
+	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	client := new(mockSessionClient)
+	if createErr != nil {
+		client.On("CreateExecution", mock.Anything, mock.Anything).Return(nil, createErr)
+	} else {
+		client.On("CreateExecution", mock.Anything, mock.Anything).Return(&servicePb.CreateExecutionResponse{
+			Execution: &backtestpb.Execution{Id: "exec-1", Session: "session-1"},
+		}, nil)
+		client.On("RunExecution", mock.Anything, "exec-1").Return(runErr)
+		if runErr == nil {
+			client.On("StoreResult", mock.Anything, "exec-1").Return(storeErr)
+		}
+	}
+	client.On("Close", mock.Anything).Return(nil)
+	launcher := &ss.SessionLauncher{
+		Store:  store,
+		Stream: eventStream,
+		Dial:   func(context.Context, int64) (ss.SessionClient, error) { return client, nil },
+	}
+	_, err := launcher.Run(context.Background(), ss.RunInput{
+		ExperimentID: "exp-1", StrategyName: "mean-rev", BacktestName: "spy",
+	})
+	return err
 }
 
 func TestSessionLauncherHidesRawFailedPreconditionFromCreate(t *testing.T) {
@@ -382,7 +456,7 @@ func TestSessionLauncherHidesRawFailedPreconditionFromCreate(t *testing.T) {
 	eventStream := new(stream.MockStream)
 	eventStream.On("Publish", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	client := new(mockSessionClient)
-	client.On("CreateExecution", mock.Anything, mock.Anything).Return(nil, status.Error(codes.FailedPrecondition, "open "+secret+": permission denied"))
+	client.On("CreateExecution", mock.Anything, mock.Anything).Return(nil, status.Error(codes.FailedPrecondition, "markets.go:45: open "+secret+": permission denied"))
 	client.On("Close", mock.Anything).Return(nil)
 	launcher := &ss.SessionLauncher{
 		Store:  store,
@@ -395,6 +469,7 @@ func TestSessionLauncherHidesRawFailedPreconditionFromCreate(t *testing.T) {
 	require.EqualError(t, err, usercopy.ExperimentExecutionNotCreated("mean-rev", "spy"))
 	require.NotContains(t, err.Error(), secret)
 	require.NotContains(t, err.Error(), "permission denied")
+	require.NotContains(t, err.Error(), "markets.go")
 	require.NotContains(t, err.Error(), "open ")
 }
 

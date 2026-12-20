@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	fbgrpc "github.com/lhjnilsson/foreverbull/internal/grpc"
 	"github.com/lhjnilsson/foreverbull/internal/socket"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
@@ -70,6 +71,10 @@ func TestResultUnreadableErrorHidesTheEngineText(t *testing.T) {
 	require.Equal(t, "The backtest finished, but foreverbull couldn't read its result. "+
 		"This is a problem in foreverbull, not in your algo. "+
 		"Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.", st.Message())
+	require.Equal(t, usercopy.ResultUnreadable(), st.Message())
+	message, tagged := fbgrpc.UserSentenceMessage(err)
+	require.True(t, tagged)
+	require.Equal(t, usercopy.ResultUnreadable(), message)
 	require.NotContains(t, st.Message(), "metric")
 }
 
@@ -80,7 +85,9 @@ func TestGetResultMapsAMissingManifestToTheReportSentence(t *testing.T) {
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	require.Equal(t, codes.FailedPrecondition, st.Code())
-	require.Equal(t, resultUnreadable, st.Message())
+	require.Equal(t, usercopy.ResultUnreadable(), st.Message())
+	_, tagged := fbgrpc.UserSentenceMessage(err)
+	require.True(t, tagged)
 	require.NotContains(t, st.Message(), "POSTGRES_URL")
 	require.Contains(t, logs.String(), "POSTGRES_URL is not set")
 
@@ -89,7 +96,9 @@ func TestGetResultMapsAMissingManifestToTheReportSentence(t *testing.T) {
 	st, ok = status.FromError(err)
 	require.True(t, ok)
 	require.Equal(t, codes.FailedPrecondition, st.Code())
-	require.Equal(t, resultUnreadable, st.Message())
+	require.Equal(t, usercopy.ResultUnreadable(), st.Message())
+	_, tagged = fbgrpc.UserSentenceMessage(err)
+	require.True(t, tagged)
 	require.NotContains(t, st.Message(), "no manifest")
 	require.Contains(t, logs.String(), "no manifest")
 }
@@ -116,6 +125,13 @@ func TestRunFailureErrorClassifiesTheStop(t *testing.T) {
 		{
 			name:    "zipline sentence",
 			err:     fmt.Errorf("get current period: %w", status.Error(codes.FailedPrecondition, unpaid)),
+			code:    codes.FailedPrecondition,
+			message: unpaid,
+			logged:  "didn't pay a dividend",
+		},
+		{
+			name:    "tagged zipline sentence",
+			err:     fmt.Errorf("get current period: %w", fbgrpc.UserSentence(codes.FailedPrecondition, unpaid)),
 			code:    codes.FailedPrecondition,
 			message: unpaid,
 			logged:  "didn't pay a dividend",
@@ -243,10 +259,19 @@ func TestRunFailureErrorClassifiesTheStop(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			logs.Reset()
-			st, ok := status.FromError(runFailureError("e-1", tc.err))
+			clientErr := runFailureError("e-1", tc.err)
+			st, ok := status.FromError(clientErr)
 			require.True(t, ok)
 			require.Equal(t, tc.code, st.Code())
 			require.Equal(t, tc.message, st.Message())
+			_, tagged := fbgrpc.UserSentenceMessage(clientErr)
+			// An engine FailedPrecondition is marked only when the engine
+			// marked it. Every sentence this process writes is marked.
+			if tc.name == "zipline sentence" {
+				require.False(t, tagged)
+			} else {
+				require.True(t, tagged)
+			}
 			require.NotContains(t, st.Message(), "secret-token")
 			require.NotContains(t, st.Message(), "postgres://")
 			require.NotContains(t, st.Message(), "Traceback")
@@ -285,7 +310,9 @@ func TestGetResultErrorTellsTheEngineFromTheConnection(t *testing.T) {
 	st, ok := status.FromError(getResultError("e-1", engine))
 	require.True(t, ok)
 	require.Equal(t, codes.FailedPrecondition, st.Code())
-	require.Equal(t, resultUnreadable, st.Message())
+	require.Equal(t, usercopy.ResultUnreadable(), st.Message())
+	_, tagged := fbgrpc.UserSentenceMessage(getResultError("e-1", engine))
+	require.True(t, tagged)
 
 	for _, kept := range []error{
 		status.Error(codes.Unavailable, "connection reset by peer"),
@@ -308,6 +335,8 @@ func TestStoreStopOutcomeKeepsUserSentencesAndHidesRawText(t *testing.T) {
 	require.Equal(t, usercopy.RunCanceled(), sentence)
 	require.Equal(t, codes.Canceled, status.Code(clientErr))
 	require.Equal(t, usercopy.RunCanceled(), status.Convert(clientErr).Message())
+	_, tagged := fbgrpc.UserSentenceMessage(clientErr)
+	require.True(t, tagged)
 
 	fault, err := usercopy.RunAlgorithmFault("ValueError")
 	require.NoError(t, err)
@@ -316,6 +345,15 @@ func TestStoreStopOutcomeKeepsUserSentencesAndHidesRawText(t *testing.T) {
 	require.Equal(t, fault, sentence)
 	require.Equal(t, codes.FailedPrecondition, status.Code(clientErr))
 	require.Contains(t, status.Convert(clientErr).Message(), "raised ValueError")
+	_, tagged = fbgrpc.UserSentenceMessage(clientErr)
+	require.False(t, tagged)
+
+	abort, sentence, clientErr = storeStopOutcome(fbgrpc.UserSentence(codes.FailedPrecondition, fault))
+	require.False(t, abort)
+	require.Equal(t, fault, sentence)
+	message, tagged := fbgrpc.UserSentenceMessage(clientErr)
+	require.True(t, tagged)
+	require.Equal(t, fault, message)
 
 	raw := status.Error(codes.Internal, "error storing result: postgres://foreverbull:secret@db/foreverbull")
 	abort, sentence, clientErr = storeStopOutcome(raw)
@@ -323,6 +361,8 @@ func TestStoreStopOutcomeKeepsUserSentencesAndHidesRawText(t *testing.T) {
 	require.Equal(t, usercopy.ExecutionResultNotStored(), sentence)
 	require.Equal(t, codes.Internal, status.Code(clientErr))
 	require.Equal(t, usercopy.ExecutionResultNotStored(), status.Convert(clientErr).Message())
+	_, tagged = fbgrpc.UserSentenceMessage(clientErr)
+	require.True(t, tagged)
 	require.NotContains(t, clientErr.Error(), "postgres://")
 	require.NotContains(t, clientErr.Error(), "secret")
 }
