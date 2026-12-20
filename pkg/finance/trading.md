@@ -95,12 +95,14 @@ Sentinel errors in `pkg/finance/supplier`, wrapped with `%w` so `errors.Is` work
 
 | Error | When | HTTP |
 | --- | --- | --- |
-| `ErrNotTradable` | Unknown ISIN, empty broker id, or empty ISIN at the adapter. | No order POST. |
+| `ErrNotTradable` | Unknown ISIN, empty broker id, empty ISIN at the adapter, a listing currency other than USD, or an order symbol that does not match the listing. | No order POST. |
 | `ErrUnsized` | IG share delta is not an integer number of deal units. | No order POST. |
-| `ErrRejected` | Amount is zero, limit price is missing or not positive, time in force is not day, or the broker refuses the order. | Broker was called only in the broker-refuse case. |
+| `ErrRejected` | Amount is zero, limit price is missing or not positive, time in force is not day, an empty order symbol, or the broker refuses the order. | Broker was called only in the broker-refuse case. |
 | `ErrUnmappedPosition` | A live position cannot be mapped to an ISIN. | GetPortfolio fails. |
 | `ErrCurrency` | Account currency is not `TRADING_CURRENCY`. | GetPortfolio fails. |
 | `ErrUnavailable` | Network failure, HTTP 401, or HTTP 5xx. | No retry. |
+
+A mismatched symbol is not tradable (`ErrNotTradable`). An empty symbol is rejected (`ErrRejected`).
 
 `PlaceOrder` returns `(nil, err)` for the sentinel cases. A broker refusal still returns `ErrRejected`. Do not return a rejected order with a nil error. `session.PlaceOrders` records each of those failures on its order and keeps the orders that placed on the same status.
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/mapping"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/priceunit"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/supplier"
 )
@@ -410,4 +411,59 @@ func orderListing(rows []Listing, isin string, on time.Time) (Listing, error) {
 		return without[0], nil
 	}
 	return Listing{}, fmt.Errorf("isin %s: %w", isin, supplier.ErrNotTradable)
+}
+
+// orderListingError is a PlaceOrder refusal. sentence is what the caller
+// reads. cause is the sentinel, so errors.Is still matches.
+type orderListingError struct {
+	sentence string
+	cause    error
+}
+
+func (e orderListingError) Error() string { return e.sentence }
+
+func (e orderListingError) Unwrap() error { return e.cause }
+
+// usdOrderCurrency is the only currency PlaceOrder will trade. Load still
+// stores another currency: a price unit and a date window are not an order.
+const usdOrderCurrency = "USD"
+
+// requireOrderListing refuses an order whose listing is not USD, whose
+// symbol is empty, or whose folded symbol is not the listing's. Folding is
+// mapping.Stored of the upper-cased trimmed form, so BRK.B and BRKB match
+// and aapl matches AAPL. The sentence keeps those original spellings. A
+// refusal places nothing.
+func requireOrderListing(listing Listing, orderSymbol string) error {
+	currency := strings.ToUpper(strings.TrimSpace(listing.Currency))
+	if currency == "" {
+		return orderListingError{
+			sentence: fmt.Sprintf("%s has no listing currency, so foreverbull can't confirm it trades in USD. No order was sent. Check the listing's currency, or use a USD-listed symbol.", listing.ISIN),
+			cause:    supplier.ErrNotTradable,
+		}
+	}
+	if currency != usdOrderCurrency {
+		return orderListingError{
+			sentence: fmt.Sprintf("%s is listed in %s, not USD. Global markets aren't supported yet. No order was sent. Use a USD-listed symbol.", listing.ISIN, currency),
+			cause:    supplier.ErrNotTradable,
+		}
+	}
+	symbol := strings.TrimSpace(orderSymbol)
+	listed := strings.TrimSpace(listing.Symbol)
+	if symbol == "" {
+		step := "Set a symbol on the order."
+		if listed != "" {
+			step = fmt.Sprintf("Set the order's symbol to %s.", listed)
+		}
+		return orderListingError{
+			sentence: fmt.Sprintf("The order for %s has no symbol, so it can't be checked against the listing. No order was sent. %s", listing.ISIN, step),
+			cause:    supplier.ErrRejected,
+		}
+	}
+	if mapping.Stored(strings.ToUpper(symbol)) != mapping.Stored(strings.ToUpper(listed)) {
+		return orderListingError{
+			sentence: fmt.Sprintf("The order symbol %s doesn't match the listing symbol %s for %s. No order was sent. Use symbol %s for %s, or check the ISIN.", symbol, listed, listing.ISIN, listed, listing.ISIN),
+			cause:    supplier.ErrNotTradable,
+		}
+	}
+	return nil
 }

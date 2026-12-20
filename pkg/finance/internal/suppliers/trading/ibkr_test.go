@@ -245,7 +245,7 @@ func TestIBKRMarketBuy(t *testing.T) {
 	require.Equal(t, "DAY", ticket["tif"])
 	_, hasPrice := ticket["price"]
 	require.False(t, hasPrice)
-	require.NotContains(t, string(posts[0].body), "NOT_SENT")
+	require.NotContains(t, string(posts[0].body), "AAPL")
 	require.NotContains(t, string(posts[0].body), "cashQty")
 	require.Empty(t, posts[0].header.Get("Authorization"))
 	require.Equal(t, "application/json", posts[0].header.Get("Content-Type"))
@@ -267,7 +267,7 @@ func TestIBKRMarketSell(t *testing.T) {
 	// SELL keeps quantity positive.
 	// https://www.interactivebrokers.com/docs/web-api/trading/orders/new-order-example
 	require.Equal(t, ibkrMarketBody(row, "SELL", 10), string(posts[0].body))
-	require.NotContains(t, string(posts[0].body), "NOT_SENT")
+	require.NotContains(t, string(posts[0].body), "AAPL")
 }
 
 func TestIBKRLimitPrice(t *testing.T) {
@@ -561,6 +561,7 @@ func TestIBKREmptyBrokerID(t *testing.T) {
 	client, _ := newIBKR(t, b)
 	order := marketOrder(10)
 	order.Isin = row.ISIN
+	order.Symbol = row.Symbol
 	placed, err := client.PlaceOrder(context.Background(), order)
 	require.ErrorIs(t, err, supplier.ErrNotTradable)
 	require.Nil(t, placed)

@@ -182,7 +182,7 @@ func aaplRow(t *testing.T, book *trading.Book) trading.Listing {
 
 func marketOrder(amount int32) *pb.Order {
 	return &pb.Order{
-		Symbol:      "NOT_SENT",
+		Symbol:      "AAPL",
 		Isin:        aaplISIN,
 		Amount:      amount,
 		Type:        pb.OrderType_ORDER_TYPE_MARKET,
@@ -224,7 +224,6 @@ func TestAlpacaMarketBuy(t *testing.T) {
 	require.False(t, hasLimit)
 	_, hasIntent := fields["position_intent"]
 	require.False(t, hasIntent)
-	require.NotContains(t, string(posts[0].body), "NOT_SENT")
 	require.Contains(t, posts[0].header, "Apca-Api-Key-Id")
 	require.Contains(t, posts[0].header, "Apca-Api-Secret-Key")
 	require.Empty(t, posts[0].header.Get("APCA-API-KEY-ID"))

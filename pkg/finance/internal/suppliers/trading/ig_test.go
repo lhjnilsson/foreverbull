@@ -248,7 +248,6 @@ func TestIGMarketBuy(t *testing.T) {
 	require.Equal(t, "MARKET", fields["orderType"])
 	_, hasLevel := fields["level"]
 	require.False(t, hasLevel)
-	require.NotContains(t, string(posts[0].body), "NOT_SENT")
 	require.NotContains(t, string(posts[0].body), "intent")
 	require.NotContains(t, string(posts[0].body), "stopLevel")
 }
@@ -485,12 +484,14 @@ func TestIGUnsized(t *testing.T) {
 
 	order := marketOrder(15)
 	order.Isin = row.ISIN
+	order.Symbol = row.Symbol
 	placed, err := client.PlaceOrder(context.Background(), order)
 	require.ErrorIs(t, err, supplier.ErrUnsized)
 	require.Nil(t, placed)
 
 	sell := marketOrder(-5)
 	sell.Isin = row.ISIN
+	sell.Symbol = row.Symbol
 	placed, err = client.PlaceOrder(context.Background(), sell)
 	require.ErrorIs(t, err, supplier.ErrUnsized)
 	require.Nil(t, placed)
@@ -506,6 +507,7 @@ func TestIGShareSize(t *testing.T) {
 
 	order := marketOrder(20)
 	order.Isin = row.ISIN
+	order.Symbol = row.Symbol
 	got, err := client.PlaceOrder(context.Background(), order)
 	require.NoError(t, err)
 	require.Equal(t, int32(20), got.GetAmount())

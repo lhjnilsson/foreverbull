@@ -318,6 +318,9 @@ func (c *AlpacaClient) orderRequest(order *pb.Order) (Listing, alpacaOrderReques
 	if err != nil {
 		return Listing{}, alpacaOrderRequest{}, err
 	}
+	if err := requireOrderListing(listing, order.GetSymbol()); err != nil {
+		return Listing{}, alpacaOrderRequest{}, err
+	}
 	if listing.AlpacaSymbol == "" {
 		return Listing{}, alpacaOrderRequest{}, fmt.Errorf("isin %s: %w", isin, supplier.ErrNotTradable)
 	}
