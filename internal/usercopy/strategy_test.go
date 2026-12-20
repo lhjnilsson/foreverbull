@@ -71,6 +71,15 @@ func TestExperimentLauncherSentences(t *testing.T) {
 	require.Equal(t,
 		"Couldn't run experiment 'mean-rev': the backtest session didn't start, so the run wasn't started. "+step,
 		usercopy.ExperimentSessionNotStarted("mean-rev", "spy"))
+	require.Equal(t,
+		"Couldn't run experiment 'mean-rev': the session for backtest 'spy' didn't start, so the run wasn't started. "+
+			"Experiments don't load data on their own. Delete the backtest with `fbull backtest delete spy`, then create it again with `fbull backtest create`, "+
+			"then run `fbull strategy experiment mean-rev --backtest spy` again.",
+		usercopy.ExperimentSessionDidNotStart("mean-rev", "spy"))
+	require.Equal(t,
+		"Couldn't run the experiment: the session for backtest 'spy' didn't start, so the run wasn't started. "+
+			"Experiments don't load data on their own. Delete the backtest with `fbull backtest delete spy`, then create it again with `fbull backtest create`.",
+		usercopy.ExperimentSessionDidNotStart("  ", " spy "))
 	for _, sentence := range []string{
 		usercopy.ExperimentSessionDialFailed("mean-rev", "spy"),
 		usercopy.ExperimentExecutionRunFailed("mean-rev", "spy"),
@@ -79,9 +88,12 @@ func TestExperimentLauncherSentences(t *testing.T) {
 		usercopy.ExperimentSessionNotRead("mean-rev", "spy"),
 		usercopy.ExperimentSessionNotCreated("mean-rev", "spy"),
 		usercopy.ExperimentSessionNotStarted("mean-rev", "spy"),
+		usercopy.ExperimentSessionDidNotStart("mean-rev", "spy"),
 	} {
 		require.NotContains(t, sentence, "rpc error")
 		require.NotContains(t, sentence, "postgres://")
+		require.NotContains(t, sentence, "Foreverbull")
+		require.NotContains(t, sentence, "Kubernetes")
 	}
 }
 
