@@ -4,6 +4,7 @@ import sys
 from datetime import UTC
 from datetime import date
 from datetime import datetime
+from io import StringIO
 from unittest.mock import patch
 
 import grpc
@@ -11,13 +12,20 @@ import pytest
 
 from foreverbull_cli.bull.cli import cli
 from foreverbull_cli.bull.strategy import strategy
+from foreverbull_cli.bull.summary import format_drawdown
+from foreverbull_cli.bull.summary import format_percent
+from foreverbull_cli.bull.summary import format_ratio
+from foreverbull_cli.bull.summary import format_usd
+from foreverbull_cli.bull.summary import metrics_table
 from foreverbull_cli.output import execution_link
 from protobuf.wkt import Timestamp
+from rich.console import Console
 from typer.testing import CliRunner
 
 from foreverbull.models.finance import WORKER_MARKET_DATA_DENIED
 from foreverbull.models.finance import market_data_denied_line
 from foreverbull.pb.foreverbull import common_pb
+from foreverbull.pb.foreverbull.backtest.v1 import execution_pb
 from foreverbull.pb.foreverbull.finance.v1 import marketdata_pb
 from foreverbull.pb.foreverbull.strategy.service.v1 import strategy_service_pb
 from foreverbull.pb.foreverbull.strategy.v1 import strategy_pb
@@ -637,6 +645,7 @@ def test_strategy_experiments(runner):
     assert "Max Drawdown" not in result.stdout
     assert "End value" in result.stdout
     assert "End Value" not in result.stdout
+    assert "Return" in result.stdout
     assert "Strategy" in result.stdout
     assert "mean-rev" in result.stdout
     assert "1 (ver-1)" in result.stdout
@@ -644,13 +653,22 @@ def test_strategy_experiments(runner):
     assert "eu-small" in result.stdout
     assert "exec-spy" in result.stdout
     assert "exec-eu" in result.stdout
-    assert "1.25000" in result.stdout
-    assert "-0.20000" in result.stdout
-    assert "1100.00000" in result.stdout
-    assert "0.80000" in result.stdout
-    assert "-0.15000" in result.stdout
-    assert "980.00000" in result.stdout
-    assert "0.03000" in result.stdout
+    assert "1.25" in result.stdout
+    assert "1.25000" not in result.stdout
+    assert "-20.0%" in result.stdout
+    assert "-0.20000" not in result.stdout
+    assert "$1,100.00" in result.stdout
+    assert "1100.00000" not in result.stdout
+    assert "0.80" in result.stdout
+    assert "0.80000" not in result.stdout
+    assert "-15.0%" in result.stdout
+    assert "-0.15000" not in result.stdout
+    assert "$980.00" in result.stdout
+    assert "980.00000" not in result.stdout
+    assert "+5.0%" in result.stdout
+    assert "+3.0%" in result.stdout
+    assert "0.05000" not in result.stdout
+    assert "0.03000" not in result.stdout
     assert f"Link: {execution_link('exec-spy')}" in result.stdout
     assert f"Link: {execution_link('exec-eu')}" in result.stdout
 
@@ -682,10 +700,16 @@ def test_strategy_experiments_compare_one_version_two_backtests(runner):
     mock_list.assert_called_once_with(strategy_name="mean-rev", version_id="ver-1", backtest_name=None)
     assert "spy" in result.stdout
     assert "eu-small" in result.stdout
-    assert "1.25000" in result.stdout
-    assert "0.80000" in result.stdout
-    assert "1100.00000" in result.stdout
-    assert "980.00000" in result.stdout
+    assert "1.25" in result.stdout
+    assert "1.25000" not in result.stdout
+    assert "0.80" in result.stdout
+    assert "0.80000" not in result.stdout
+    assert "$1,100.00" in result.stdout
+    assert "1100.00000" not in result.stdout
+    assert "$980.00" in result.stdout
+    assert "980.00000" not in result.stdout
+    assert "+1.0%" in result.stdout
+    assert "+5.0%" in result.stdout
     assert f"Link: {execution_link('exec-spy')}" in result.stdout
     assert f"Link: {execution_link('exec-eu')}" in result.stdout
 
@@ -723,8 +747,259 @@ def test_strategy_experiments_empty_stats_without_execution(runner):
     assert result.exit_code == 0
     mock_list.assert_called_once_with(strategy_name="mean-rev", version_id=None, backtest_name=None)
     assert "QUEUED" in result.stdout
-    assert "1.25000" not in result.stdout
+    assert "1.25" not in result.stdout
+    assert "%" not in result.stdout
+    assert "$" not in result.stdout
     assert "Link:" not in result.stdout
+
+
+def _experiment_rows(stdout: str) -> dict[str, dict[str, str]]:
+    """Data rows of the experiments table, keyed by the ID cell.
+
+    Rich draws the header with a heavy rule and the body with a light one.
+    """
+    header: list[str] | None = None
+    rows: dict[str, dict[str, str]] = {}
+    for line in stdout.splitlines():
+        if header is None:
+            if "┃" not in line or "Sharpe" not in line:
+                continue
+            header = [cell.strip() for cell in line.strip().strip("┃").split("┃")]
+            continue
+        if "│" not in line:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("│").split("│")]
+        if len(cells) != len(header):
+            continue
+        rows[cells[0]] = dict(zip(header, cells, strict=True))
+    return rows
+
+
+def test_strategy_experiments_formats_metrics_like_the_backtest_summary(runner):
+    """Positive, negative, zero, missing, and non-finite figures use the summary formatters."""
+    with patch("foreverbull.broker.strategy.list_experiments") as mock_list:
+        mock_list.return_value = [
+            _sample_experiment(
+                experiment_id="exp-pos",
+                backtest_name="spy",
+                execution_id="exec-pos",
+                stats=_sample_stats(
+                    portfolio_value=104_200,
+                    max_drawdown=-0.068,
+                    sharpe=1.35,
+                    algorithm_period_return=0.042,
+                    benchmark_period_return=0.031,
+                ),
+            ),
+            _sample_experiment(
+                experiment_id="exp-neg",
+                backtest_name="down",
+                execution_id="exec-neg",
+                stats=_sample_stats(
+                    portfolio_value=-12.3,
+                    max_drawdown=-0.01,
+                    sharpe=-0.5,
+                    algorithm_period_return=-0.068,
+                    benchmark_period_return=-0.01,
+                ),
+            ),
+            _sample_experiment(
+                experiment_id="exp-zero",
+                backtest_name="flat",
+                execution_id="exec-zero",
+                stats=_sample_stats(
+                    portfolio_value=0.0,
+                    max_drawdown=0.0,
+                    sharpe=0.0,
+                    algorithm_period_return=0.0,
+                    benchmark_period_return=0.0,
+                ),
+            ),
+            _sample_experiment(
+                experiment_id="exp-missing",
+                backtest_name="queued",
+                execution_id="",
+                status=strategy_pb.Experiment.Status.QUEUED,
+            ),
+            _sample_experiment(
+                experiment_id="exp-unset",
+                backtest_name="short",
+                execution_id="exec-unset",
+                stats=_sample_stats(
+                    portfolio_value=100.0,
+                    max_drawdown=0.0,
+                    sharpe=None,
+                    algorithm_period_return=0.0,
+                    benchmark_period_return=None,
+                ),
+            ),
+            _sample_experiment(
+                experiment_id="exp-bad",
+                backtest_name="broken",
+                execution_id="exec-bad",
+                stats=_sample_stats(
+                    portfolio_value=float("inf"),
+                    max_drawdown=float("nan"),
+                    sharpe=float("nan"),
+                    algorithm_period_return=float("-inf"),
+                    benchmark_period_return=float("nan"),
+                ),
+            ),
+        ]
+        result = runner(strategy, ["experiments", "mean-rev"])
+
+    assert result.exit_code == 0
+    rows = _experiment_rows(result.stdout)
+    positive = rows["exp-pos"]
+    assert positive["Sharpe"] == format_ratio(1.35) == "1.35"
+    assert positive["Max drawdown"] == format_drawdown(-0.068) == "-6.8%"
+    assert positive["End value"] == format_usd(104_200) == "$104,200.00"
+    assert positive["Return"] == format_percent(0.042) == "+4.2%"
+    assert positive["Benchmark"] == format_percent(0.031) == "+3.1%"
+
+    negative = rows["exp-neg"]
+    assert negative["Sharpe"] == format_ratio(-0.5) == "-0.50"
+    assert negative["Max drawdown"] == format_drawdown(-0.01) == "-1.0%"
+    assert negative["End value"] == format_usd(-12.3) == "-$12.30"
+    assert negative["Return"] == format_percent(-0.068) == "-6.8%"
+    assert negative["Benchmark"] == format_percent(-0.01) == "-1.0%"
+
+    zero = rows["exp-zero"]
+    assert zero["Sharpe"] == "0.00"
+    assert zero["Max drawdown"] == "0.0%"
+    assert "+0.0%" not in zero["Max drawdown"]
+    assert zero["End value"] == "$0.00"
+    assert zero["Return"] == "+0.0%"
+    assert zero["Benchmark"] == "+0.0%"
+
+    missing = rows["exp-missing"]
+    assert missing["Sharpe"] == ""
+    assert missing["Max drawdown"] == ""
+    assert missing["End value"] == ""
+    assert missing["Return"] == ""
+    assert missing["Benchmark"] == ""
+
+    unset = rows["exp-unset"]
+    assert unset["Sharpe"] == "-"
+    assert unset["Max drawdown"] == "0.0%"
+    assert unset["End value"] == "$100.00"
+    assert unset["Return"] == "+0.0%"
+    assert unset["Benchmark"] == "-"
+    assert "0.00" not in unset["Sharpe"]
+
+    non_finite = rows["exp-bad"]
+    assert non_finite["Sharpe"] == "-"
+    assert non_finite["Max drawdown"] == "-"
+    assert non_finite["End value"] == "-"
+    assert non_finite["Return"] == "-"
+    assert non_finite["Benchmark"] == "-"
+    assert "nan" not in result.stdout.lower()
+    assert "inf" not in result.stdout.lower()
+
+
+def _render_summary(renderable) -> str:
+    buf = StringIO()
+    Console(file=buf, width=120, force_terminal=False, color_system=None).print(renderable)
+    return buf.getvalue()
+
+
+def _summary_pair(rendered: str, left_label: str, right_label: str) -> tuple[str, str]:
+    """The two values on one backtest-summary row, after their labels."""
+    line = next(line for line in rendered.splitlines() if left_label in line and right_label in line)
+    left, right = line.split(right_label, 1)
+    return left.replace(left_label, "", 1).strip(), right.strip()
+
+
+def test_strategy_experiments_return_matches_summary_return_cell(runner):
+    """A total-basis session prints the same Return and Benchmark in both tables."""
+    period = execution_pb.Period(
+        starting_cash=6_002,
+        portfolio_value=6_771,
+        algorithm_period_return=0.128124,
+        price_return=0.111963,
+        benchmark_period_return=0.0912,
+        benchmark_price_return=0.0805,
+        max_drawdown=-0.05,
+        sharpe=1.2,
+        longs_count=1,
+    )
+    with patch("foreverbull.broker.strategy.list_experiments") as mock_list:
+        mock_list.return_value = [
+            _sample_experiment(
+                experiment_id="exp-total",
+                backtest_name="spy",
+                execution_id="exec-total",
+                stats=_sample_stats(
+                    portfolio_value=period.portfolio_value,
+                    max_drawdown=period.max_drawdown,
+                    sharpe=period.sharpe,
+                    algorithm_period_return=period.algorithm_period_return,
+                    benchmark_period_return=period.benchmark_period_return,
+                ),
+            )
+        ]
+        result = runner(strategy, ["experiments", "mean-rev"])
+
+    assert result.exit_code == 0
+    row = _experiment_rows(result.stdout)["exp-total"]
+    summary = _render_summary(metrics_table("SPY", [period], execution_pb.ReturnBasis.TOTAL))
+    summary_return, summary_benchmark = _summary_pair(summary, "Total return", "Benchmark (SPY) total")
+    assert row["Return"] == summary_return == "+12.8%"
+    assert row["Benchmark"] == summary_benchmark == "+9.1%"
+    price_return, price_benchmark = _summary_pair(summary, "Price return", "Benchmark (SPY) price")
+    assert row["Return"] != price_return
+    assert row["Benchmark"] != price_benchmark
+
+
+def test_strategy_experiments_running_row_shows_last_stored_figures(runner):
+    """A running row with a stored session shows those figures next to Status."""
+    with patch("foreverbull.broker.strategy.list_experiments") as mock_list:
+        mock_list.return_value = [
+            _sample_experiment(
+                experiment_id="exp-run",
+                backtest_name="spy",
+                execution_id="exec-run",
+                status=strategy_pb.Experiment.Status.RUNNING,
+                stats=_sample_stats(
+                    portfolio_value=104_200,
+                    max_drawdown=-0.068,
+                    sharpe=1.35,
+                    algorithm_period_return=0.042,
+                    benchmark_period_return=0.031,
+                ),
+            ),
+            _sample_experiment(
+                experiment_id="exp-fail",
+                backtest_name="eu-small",
+                execution_id="exec-fail",
+                status=strategy_pb.Experiment.Status.FAILED,
+                stats=_sample_stats(
+                    portfolio_value=980,
+                    max_drawdown=-0.15,
+                    sharpe=0.8,
+                    algorithm_period_return=-0.02,
+                    benchmark_period_return=0.01,
+                ),
+            ),
+        ]
+        result = runner(strategy, ["experiments", "mean-rev"])
+
+    assert result.exit_code == 0
+    rows = _experiment_rows(result.stdout)
+    running = rows["exp-run"]
+    assert running["Status"] == "RUNNING"
+    assert running["Sharpe"] == "1.35"
+    assert running["Max drawdown"] == "-6.8%"
+    assert running["End value"] == "$104,200.00"
+    assert running["Return"] == "+4.2%"
+    assert running["Benchmark"] == "+3.1%"
+    failed = rows["exp-fail"]
+    assert failed["Status"] == "FAILED"
+    assert failed["Sharpe"] == "0.80"
+    assert failed["Max drawdown"] == "-15.0%"
+    assert failed["End value"] == "$980.00"
+    assert failed["Return"] == "-2.0%"
+    assert failed["Benchmark"] == "+1.0%"
 
 
 def test_strategy_deploy_dry_run(runner):

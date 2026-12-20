@@ -1,7 +1,9 @@
 import json
 
+from collections.abc import Callable
 from enum import Enum
 from typing import Annotated
+from typing import Literal
 from typing import NoReturn
 
 import grpc
@@ -16,6 +18,10 @@ from foreverbull.models.finance import present_market_data_failure
 from foreverbull.pb.foreverbull.strategy.v1 import strategy_pb
 from foreverbull_cli.bull.backtest import _fail
 from foreverbull_cli.bull.backtest import _rpc_details
+from foreverbull_cli.bull.summary import format_drawdown
+from foreverbull_cli.bull.summary import format_percent
+from foreverbull_cli.bull.summary import format_ratio
+from foreverbull_cli.bull.summary import format_usd
 from foreverbull_cli.bull.unreachable import experiment_maybe_saved_sentence
 from foreverbull_cli.bull.unreachable import is_unavailable
 from foreverbull_cli.bull.unreachable import stderr_exit
@@ -23,7 +29,6 @@ from foreverbull_cli.output import LiveProgress
 from foreverbull_cli.output import console
 from foreverbull_cli.output import execution_link
 from foreverbull_cli.output import format_date_field
-from foreverbull_cli.output import format_optional_float
 from foreverbull_cli.usercopy import deployment_error_lines
 from foreverbull_cli.usercopy import deployment_run_error
 
@@ -122,12 +127,38 @@ def _format_version(experiment: strategy_pb.Experiment) -> str:
     return f"{experiment.version_rev} ({experiment.version_id})"
 
 
-def _format_stat(experiment: strategy_pb.Experiment, field: str, *, optional: bool = False) -> str:
+# The names ExperimentStats.has_field accepts. A plain str is not one of them.
+_StatField = Literal[
+    "algorithm_period_return",
+    "benchmark_period_return",
+    "max_drawdown",
+    "portfolio_value",
+    "sharpe",
+]
+
+
+def _format_stat(
+    experiment: strategy_pb.Experiment,
+    field: _StatField,
+    formatter: Callable[[float], str],
+    *,
+    optional: bool = False,
+) -> str:
+    """One metric cell, in the same units as the backtest summary.
+
+    No stored stats leaves the cell blank, so a queued experiment is not a
+    row of zeros. An optional field that was not stored stays a dash. The
+    summary formatters dash a non-finite number. A stored 0 is a real figure.
+    """
     if not experiment.has_field("stats"):
         return ""
-    if optional:
-        return format_optional_float(experiment.stats, field)
-    return f"{getattr(experiment.stats, field):.5f}"
+    stats = experiment.stats
+    # has_field does not narrow the optional stats message, so it can still be None.
+    if stats is None:
+        return ""
+    if optional and not stats.has_field(field):
+        return "-"
+    return formatter(getattr(stats, field))
 
 
 _EXPERIMENT_TABLE_WIDTH = 160
@@ -155,6 +186,7 @@ def _print_experiments(experiments: list[strategy_pb.Experiment], title: str = "
     table.add_column("Sharpe")
     table.add_column("Max drawdown")
     table.add_column("End value")
+    table.add_column("Return")
     table.add_column("Benchmark")
     for experiment in experiments:
         table.add_row(
@@ -164,10 +196,11 @@ def _print_experiments(experiments: list[strategy_pb.Experiment], title: str = "
             experiment.backtest_name,
             _enum_name(strategy_pb.Experiment.Status, experiment.status),
             _optional_text(experiment, "execution_id"),
-            _format_stat(experiment, "sharpe", optional=True),
-            _format_stat(experiment, "max_drawdown"),
-            _format_stat(experiment, "portfolio_value"),
-            _format_stat(experiment, "benchmark_period_return", optional=True),
+            _format_stat(experiment, "sharpe", format_ratio, optional=True),
+            _format_stat(experiment, "max_drawdown", format_drawdown),
+            _format_stat(experiment, "portfolio_value", format_usd),
+            _format_stat(experiment, "algorithm_period_return", format_percent),
+            _format_stat(experiment, "benchmark_period_return", format_percent, optional=True),
         )
     _print_compare_table(table)
     _print_experiment_links(experiments)
