@@ -54,6 +54,53 @@ def test_summary_formatters_dash_a_non_finite_figure():
         assert format_ratio(value) == "-"
 
 
+def test_format_usd_signed_zero_matches_web():
+    assert format_usd(-0.0) == "$0.00"
+    assert format_usd(-0.001) == "-$0.00"
+
+
+def test_formatters_round_exact_binary_ties_half_to_even():
+    """The Web result card prints these same strings for an exact tie."""
+    assert format_percent(0.0025) == "+0.2%"
+    assert format_percent(-0.0025) == "-0.2%"
+    assert format_percent(0.0) == "+0.0%"
+    assert format_percent(-0.0) == "-0.0%"
+    assert format_drawdown(-0.0025) == "-0.2%"
+    assert format_drawdown(-0.00125) == "-0.1%"
+    assert format_drawdown(0.0) == "0.0%"
+    assert format_usd(1.125) == "$1.12"
+    assert format_usd(-1.125) == "-$1.12"
+    assert format_usd(1.135) == "$1.14"
+    assert format_usd(100.5) == "$100.50"
+    assert format_usd(100_000.125) == "$100,000.12"
+    assert format_usd(-100_000.125) == "-$100,000.12"
+    assert format_usd(1.005) == "$1.00"
+    assert format_usd(2.675) == "$2.67"
+    assert format_usd(0.015) == "$0.01"
+    assert format_ratio(1.125) == "1.12"
+    assert format_ratio(-1.125) == "-1.12"
+    assert format_ratio(1.135) == "1.14"
+    assert format_ratio(-1.135) == "-1.14"
+    assert format_ratio(100.5) == "100.50"
+    period = execution_pb.Period(
+        starting_cash=100_000,
+        portfolio_value=100_000.125,
+        algorithm_period_return=0.0025,
+        max_drawdown=-0.0025,
+        sharpe=1.125,
+        sortino=-1.135,
+        longs_count=1,
+    )
+    rendered = _render(metrics_table("", [period], LEGACY))
+    sharpe_line = next(line for line in rendered.splitlines() if "Sharpe" in line)
+    assert "1.12" in sharpe_line
+    assert "-1.14" in sharpe_line
+    assert "1.13" not in sharpe_line
+    assert "+0.2%" in rendered
+    assert "$100,000.12" in rendered
+    assert "-0.2%" in rendered
+
+
 def test_format_active_days_is_n_of_m():
     assert format_active_days(0, 250) == "0 of 250"
     assert format_active_days(2, 3) == "2 of 3"

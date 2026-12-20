@@ -162,7 +162,8 @@ def format_usd(amount: float) -> str:
         return "-"
     if amount < 0:
         return f"-${abs(amount):,.2f}"
-    return f"${amount:,.2f}"
+    # -0.0 is not < 0. abs keeps that sign from printing after the dollar.
+    return f"${abs(amount):,.2f}"
 
 
 def format_ratio(value: float) -> str:

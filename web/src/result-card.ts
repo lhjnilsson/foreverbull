@@ -43,23 +43,92 @@ export type ResultCardInput = {
   executionId?: string;
 };
 
+// Python's fixed format rounds half to even. `toFixed` and `toLocaleString`
+// round half away from zero, so an exact tie such as 1.125 is 1.13 from
+// `toFixed` and 1.12 from the CLI. Scale the exact binary value and break a
+// tie on the even digit. A non-finite value keeps `toFixed`; stored metrics
+// are finite.
+
+const F64_FRACTION_BITS = 52;
+const F64_EXPONENT_BIAS = 1023;
+
+function isNegative(value: number): boolean {
+  return value < 0 || Object.is(value, -0);
+}
+
+function exactNonNegativeRatio(abs: number): { numerator: bigint; denominator: bigint } {
+  if (abs === 0) return { numerator: 0n, denominator: 1n };
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, abs);
+  const hi = BigInt(view.getUint32(0));
+  const lo = BigInt(view.getUint32(4));
+  const bits = (hi << 32n) | lo;
+  const exponentBits = Number((bits >> BigInt(F64_FRACTION_BITS)) & 0x7ffn);
+  const fraction = bits & ((1n << BigInt(F64_FRACTION_BITS)) - 1n);
+  let mantissa: bigint;
+  let power: number;
+  if (exponentBits === 0) {
+    mantissa = fraction;
+    power = 1 - F64_EXPONENT_BIAS - F64_FRACTION_BITS;
+  } else {
+    mantissa = fraction | (1n << BigInt(F64_FRACTION_BITS));
+    power = exponentBits - F64_EXPONENT_BIAS - F64_FRACTION_BITS;
+  }
+  if (power >= 0) return { numerator: mantissa << BigInt(power), denominator: 1n };
+  return { numerator: mantissa, denominator: 1n << BigInt(-power) };
+}
+
+function roundHalfEvenQuotient(numerator: bigint, denominator: bigint): bigint {
+  const quotient = numerator / denominator;
+  const remainder = numerator % denominator;
+  const twice = remainder * 2n;
+  if (twice < denominator) return quotient;
+  if (twice > denominator) return quotient + 1n;
+  if ((quotient & 1n) === 0n) return quotient;
+  return quotient + 1n;
+}
+
+function scaledHalfEven(value: number, digits: number): bigint {
+  const { numerator, denominator } = exactNonNegativeRatio(Math.abs(value));
+  const scale = 10n ** BigInt(digits);
+  return roundHalfEvenQuotient(numerator * scale, denominator);
+}
+
+function groupThousands(whole: string): string {
+  const groups: string[] = [];
+  for (let end = whole.length; end > 0; end -= 3) {
+    groups.push(whole.slice(Math.max(0, end - 3), end));
+  }
+  return groups.reverse().join(",");
+}
+
+function unsignedFixed(value: number, digits: number, grouping: boolean): string {
+  if (!Number.isFinite(value)) return Math.abs(value).toFixed(digits);
+  const raw = scaledHalfEven(value, digits).toString().padStart(digits + 1, "0");
+  const whole = raw.slice(0, raw.length - digits);
+  const fraction = raw.slice(raw.length - digits);
+  const head = grouping ? groupThousands(whole) : whole;
+  return `${head}.${fraction}`;
+}
+
 // Zipline reports returns as fractions, so 0.042 prints as +4.2%.
 export function formatPercent(fraction: number): string {
   const percent = fraction * 100;
-  const sign = percent < 0 || Object.is(percent, -0) ? "-" : "+";
-  return `${sign}${Math.abs(percent).toFixed(1)}%`;
+  const sign = isNegative(percent) ? "-" : "+";
+  return `${sign}${unsignedFixed(percent, 1, false)}%`;
 }
 
 // Drawdown is at most zero, so 0 prints as 0.0% rather than +0.0%.
 export function formatDrawdown(fraction: number): string {
   const percent = fraction * 100;
-  if (Number(percent.toFixed(1)) === 0) return "0.0%";
-  return `${percent.toFixed(1)}%`;
+  if (Number.isFinite(percent) && scaledHalfEven(percent, 1) === 0n) return "0.0%";
+  const sign = isNegative(percent) ? "-" : "";
+  return `${sign}${unsignedFixed(percent, 1, false)}%`;
 }
 
 // Portfolio dollars: two decimals and thousands separators. A minus sits before the dollar sign.
 export function formatUsd(amount: number): string {
-  const text = Math.abs(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const text = unsignedFixed(amount, 2, true);
   if (amount < 0) return `-$${text}`;
   return `$${text}`;
 }
@@ -67,7 +136,8 @@ export function formatUsd(amount: number): string {
 // A missing ratio stays a dash. A stored 0 is a real ratio and prints as 0.00.
 export function formatRatio(ratio: number | undefined): string {
   if (typeof ratio !== "number" || !Number.isFinite(ratio)) return "-";
-  return ratio.toFixed(2);
+  const sign = isNegative(ratio) ? "-" : "";
+  return `${sign}${unsignedFixed(ratio, 2, false)}`;
 }
 
 // Unset drawdown and end value stay dashes. A stored 0 is a real figure.

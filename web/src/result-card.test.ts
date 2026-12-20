@@ -8,6 +8,7 @@ import {
   dataSourceValue,
   formatDrawdown,
   formatPercent,
+  formatRatio,
   formatUsd,
   runSummary,
   missingFieldsMessage,
@@ -205,13 +206,80 @@ test("formatting matches the CLI helpers", () => {
   assert.equal(formatPercent(0.042), "+4.2%");
   assert.equal(formatPercent(-0.01), "-1.0%");
   assert.equal(formatPercent(0), "+0.0%");
+  assert.equal(formatPercent(-0), "-0.0%");
   assert.equal(formatDrawdown(0), "0.0%");
   assert.equal(formatDrawdown(-0.0001), "0.0%");
   assert.equal(formatDrawdown(-0.068), "-6.8%");
   assert.equal(formatUsd(104_200), "$104,200.00");
   assert.equal(formatUsd(100_000.126), "$100,000.13");
   assert.equal(formatUsd(0), "$0.00");
+  assert.equal(formatUsd(-0), "$0.00");
   assert.equal(formatUsd(-12.3), "-$12.30");
+  assert.equal(formatRatio(1.35), "1.35");
+  assert.equal(formatRatio(-0), "-0.00");
+});
+
+// Exact binary ties. Python keeps the even digit; JS toFixed would round
+// 1.125 to 1.13 and 0.0025 (as a percent) to +0.3%. 1.005, 2.675, and 0.015
+// are the stored doubles just off a tie, where toFixed still disagrees.
+test("exact binary ties round half to even, the same strings as the CLI", () => {
+  assert.equal(formatRatio(1.125), "1.12");
+  assert.equal(formatRatio(-1.125), "-1.12");
+  assert.equal(formatRatio(1.135), "1.14");
+  assert.equal(formatRatio(-1.135), "-1.14");
+  assert.equal(formatRatio(100.5), "100.50");
+  assert.equal(formatRatio(-100.5), "-100.50");
+  assert.equal(formatRatio(2.675), "2.67");
+  assert.equal(formatRatio(0.015), "0.01");
+  assert.equal(formatPercent(0.0025), "+0.2%");
+  assert.equal(formatPercent(-0.0025), "-0.2%");
+  assert.equal(formatDrawdown(-0.0025), "-0.2%");
+  assert.equal(formatDrawdown(-0.00125), "-0.1%");
+  assert.equal(formatUsd(1.125), "$1.12");
+  assert.equal(formatUsd(-1.125), "-$1.12");
+  assert.equal(formatUsd(1.135), "$1.14");
+  assert.equal(formatUsd(100.5), "$100.50");
+  assert.equal(formatUsd(100_000.125), "$100,000.12");
+  assert.equal(formatUsd(-100_000.125), "-$100,000.12");
+  assert.equal(formatUsd(1.005), "$1.00");
+  assert.equal(formatUsd(2.675), "$2.67");
+  assert.equal(formatUsd(0.015), "$0.01");
+  const stored = [
+    period(2, {
+      startingCash: 100_000,
+      portfolioValue: 100_000.125,
+      algorithmPeriodReturn: 0.0025,
+      maxDrawdown: -0.0025,
+      sharpe: 1.125,
+      sortino: -1.135,
+      longsCount: 1,
+    }),
+  ];
+  assert.deepEqual(cells(resultCard({ stored, benchmark: "", provider: "yahoo" })), [
+    ["Start=$100,000.00", "End=$100,000.12"],
+    ["Return=+0.2%", "Benchmark=not set"],
+    ["Data source=yahoo"],
+    ["Sharpe=1.12", "Sortino=-1.14"],
+    ["Max drawdown=-0.2%", "Active days=1 of 1"],
+  ]);
+});
+
+test("the runs list matches the card on a tie: one drawdown decimal and a dollar end value", () => {
+  assert.deepEqual(runSummary({ sharpe: 1.125, maxDrawdown: -0.0025, portfolioValue: 100_000.125 }), {
+    sharpe: "Sharpe 1.12",
+    maxDrawdown: "Max drawdown -0.2%",
+    endValue: "End value $100,000.12",
+  });
+  assert.deepEqual(runSummary({ sharpe: -1.125, maxDrawdown: -0.068, portfolioValue: -1.125 }), {
+    sharpe: "Sharpe -1.12",
+    maxDrawdown: "Max drawdown -6.8%",
+    endValue: "End value -$1.12",
+  });
+  assert.deepEqual(runSummary({ sharpe: 1.135, maxDrawdown: -0.00125, portfolioValue: 1.135 }), {
+    sharpe: "Sharpe 1.14",
+    maxDrawdown: "Max drawdown -0.1%",
+    endValue: "End value $1.14",
+  });
 });
 
 test("a total-return run shows total and price return with the CLI labels", () => {

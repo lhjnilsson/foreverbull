@@ -28,7 +28,7 @@ import type { StoredDividend } from "../dividends";
 import {
   CLOSE_ON_DROP_CREATE_HELP,
   CLOSE_ON_DROP_LABEL,
-  closeOnDropValue,
+  closeOnDropValue, formatRatio,
   noticeLines,
   type ResultCard,
   resultCard,
@@ -150,7 +150,7 @@ function BacktestRow({ backtest, selected }: { backtest: Backtest; selected: boo
             <span>
               {runs.length} {runs.length === 1 ? "run" : "runs"}
             </span>
-            {typeof sharpe === "number" ? <span className="font-mono">Sharpe {sharpe.toFixed(2)}</span> : null}
+            {Number.isFinite(sharpe) ? <span className="font-mono">Sharpe {formatRatio(sharpe)}</span> : null}
             {runs.length > 0 && !stored ? <span>no result</span> : null}
             {runs.length === 0 ? <span>{fmtDate(start)}</span> : null}
           </div>
