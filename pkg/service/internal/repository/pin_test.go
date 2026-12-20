@@ -305,3 +305,25 @@ func TestPinAlgorithmsRefusesAnEmptyOwnerWhenAuthIsOn(t *testing.T) {
 	err := services.PinAlgorithms(context.Background(), "algo:local", "")
 	require.EqualError(t, err, "service owner is empty")
 }
+
+func TestOwnedWritesRefuseAnEmptyOwnerWhenAuthIsOn(t *testing.T) {
+	t.Setenv(environment.AuthEnabled, "true")
+	// The refusal is before any query. A nil connection panics if it is not.
+	services := &repository.Service{}
+	ctx := context.Background()
+	algo := &pb.Algorithm{FilePath: "old.py", Functions: []*pb.Algorithm_Function{{Name: "handle_data"}}}
+	owners := []string{"", "  "}
+
+	for _, ownerID := range owners {
+		err := services.UpdateStatusFor(ctx, "algo:local", ownerID, pb.Service_Status_READY, nil)
+		require.EqualError(t, err, "service owner is empty")
+		changed, err := services.FinishStatusFor(ctx, "algo:local", ownerID, pb.Service_Status_READY, nil)
+		require.EqualError(t, err, "service owner is empty")
+		require.False(t, changed)
+		wrote, err := services.MarkStartErrorFor(ctx, "algo:local", ownerID, "the pod did not start")
+		require.EqualError(t, err, "service owner is empty")
+		require.False(t, wrote)
+		err = services.SetAlgorithmFor(ctx, "algo:local", ownerID, algo)
+		require.EqualError(t, err, "service owner is empty")
+	}
+}

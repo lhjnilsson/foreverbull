@@ -112,10 +112,14 @@ func (db *Service) PinAndSetAlgorithm(ctx context.Context, image, ownerID string
 }
 
 // SetAlgorithmFor stores the algorithm on one owner's service.
-// The row is unchanged when it is not that owner's. PinAndSetAlgorithm is
-// the interview write: it pins and stores together.
+// The row is unchanged when it is not that owner's. An empty owner stores
+// by image while authentication is off, and is refused while it is on.
+// PinAndSetAlgorithm is the interview write: it pins and stores together.
 func (db *Service) SetAlgorithmFor(ctx context.Context, image, ownerID string, a *pb.Algorithm) error {
 	ownerID = strings.TrimSpace(ownerID)
+	if environment.GetAuthEnabled() && ownerID == "" {
+		return errors.New("service owner is empty")
+	}
 	if ownerID == "" {
 		return db.SetAlgorithm(ctx, image, a)
 	}

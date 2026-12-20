@@ -336,9 +336,14 @@ func (db *Service) FinishStatus(ctx context.Context, image string, status pb.Ser
 }
 
 // UpdateStatusFor is UpdateStatus for one owner's row.
-// An empty ownerID updates the image, which is unique while authentication is off.
+// An empty owner updates that image while authentication is off.
+// While authentication is on, an empty owner is refused.
 func (db *Service) UpdateStatusFor(ctx context.Context, image, ownerID string, status pb.Service_Status_Status, statusErr error) error {
-	if strings.TrimSpace(ownerID) == "" {
+	ownerID = strings.TrimSpace(ownerID)
+	if environment.GetAuthEnabled() && ownerID == "" {
+		return errors.New("service owner is empty")
+	}
+	if ownerID == "" {
 		return db.UpdateStatus(ctx, image, status, statusErr)
 	}
 	var err error
@@ -360,8 +365,14 @@ func (db *Service) UpdateStatusFor(ctx context.Context, image, ownerID string, s
 }
 
 // FinishStatusFor is FinishStatus for one owner's row.
+// An empty owner updates that image while authentication is off.
+// While authentication is on, an empty owner is refused.
 func (db *Service) FinishStatusFor(ctx context.Context, image, ownerID string, status pb.Service_Status_Status, statusErr error) (bool, error) {
-	if strings.TrimSpace(ownerID) == "" {
+	ownerID = strings.TrimSpace(ownerID)
+	if environment.GetAuthEnabled() && ownerID == "" {
+		return false, errors.New("service owner is empty")
+	}
+	if ownerID == "" {
 		return db.FinishStatus(ctx, image, status, statusErr)
 	}
 	if status != pb.Service_Status_ERROR && status != pb.Service_Status_READY {
@@ -387,8 +398,14 @@ func (db *Service) FinishStatusFor(ctx context.Context, image, ownerID string, s
 }
 
 // MarkStartErrorFor is MarkStartError for one owner's row.
+// An empty owner updates that image while authentication is off.
+// While authentication is on, an empty owner is refused.
 func (db *Service) MarkStartErrorFor(ctx context.Context, image, ownerID, text string) (bool, error) {
-	if strings.TrimSpace(ownerID) == "" {
+	ownerID = strings.TrimSpace(ownerID)
+	if environment.GetAuthEnabled() && ownerID == "" {
+		return false, errors.New("service owner is empty")
+	}
+	if ownerID == "" {
 		return db.MarkStartError(ctx, image, text)
 	}
 	tag, err := db.Conn.Exec(ctx,
