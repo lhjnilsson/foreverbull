@@ -15,6 +15,7 @@ const parentTables = `
 CREATE TABLE IF NOT EXISTS service (
 	image text PRIMARY KEY,
 	algorithm JSONB,
+	image_digest text,
 	status int NOT NULL DEFAULT 0,
 	error TEXT
 );
@@ -169,6 +170,9 @@ func CreateTables(ctx context.Context, conn *pgxpool.Pool) error {
 	}
 
 	if err := MigrateVersionAlgorithm(ctx, conn); err != nil {
+		return err
+	}
+	if err := MigrateVersionImageDigest(ctx, conn); err != nil {
 		return err
 	}
 	return MigrateExperimentBacktest(ctx, conn)

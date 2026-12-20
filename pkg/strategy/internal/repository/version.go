@@ -26,6 +26,32 @@ func MigrateVersionAlgorithm(ctx context.Context, conn postgres.Query) error {
 	return nil
 }
 
+// MigrateVersionImageDigest adds strategy_version.image_digest and, when
+// the service table is already there, service.image_digest. Null means the
+// row still uses the service's current digest, or the tag when that is
+// also null. Calling this twice is safe. A broker that creates strategy
+// tables before service tables skips the service column; the service
+// migration adds it.
+func MigrateVersionImageDigest(ctx context.Context, conn postgres.Query) error {
+	_, err := conn.Exec(ctx, `ALTER TABLE strategy_version ADD COLUMN IF NOT EXISTS image_digest text`)
+	if err != nil {
+		return fmt.Errorf("strategy_version: image_digest: %w", err)
+	}
+	var serviceExists bool
+	err = conn.QueryRow(ctx, `SELECT to_regclass('service') IS NOT NULL`).Scan(&serviceExists)
+	if err != nil {
+		return fmt.Errorf("service: image_digest: %w", err)
+	}
+	if !serviceExists {
+		return nil
+	}
+	_, err = conn.Exec(ctx, `ALTER TABLE service ADD COLUMN IF NOT EXISTS image_digest text`)
+	if err != nil {
+		return fmt.Errorf("service: image_digest: %w", err)
+	}
+	return nil
+}
+
 const VersionTable = `
 CREATE TABLE IF NOT EXISTS strategy_version (
 	id text PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -34,6 +60,7 @@ CREATE TABLE IF NOT EXISTS strategy_version (
 	service_image text NOT NULL REFERENCES service(image),
 	parameters jsonb,
 	algorithm jsonb,
+	image_digest text,
 	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 	UNIQUE (strategy_id, rev)
 );

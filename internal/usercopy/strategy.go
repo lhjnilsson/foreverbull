@@ -17,6 +17,50 @@ const (
 	CauseStartNotSent = "fbull couldn't be told the run had started"
 )
 
+// ExperimentDigestMissing is the refusal when a remote service has no
+// pinned digest, so a run would follow the mutable tag. image is the
+// service image. strategy is the strategy name, used in the command. An
+// empty name leaves the command out.
+func ExperimentDigestMissing(image, strategy string) string {
+	lead := fmt.Sprintf("The experiment wasn't started because service %q has no pinned image digest, so a run would follow the tag. "+
+		"Check the image again on the Services page, wait until it shows READY, ", image)
+	name := strings.TrimSpace(strategy)
+	if name == "" {
+		return lead + "then run the experiment again with the same options."
+	}
+	return lead + fmt.Sprintf("then run `fbull strategy experiment %s` again with the same options.", name)
+}
+
+// BacktestDigestMissing is the refusal when a backtest execution starts a
+// remote service that has no pinned digest.
+func BacktestDigestMissing(backtest, image string) string {
+	return fmt.Sprintf("Couldn't run backtest '%s': the service for image '%s' has no pinned image digest, so a run would follow the tag and no result was saved. "+
+		"Check the image again on the Services page, wait until it shows READY, then run the backtest again with the same options.",
+		backtest, image)
+}
+
+// ExperimentPreDigest is the refusal when a version already has an
+// algorithm and no digest. A later check does not add a digest to that
+// version. image is the service image. strategy is the strategy name,
+// used in the command. An empty name leaves the command out.
+func ExperimentPreDigest(image, strategy string) string {
+	lead := fmt.Sprintf("The experiment wasn't started because this version of service %q was saved before image digests were recorded. "+
+		"Checking the image again can't add a digest to this version. ", image)
+	name := strings.TrimSpace(strategy)
+	if name == "" {
+		return lead + "Add a new version, then run the experiment on that version."
+	}
+	return lead + fmt.Sprintf("Run `fbull strategy version add %s --image %s`, then run the experiment on the new version.", name, image)
+}
+
+// BacktestPreDigest is the refusal when a backtest execution would start
+// a version that was saved before image digests were recorded.
+func BacktestPreDigest(backtest, image string) string {
+	return fmt.Sprintf("Couldn't run backtest '%s': this version of image '%s' was saved before image digests were recorded, so it wasn't started and no result was saved. "+
+		"Checking the image again can't add a digest to this version. Add a new version, then run the backtest on that version.",
+		backtest, image)
+}
+
 // ExperimentAlgorithmMissing is the refusal when the service has no
 // interviewed algorithm, so the experiment is not started. image is the
 // service image. strategy is the strategy name, used in the command. An

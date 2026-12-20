@@ -451,7 +451,11 @@ func (e *engine) Start(ctx context.Context, image, name string) (Container, erro
 		return nil, &PodCapError{Running: running, Limit: limit}
 	}
 
-	pod := e.newServicePod(image, name, ohlcProviderFromContext(ctx))
+	policy, err := ServicePullPolicy(image)
+	if err != nil {
+		return nil, err
+	}
+	pod := e.newServicePod(image, name, ohlcProviderFromContext(ctx), policy)
 
 	created, err := e.client.CoreV1().Pods(e.namespace).Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil {
@@ -567,7 +571,7 @@ func servicePodOccupiesSlot(pod *corev1.Pod) bool {
 	}
 }
 
-func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {
+func (e *engine) newServicePod(image, name, provider string, policy corev1.PullPolicy) *corev1.Pod {
 	// A crashed or failed service must stay down. RestartPolicy Always would
 	// hide the failure from the status the start records.
 	autoMount := false
@@ -591,7 +595,7 @@ func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {
 			Containers: []corev1.Container{{
 				Name:            "service",
 				Image:           image,
-				ImagePullPolicy: servicePullPolicy(image),
+				ImagePullPolicy: policy,
 				SecurityContext: serviceContainerSecurity(),
 				Env:             serviceEnv(provider),
 				Resources:       e.resources,
@@ -626,13 +630,59 @@ func (e *engine) newServicePod(image, name, provider string) *corev1.Pod {
 	return pod
 }
 
-// servicePullPolicy pulls a remote tag on every start. A :local tag is the
-// image Kind already loaded onto the node, and the cluster cannot pull it.
-func servicePullPolicy(image string) corev1.PullPolicy {
-	if strings.HasSuffix(strings.TrimSpace(image), ":local") {
-		return corev1.PullIfNotPresent
+// ImageDigest reads the service container's image ID and returns its sha256.
+// An empty image ID is an empty digest, not an error: the caller decides
+// whether that image may run without one.
+func (e *engine) ImageDigest(ctx context.Context, name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("name is empty")
 	}
-	return corev1.PullAlways
+	pod, err := e.client.CoreV1().Pods(e.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("error getting pod %s: %w", name, err)
+	}
+	if !isServicePod(pod) {
+		return "", fmt.Errorf("pod %s is not a service pod", name)
+	}
+	imageID, err := serviceContainerImageID(pod)
+	if err != nil {
+		return "", err
+	}
+	digest, err := RegistryDigest(imageID)
+	if err != nil {
+		return "", fmt.Errorf("pod %s image id: %w", name, err)
+	}
+	return digest, nil
+}
+
+// serviceContainerImageID is the service container's image ID.
+// A pod with no container status has not recorded one yet.
+// Two service statuses with different IDs are refused.
+func serviceContainerImageID(pod *corev1.Pod) (string, error) {
+	if pod == nil {
+		return "", fmt.Errorf("pod is missing")
+	}
+	var found string
+	var saw bool
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name != "" && status.Name != "service" {
+			continue
+		}
+		saw = true
+		id := strings.TrimSpace(status.ImageID)
+		if id == "" {
+			continue
+		}
+		if found != "" && found != id {
+			return "", fmt.Errorf("pod reports more than one image id")
+		}
+		found = id
+	}
+	if !saw {
+		return "", fmt.Errorf("pod has no service container status")
+	}
+	return found, nil
 }
 
 func (e *engine) Remove(ctx context.Context, name string) error {

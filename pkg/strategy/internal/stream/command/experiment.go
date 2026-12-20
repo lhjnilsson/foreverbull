@@ -10,6 +10,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/strategy"
+	"github.com/lhjnilsson/foreverbull/pkg/service"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/repository"
 	ss "github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream"
 	"github.com/lhjnilsson/foreverbull/pkg/strategy/internal/stream/dependency"
@@ -55,11 +56,15 @@ func ExperimentRun(ctx context.Context, msg stream.Message) error {
 		}
 		return experiments.Fail(ctx, experiment.Id, cause)
 	}
+	runImage, imageErr := service.RunImage(ctx, db, version.ServiceImage, version.Id, "")
+	if imageErr != nil {
+		return experiments.Fail(ctx, experiment.Id, ss.ImageRunError(imageErr, version.ServiceImage, experiment.GetStrategyName()))
+	}
 	runInput := ss.RunInput{
 		ExperimentID: experiment.Id,
 		StrategyName: experiment.GetStrategyName(),
 		BacktestName: experiment.GetBacktestName(),
-		ServiceImage: version.ServiceImage,
+		ServiceImage: runImage,
 		Algorithm:    algorithm,
 		RecordPod: func(ctx context.Context, name string) error {
 			return experiments.SetPodName(ctx, experiment.Id, name)

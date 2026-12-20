@@ -7,6 +7,40 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestExperimentDigestMissing(t *testing.T) {
+	require.Equal(t,
+		"The experiment wasn't started because service \"ghcr.io/acme/algo:v1\" has no pinned image digest, so a run would follow the tag. "+
+			"Check the image again on the Services page, wait until it shows READY, "+
+			"then run `fbull strategy experiment mean-rev` again with the same options.",
+		usercopy.ExperimentDigestMissing("ghcr.io/acme/algo:v1", "mean-rev"))
+	require.Equal(t,
+		"The experiment wasn't started because service \"ghcr.io/acme/algo:v1\" has no pinned image digest, so a run would follow the tag. "+
+			"Check the image again on the Services page, wait until it shows READY, "+
+			"then run the experiment again with the same options.",
+		usercopy.ExperimentDigestMissing("ghcr.io/acme/algo:v1", ""))
+	require.Equal(t,
+		"Couldn't run backtest 'spy': the service for image 'ghcr.io/acme/algo:v1' has no pinned image digest, so a run would follow the tag and no result was saved. "+
+			"Check the image again on the Services page, wait until it shows READY, then run the backtest again with the same options.",
+		usercopy.BacktestDigestMissing("spy", "ghcr.io/acme/algo:v1"))
+}
+
+func TestExperimentPreDigest(t *testing.T) {
+	require.Equal(t,
+		"The experiment wasn't started because this version of service \"ghcr.io/acme/algo:v1\" was saved before image digests were recorded. "+
+			"Checking the image again can't add a digest to this version. "+
+			"Run `fbull strategy version add mean-rev --image ghcr.io/acme/algo:v1`, then run the experiment on the new version.",
+		usercopy.ExperimentPreDigest("ghcr.io/acme/algo:v1", "mean-rev"))
+	require.Equal(t,
+		"The experiment wasn't started because this version of service \"ghcr.io/acme/algo:v1\" was saved before image digests were recorded. "+
+			"Checking the image again can't add a digest to this version. "+
+			"Add a new version, then run the experiment on that version.",
+		usercopy.ExperimentPreDigest("ghcr.io/acme/algo:v1", "  "))
+	require.Equal(t,
+		"Couldn't run backtest 'spy': this version of image 'ghcr.io/acme/algo:v1' was saved before image digests were recorded, so it wasn't started and no result was saved. "+
+			"Checking the image again can't add a digest to this version. Add a new version, then run the backtest on that version.",
+		usercopy.BacktestPreDigest("spy", "ghcr.io/acme/algo:v1"))
+}
+
 func TestExperimentAlgorithmMissing(t *testing.T) {
 	require.Equal(t,
 		"The experiment wasn't started because service \"algo:local\" has no stored algorithm, so there's nothing to run. "+
