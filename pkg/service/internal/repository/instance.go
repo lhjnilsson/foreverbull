@@ -213,6 +213,54 @@ func (db *Instance) readActiveIDs(ctx context.Context, query string, args ...any
 	return ids, nil
 }
 
+// openInstanceReadCap is how many non-terminal instances one startup
+// reconcile may read. The query asks for one more. That extra row means
+// the list is incomplete, and startup fails instead of closing a prefix.
+const openInstanceReadCap = 256
+
+// ErrTooManyOpenInstances is an open-instance list that did not fit in
+// openInstanceReadCap. The ids are not returned.
+var ErrTooManyOpenInstances = errors.New("too many open service instances")
+
+// OpenInstance is one service_instance row that is not completed or error.
+type OpenInstance struct {
+	ID     string
+	Status pb.Instance_Status_Status
+}
+
+// ListOpen returns instances whose status is not completed or error, in id
+// order. A pod that is gone is not known here: the caller compares ids to
+// the pods that still exist.
+func (db *Instance) ListOpen(ctx context.Context) ([]OpenInstance, error) {
+	rows, err := db.Conn.Query(ctx, `
+		SELECT id, status
+		FROM service_instance
+		WHERE status <> $1 AND status <> $2
+		ORDER BY id
+		LIMIT $3`,
+		pb.Instance_Status_COMPLETED, pb.Instance_Status_ERROR, openInstanceReadCap+1)
+	if err != nil {
+		return nil, fmt.Errorf("error listing open instances: %w", err)
+	}
+	defer rows.Close()
+
+	open := make([]OpenInstance, 0)
+	for rows.Next() {
+		var row OpenInstance
+		if err = rows.Scan(&row.ID, &row.Status); err != nil {
+			return nil, fmt.Errorf("error scanning instance: %w", err)
+		}
+		open = append(open, row)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read instances: %w", err)
+	}
+	if len(open) > openInstanceReadCap {
+		return nil, ErrTooManyOpenInstances
+	}
+	return open, nil
+}
+
 func (db *Instance) Get(ctx context.Context, instanceID string) (*pb.Instance, error) {
 	instance := pb.Instance{}
 

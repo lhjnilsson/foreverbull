@@ -17,6 +17,13 @@ func TestServiceImagePull(t *testing.T) {
 	)
 }
 
+func TestInstanceLeftByRestart(t *testing.T) {
+	require.Equal(t,
+		"foreverbull restarted before this service was ready, so it isn't running. Start it again if you still want it running.",
+		usercopy.InstanceLeftByRestart(),
+	)
+}
+
 func TestServiceDidNotRunUsesTheWait(t *testing.T) {
 	require.Equal(t, 10*time.Second, container.ServiceRunningWait)
 	require.Equal(t,

@@ -53,6 +53,9 @@ func ohlcProviderFromContext(ctx context.Context) string {
 
 var dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
+// A Kubernetes engine can list the service pods it started.
+var _ ServicePodPresence = (*engine)(nil)
+
 type engine struct {
 	client         kubernetes.Interface
 	namespace      string
@@ -506,6 +509,45 @@ func (e *engine) countServicePods(ctx context.Context, stopAt int) (int, error) 
 		cont = list.Continue
 	}
 	return 0, &PodCountError{Err: fmt.Errorf("service pod list did not finish")}
+}
+
+// ServicePodNames lists service pods that still exist. Failed and succeeded
+// pods are included: they have not been deleted. A list that does not finish
+// returns an error and no names, so a caller cannot treat a short page as
+// "the other pods are gone".
+func (e *engine) ServicePodNames(ctx context.Context) ([]string, error) {
+	selector := labels.Set{
+		LabelPlatform: LabelPlatformValue,
+		LabelType:     LabelTypeService,
+	}.String()
+	pods := e.client.CoreV1().Pods(e.namespace)
+	names := make([]string, 0)
+	var cont string
+	for page := 0; page < servicePodListPages; page++ {
+		list, err := pods.List(ctx, metav1.ListOptions{
+			LabelSelector: selector,
+			Limit:         servicePodListLimit,
+			Continue:      cont,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("error listing service pods: %w", err)
+		}
+		for i := range list.Items {
+			if !isServicePod(&list.Items[i]) {
+				continue
+			}
+			name := strings.TrimSpace(list.Items[i].Name)
+			if name == "" {
+				return nil, fmt.Errorf("service pod name is empty")
+			}
+			names = append(names, name)
+		}
+		if list.Continue == "" {
+			return names, nil
+		}
+		cont = list.Continue
+	}
+	return nil, fmt.Errorf("service pod list did not finish")
 }
 
 // servicePodOccupiesSlot is a service pod that is not finished. Pending,

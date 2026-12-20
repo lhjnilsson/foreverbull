@@ -44,6 +44,16 @@ type Engine interface {
 	StopAll(ctx context.Context, remove bool) error
 }
 
+// ServicePodPresence lists service pods that still exist.
+// A runner that cannot list pods does not implement this. Callers must
+// not treat that as an empty cluster: a missing list is not "every pod is gone".
+type ServicePodPresence interface {
+	// ServicePodNames returns the names of service pods that still exist,
+	// including pods that have already failed or succeeded. A list that
+	// does not finish is an error, and no partial list is returned.
+	ServicePodNames(ctx context.Context) ([]string, error)
+}
+
 // PodCapError is a start refused because too many service pods are already
 // up or starting. Running is how many were counted. Limit is the configured cap.
 type PodCapError struct {
