@@ -273,14 +273,19 @@ func (s *grpcSessionServer) RunExecution(req *servicePb.RunExecutionRequest, str
 		log.Error().Err(err).Str("execution_id", req.ExecutionId).Msg("error getting execution")
 		return err
 	}
+	// A finished row keeps the status it already has. The work is not started.
+	if err := executionAlreadyFinished(execution); err != nil {
+		log.Info().Str("execution_id", execution.GetId()).Str("status", execution.GetStatus().String()).Msg("execution already finished")
+		return err
+	}
 	stored, err := s.storedBacktest(ctx)
 	if err != nil {
 		log.Error().Err(err).Str("session", s.session.GetId()).Msg("error getting backtest")
-		return backtestLoadStatus(err)
+		return s.failBeforeRun(execution.GetId(), backtestLoadStatus(err))
 	}
 	if err := s.refuseRunMarkets(ctx, stored); err != nil {
 		log.Info().Err(err).Str("backtest", stored.GetName()).Msg("execution refused")
-		return err
+		return s.failBeforeRun(execution.GetId(), err)
 	}
 
 	periods, err := s.backtestSession.RunBacktest(ctx, execution, s.wp)
@@ -383,6 +388,53 @@ func storeStopOutcome(err error) (abort bool, sentence string, clientErr error) 
 	}
 	sentence = usercopy.ExecutionResultNotStored()
 	return false, sentence, status.Error(codes.Internal, sentence)
+}
+
+// failBeforeRun marks a running execution failed with the sentence the
+// client is about to see. The write has its own deadline, so a canceled
+// caller does not drop the reason.
+func (s *grpcSessionServer) failBeforeRun(executionID string, clientErr error) error {
+	return s.writeExecutionStatus(executionID, true, clientStatusSentence(clientErr), clientErr)
+}
+
+// clientStatusSentence is the text stored on the row. A status message is
+// already the sentence. Anything else can quote a database URL, so the
+// stored reason is the fixed sentence and the cause stays in the log.
+func clientStatusSentence(err error) string {
+	st, ok := status.FromError(err)
+	if !ok {
+		return usercopy.RunFailureUnclassified()
+	}
+	message := strings.TrimSpace(st.Message())
+	if message == "" {
+		return usercopy.RunFailureUnclassified()
+	}
+	return message
+}
+
+// executionAlreadyFinished refuses a second run of an execution that has
+// a terminal status. The row is not written.
+func executionAlreadyFinished(execution *backtest.Execution) error {
+	word, finished := finishedExecutionWord(execution.GetStatus())
+	if !finished {
+		return nil
+	}
+	return status.Error(codes.FailedPrecondition, usercopy.ExecutionAlreadyFinished(execution.GetId(), word))
+}
+
+func finishedExecutionWord(status backtest.ExecutionStatus) (string, bool) {
+	switch status {
+	case backtest.ExecutionStatus_EXECUTION_STATUS_RUNNING,
+		backtest.ExecutionStatus_EXECUTION_STATUS_UNSPECIFIED:
+		return "", false
+	case backtest.ExecutionStatus_EXECUTION_STATUS_COMPLETED:
+		return "completed", true
+	case backtest.ExecutionStatus_EXECUTION_STATUS_FAILED:
+		return "failed", true
+	case backtest.ExecutionStatus_EXECUTION_STATUS_ABORTED:
+		return "aborted", true
+	}
+	return "", false
 }
 
 func (s *grpcSessionServer) writeExecutionStatus(executionID string, failed bool, reason string, clientErr error) error {

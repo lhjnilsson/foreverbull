@@ -30,6 +30,15 @@ func TestExecutionStopSentences(t *testing.T) {
 	require.Equal(t,
 		"The backtest finished, but its result couldn't be saved. This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
 		usercopy.ExecutionResultNotStored())
+	require.Equal(t,
+		"Execution e-1 already finished as completed, so it wasn't run again. Start a new run instead.",
+		usercopy.ExecutionAlreadyFinished("e-1", "completed"))
+	require.Equal(t,
+		"Execution e-1 already finished as failed, so it wasn't run again. Start a new run instead.",
+		usercopy.ExecutionAlreadyFinished(" e-1 ", "failed"))
+	require.Equal(t,
+		"Execution e-1 already finished as aborted, so it wasn't run again. Start a new run instead.",
+		usercopy.ExecutionAlreadyFinished("e-1", "aborted"))
 }
 
 func TestRunFailureSentences(t *testing.T) {
