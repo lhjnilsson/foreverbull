@@ -226,10 +226,10 @@ func TestSymbolDownloadMessage(t *testing.T) {
 		{
 			errText: "connection reset by peer",
 			removed: "Couldn't load data for backtest 'oef-2024q1': the price download failed for XYZ. The backtest " +
-				"wasn't saved. Try again in a few minutes, or use another provider with --provider.",
+				"wasn't saved. Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again.",
 			kept: "Couldn't load data for backtest 'oef-2024q1': the price download failed for XYZ. The backtest was " +
-				"partly saved and couldn't be removed. Run `fbull backtest delete oef-2024q1` first. Try again " +
-				"in a few minutes, or use another provider with --provider.",
+				"partly saved and couldn't be removed. Run `fbull backtest delete oef-2024q1` first. Wait a few " +
+				"minutes, or use another provider with --provider, then run `fbull backtest create` again.",
 		},
 	} {
 		require.Equal(t, tc.removed, symbolDownloadMessage("oef-2024q1", "yahoo", "XYZ", start, end, tc.errText, true))
@@ -250,17 +250,17 @@ func TestSymbolDownloadMessage(t *testing.T) {
 	require.EqualError(t, errors.New(symbolDownloadMessage("fb-2019", "yahoo", "FB", startFB, endFB,
 		`Get "https://query2.finance.yahoo.com/v10/finance/quoteSummary/FB": connection reset`, true)),
 		"Couldn't load data for backtest 'fb-2019': the price download failed for FB. The backtest "+
-			"wasn't saved. Try again in a few minutes, or use another provider with --provider.")
+			"wasn't saved. Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again.")
 	require.EqualError(t, errors.New(symbolDownloadMessage("fb-2019", "yahoo", "FB", startFB, endFB,
 		"fail to get asset for symbol FB: HTTP 500 Internal Server Error", true)),
 		"Couldn't load data for backtest 'fb-2019': the price download failed for FB. The backtest "+
-			"wasn't saved. Try again in a few minutes, or use another provider with --provider.")
+			"wasn't saved. Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again.")
 	// A 200 with no error code and an empty result is this text, not
 	// "unknown symbol". It stays the failed-download sentence.
 	require.EqualError(t, errors.New(symbolDownloadMessage("fb-2019", "yahoo", "FB", startFB, endFB,
 		"no results found", true)),
 		"Couldn't load data for backtest 'fb-2019': the price download failed for FB. The backtest "+
-			"wasn't saved. Try again in a few minutes, or use another provider with --provider.")
+			"wasn't saved. Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again.")
 	require.EqualError(t, errors.New(symbolDownloadMessage("oef-2024q1", "yahoo", "XYZ", start, end,
 		"more than one company used XYZ", true)),
 		"Couldn't load data for backtest 'oef-2024q1': yahoo doesn't know the symbol XYZ, and more than one company "+
@@ -273,7 +273,7 @@ func TestSymbolDownloadMessage(t *testing.T) {
 	require.EqualError(t, errors.New(symbolDownloadMessage("fb-2019", "yahoo", "FB", startFB, endFB,
 		"yahoo took too long to respond for FB", true)),
 		"Couldn't load data for backtest 'fb-2019': yahoo took too long to respond for FB. The backtest "+
-			"wasn't saved. Try again later, or use another provider with --provider.")
+			"wasn't saved. Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again.")
 
 	require.Equal(t, "Couldn't load data for backtest 'oef-2024q1': symbol 2 of 3 isn't a valid ticker. Use 1 to 32 "+
 		"letters, digits, or . ^ = _ -. The backtest wasn't saved. Fix that symbol and run `fbull backtest create` again.",
@@ -505,7 +505,7 @@ func TestMemberLookupErrorKeepsTheFooterUnlessEveryLineIsUnread(t *testing.T) {
 		{symbol: "AAA"},
 		{symbol: "XYZ", unread: true},
 	}, start, end), header+
-		"  AAA: yahoo didn't respond when looking it up. Try again in a few minutes.\n"+
+		"  AAA: yahoo didn't respond when looking it up. Wait a few minutes.\n"+
 		oneUnread+footer)
 
 	require.EqualError(t, memberLookupError("fb-window", []memberLookupFailure{

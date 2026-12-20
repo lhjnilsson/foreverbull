@@ -176,8 +176,8 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFOtherErrorsAreFailedLo
 func (test *BacktestCommandTest) TestCreateBacktestFromETFNamesEveryFailedMember() {
 	const header = "Couldn't load data for backtest 'oef-2024q1': %d symbols couldn't be used. The backtest wasn't saved.\n"
 	const footer = "Then run `fbull backtest create` again."
-	const lookupOne = "  AAA: yahoo didn't respond when looking it up. Try again in a few minutes.\n"
-	const lookupTwo = "  AAA, BBB: yahoo didn't respond when looking them up. Try again in a few minutes.\n"
+	const lookupOne = "  AAA: yahoo didn't respond when looking it up. Wait a few minutes.\n"
+	const lookupTwo = "  AAA, BBB: yahoo didn't respond when looking them up. Wait a few minutes.\n"
 	const noISINOne = "  XYZ: yahoo doesn't identify it well enough to follow ticker changes. Remove it.\n"
 	const noISINTwo = "  QQQ, XYZ: yahoo doesn't identify them well enough to follow ticker changes. Remove them.\n"
 	cases := []struct {
@@ -259,7 +259,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFFailsWhenYahooDoesNotK
 			results: map[string]error{"AAA": failedRequest("AAA"), "XYZ": unknownSymbol("XYZ")},
 			symbols: []string{"AAA", "XYZ"},
 			want: fmt.Sprintf(header, 2) +
-				"  AAA: yahoo didn't respond when looking it up. Try again in a few minutes.\n" +
+				"  AAA: yahoo didn't respond when looking it up. Wait a few minutes.\n" +
 				"  XYZ: yahoo doesn't know this symbol. Remove it.\n" + footer,
 		},
 		{
@@ -407,7 +407,7 @@ func (test *BacktestCommandTest) TestCreateBacktestFromETFNamesEveryAmbiguousTic
 			results: map[string]error{"AAA": failedRequest("AAA"), "XYZ": unknownSymbol("XYZ")},
 			assets:  []dependency.Asset{equity("AAA", "US5555555557"), equity("XYZ", "US1111111118")},
 			want: fmt.Sprintf(header, 2) +
-				"  AAA: yahoo didn't respond when looking it up. Try again in a few minutes.\n" +
+				"  AAA: yahoo didn't respond when looking it up. Wait a few minutes.\n" +
 				oneLine + footer,
 		},
 		{

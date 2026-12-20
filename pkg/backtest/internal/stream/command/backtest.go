@@ -775,10 +775,10 @@ func memberLookupError(name string, failures []memberLookupFailure, start, end t
 	fmt.Fprintf(&b, "Couldn't load data for backtest '%s': %d symbols couldn't be used. The backtest wasn't saved.\n",
 		name, len(failures))
 	if len(failed) == 1 {
-		fmt.Fprintf(&b, "  %s: %s didn't respond when looking it up. Try again in a few minutes.\n",
+		fmt.Fprintf(&b, "  %s: %s didn't respond when looking it up. Wait a few minutes.\n",
 			failed[0], memberLookupProvider)
 	} else if len(failed) > 1 {
-		fmt.Fprintf(&b, "  %s: %s didn't respond when looking them up. Try again in a few minutes.\n",
+		fmt.Fprintf(&b, "  %s: %s didn't respond when looking them up. Wait a few minutes.\n",
 			strings.Join(failed, ", "), memberLookupProvider)
 	}
 	if len(noISIN) == 1 {
@@ -1450,6 +1450,12 @@ const providerFaultNextStep = "Try another provider with --provider, " +
 const noPriceDataNextStep = "Check the symbol and dates, or try another provider " +
 	"with --provider, then run `fbull backtest create` again."
 
+// transientDownloadNextStep is the step when a price download failed or the
+// provider took too long, and the cause isn't one of the named refusals.
+// The next create is the retry. "Try again" doesn't name it.
+const transientDownloadNextStep = "Wait a few minutes, or use another provider with --provider, " +
+	"then run `fbull backtest create` again."
+
 // noISINLead says that the asset lookup can't identify symbol, an asked
 // equity it has no ISIN for. A member lookup and a download share it.
 func noISINLead(symbol string) string {
@@ -1527,14 +1533,14 @@ func symbolDownloadMessage(name, provider, symbol string, start, end *pb.Date, e
 	default:
 		if timedOut, ok := providerTimeoutProvider(errText, symbol); ok {
 			lead = fmt.Sprintf("%s took too long to respond for %s.", timedOut, symbol)
-			next = "Try again later, or use another provider with --provider."
+			next = transientDownloadNextStep
 		} else if ambiguous, ok := ambiguousSymbolProvider(errText, symbol); ok {
 			lead = fmt.Sprintf("%s has more than one instrument for %s.", ambiguous, symbol)
 			next = "Use the exact ticker with its exchange suffix (for example VOD.L), " +
 				"or use another provider with --provider."
 		} else {
 			lead = fmt.Sprintf("the price download failed for %s.", symbol)
-			next = "Try again in a few minutes, or use another provider with --provider."
+			next = transientDownloadNextStep
 		}
 	}
 	saved, next := savedAndNext(name, next, removed)

@@ -1559,7 +1559,7 @@ func (test *BacktestCommandTest) TestDownloadFinancialDataRemovesBacktestWhenOth
 	err = command.DownloadFinancialData(context.TODO(), test.downloadMessage("test-backtest"))
 	test.Require().EqualError(err,
 		"Couldn't load data for backtest 'test-backtest': the price download failed for AAPL. The backtest wasn't saved. "+
-			"Try again in a few minutes, or use another provider with --provider.")
+			"Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again.")
 	test.Require().NotContains(err.Error(), "rpc error")
 	test.Require().NotContains(err.Error(), "Internal")
 	test.Require().NotContains(err.Error(), "asset lookup")
@@ -1735,7 +1735,7 @@ func (test *BacktestCommandTest) TestDownloadFinancialDataIgnoresAmbiguousSenten
 
 	test.Require().EqualError(err,
 		"Couldn't load data for backtest 'oef-2024q1': the price download failed for SYM. The backtest wasn't saved. "+
-			"Try again in a few minutes, or use another provider with --provider.")
+			"Wait a few minutes, or use another provider with --provider, then run `fbull backtest create` again.")
 }
 
 func (test *BacktestCommandTest) ingestMessage(name string, ziplineEngine engine.Engine) *stream.MockMessage {
