@@ -160,6 +160,11 @@ spec:
               value: {{ .Values.broker.services.start.enabled | quote }}
             - name: SERVICE_POD_MAX_RUNNING
               value: {{ include "foreverbull.servicePodMaxRunning" . | quote }}
+            {{- $pullPolicy := include "foreverbull.servicePodPullPolicy" . | trim }}
+            {{- if $pullPolicy }}
+            - name: SERVICE_POD_PULL_POLICY
+              value: {{ $pullPolicy | quote }}
+            {{- end }}
             - name: SERVICE_POD_CPU_REQUEST
               value: {{ include "foreverbull.servicePodCPURequest" . | quote }}
             - name: SERVICE_POD_MEMORY_REQUEST

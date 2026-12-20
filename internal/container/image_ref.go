@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/lhjnilsson/foreverbull/internal/environment"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -194,9 +195,17 @@ func PinnedRef(image, digest string) (string, error) {
 }
 
 // ServicePullPolicy is the pull policy for one service pod.
-// A :local tag and a pinned digest use IfNotPresent. Any other tag
-// uses Always, so a check resolves the tag that is current.
+// An empty SERVICE_POD_PULL_POLICY keeps the default: :local and a
+// pinned digest use IfNotPresent, and any other tag uses Always.
+// Always, IfNotPresent, and Never replace that for every service pod.
 func ServicePullPolicy(image string) (corev1.PullPolicy, error) {
+	override, err := environment.GetServicePodPullPolicy()
+	if err != nil {
+		return "", err
+	}
+	if override != "" {
+		return corev1.PullPolicy(override), nil
+	}
 	image = strings.TrimSpace(image)
 	if LocalTag(image) {
 		return corev1.PullIfNotPresent, nil

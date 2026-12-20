@@ -224,6 +224,25 @@ if ! grep -Fq 'broker.services.maxRunning must be a whole number from 1 to 64' <
   exit 1
 fi
 
+if grep -q 'SERVICE_POD_PULL_POLICY' "${broker_manifest}"; then
+  echo "default broker must leave SERVICE_POD_PULL_POLICY unset" >&2
+  exit 1
+fi
+pull_render="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set-string broker.services.pullPolicy=IfNotPresent)"
+if ! grep -A1 -E '^ +- name: SERVICE_POD_PULL_POLICY$' <<< "${pull_render}" | grep -q 'value: "IfNotPresent"'; then
+  echo "broker.services.pullPolicy=IfNotPresent must render SERVICE_POD_PULL_POLICY=IfNotPresent" >&2
+  exit 1
+fi
+if output="$(helm template "${RELEASE}" "${CHART}" --namespace "${NAMESPACE}" --set-string broker.services.pullPolicy=Sometimes 2>&1)"; then
+  echo "chart must refuse broker.services.pullPolicy=Sometimes" >&2
+  exit 1
+fi
+if ! grep -Fq 'broker.services.pullPolicy must be Always, IfNotPresent, or Never, got "Sometimes"' <<< "${output}"; then
+  echo "refusal of Sometimes must name the value" >&2
+  echo "${output}" >&2
+  exit 1
+fi
+
 for case in 'broker.trading.enabled=yes|broker.trading.enabled must be true or false, got "yes"' \
   'broker.services.start.enabled=yes|broker.services.start.enabled must be true or false, got "yes"' \
   'broker.services.maxRunning=0|broker.services.maxRunning must be a whole number from 1 to 64, got "0"' \

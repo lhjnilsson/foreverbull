@@ -131,6 +131,22 @@ func TestStartPullPolicy(t *testing.T) {
 	require.Equal(t, corev1.PullIfNotPresent, pinned.Spec.Containers[0].ImagePullPolicy)
 }
 
+func TestStartPullPolicyOverride(t *testing.T) {
+	t.Setenv(environment.ServicePodPullPolicy, "Never")
+	eng := testEngine(t)
+	_, err := eng.Start(context.Background(), "ghcr.io/acme/algo:v1", "worker-never")
+	require.NoError(t, err)
+	pod, err := eng.(*engine).client.CoreV1().Pods(testNamespace).Get(
+		context.Background(), "worker-never", metav1.GetOptions{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, corev1.PullNever, pod.Spec.Containers[0].ImagePullPolicy)
+
+	t.Setenv(environment.ServicePodPullPolicy, "Sometimes")
+	_, err = eng.Start(context.Background(), "ghcr.io/acme/algo:v1", "worker-bad")
+	require.EqualError(t, err, `SERVICE_POD_PULL_POLICY="Sometimes" is not a Kubernetes image pull policy; set it to Always, IfNotPresent, or Never`)
+}
+
 func TestImageDigestReadsTheServiceContainer(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("cd", 32)
 	pod := &corev1.Pod{

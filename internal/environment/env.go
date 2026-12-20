@@ -87,6 +87,12 @@ const (
 	ServicePodMaxRunningDefault = "8"
 	ServicePodMaxRunningMax     = 64
 
+	// ServicePodPullPolicy overrides the pull policy of every service pod.
+	// Empty keeps the default: a :local tag and a pinned digest use
+	// IfNotPresent, and any other tag uses Always. The only values are
+	// the Kubernetes policies Always, IfNotPresent, and Never.
+	ServicePodPullPolicy = "SERVICE_POD_PULL_POLICY"
+
 	// PodName and PodUID identify the broker Pod. Service pods take an
 	// ownerReference when both are set. Exactly one set stops NewEngine.
 	PodName = "POD_NAME"
@@ -322,6 +328,10 @@ func validate(required []string) error {
 	}
 
 	if _, err := GetServicePodMaxRunning(); err != nil {
+		errs = append(errs, err)
+	}
+
+	if _, err := GetServicePodPullPolicy(); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -710,6 +720,27 @@ func GetServicePodMaxRunning() (int, error) {
 		return 0, fmt.Errorf("%s=%d is outside 1-%d; set it to a value in that range", ServicePodMaxRunning, n, ServicePodMaxRunningMax)
 	}
 	return n, nil
+}
+
+// GetServicePodPullPolicy reads SERVICE_POD_PULL_POLICY.
+// Empty means the caller keeps its default. Always, IfNotPresent, and
+// Never are the Kubernetes policies. Any other value is an error that
+// names the variable.
+func GetServicePodPullPolicy() (string, error) {
+	raw := os.Getenv(ServicePodPullPolicy)
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if raw != "" {
+			return "", fmt.Errorf("%s=%q is not a Kubernetes image pull policy; set it to Always, IfNotPresent, or Never", ServicePodPullPolicy, raw)
+		}
+		return "", nil
+	}
+	switch trimmed {
+	case "Always", "IfNotPresent", "Never":
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("%s=%q is not a Kubernetes image pull policy; set it to Always, IfNotPresent, or Never", ServicePodPullPolicy, raw)
+	}
 }
 
 func GetTradingProfilesFile() string {

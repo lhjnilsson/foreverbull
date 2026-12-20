@@ -99,6 +99,12 @@ broker:
     # starting at once. 8 covers a check plus a few strategy runs.
     # A value outside 1-64 fails the install. A missing key stays 8.
     maxRunning: 8
+    # SERVICE_POD_PULL_POLICY. Empty keeps the default: a tag ending in
+    # :local and a pinned sha256 digest use IfNotPresent, and any other
+    # tag uses Always. Always, IfNotPresent, or Never override that for
+    # every service pod. Any other value fails the install. An air-gapped
+    # cluster that preloads images sets Never or IfNotPresent.
+    pullPolicy: ""
     # Requests and limits for every service pod the broker creates.
     # A value that is not a quantity, or a limit below its request, fails the install.
     resources:

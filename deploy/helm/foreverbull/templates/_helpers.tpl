@@ -16,6 +16,7 @@ the chart refuses it first with the value name. */}}
 {{- end }}
 {{- /* Captured so a bad maxRunning fails here and the number is not written into the manifest. */ -}}
 {{- $_ := include "foreverbull.servicePodMaxRunning" . -}}
+{{- $_ := include "foreverbull.servicePodPullPolicy" . -}}
 {{- if not (has (toString .Values.broker.logLevel) (list "debug" "info" "warning" "error")) }}
 {{- fail (printf "broker.logLevel must be debug, info, warning, or error, got %q" (toString .Values.broker.logLevel)) }}
 {{- end }}
@@ -705,6 +706,15 @@ seccompProfile:
 {{- fail (printf "broker.services.maxRunning must be a whole number from 1 to 64, got %v" $raw) -}}
 {{- end -}}
 {{- $n -}}
+{{- end -}}
+
+{{- /* SERVICE_POD_PULL_POLICY. Empty keeps the broker default. */ -}}
+{{- define "foreverbull.servicePodPullPolicy" -}}
+{{- $raw := .Values.broker.services.pullPolicy | default "" | toString | trim -}}
+{{- if and $raw (ne $raw "Always") (ne $raw "IfNotPresent") (ne $raw "Never") -}}
+{{- fail (printf "broker.services.pullPolicy must be Always, IfNotPresent, or Never, got %q" $raw) -}}
+{{- end -}}
+{{- $raw -}}
 {{- end -}}
 
 {{- define "foreverbull.servicePodCPURequest" -}}
