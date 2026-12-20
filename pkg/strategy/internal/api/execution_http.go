@@ -205,14 +205,23 @@ func (h executionRoutes) startOwned(w http.ResponseWriter, r *http.Request, name
 	h.writeStarted(r.Context(), w, name, out)
 }
 
-// writeExecutionStartError shows a fixed start sentence. Any other cause
-// stays off the response.
+// writeExecutionStartError shows a fixed start sentence. A running-pod
+// cap is 409, and a count that failed is 500, the same responses a
+// service create uses. Any other cause stays off the response.
 func writeExecutionStartError(w http.ResponseWriter, backtest, image string, err error) {
 	if errors.Is(err, stream.ErrBacktestMissing) {
 		web.NotFound(w)
 		return
 	}
 	text := err.Error()
+	switch {
+	case text == usercopy.ServicePodsUncounted(image):
+		web.ServerSentence(w, text)
+		return
+	case podsAtCapSentence(text, image):
+		web.Conflict(w, text)
+		return
+	}
 	switch text {
 	case usercopy.BacktestServiceNotStarted(backtest, image),
 		usercopy.ServiceImagePull(image),
@@ -232,6 +241,18 @@ func writeExecutionStartError(w http.ResponseWriter, backtest, image string, err
 		return
 	}
 	web.WriteError(w, err)
+}
+
+// podsAtCapSentence reports whether text is the cap sentence for image.
+// The limit is part of that sentence, and this handler does not have it,
+// so each allowed ceiling is compared.
+func podsAtCapSentence(text, image string) bool {
+	for limit := 1; limit <= environment.ServicePodMaxRunningMax; limit++ {
+		if text == usercopy.ServicePodsAtCap(image, limit) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h executionRoutes) writeStarted(ctx context.Context, w http.ResponseWriter, name string, out *stream.RunOutput) {
