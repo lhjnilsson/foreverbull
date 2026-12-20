@@ -3,6 +3,9 @@ package securitymaster
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -282,6 +285,104 @@ func TestDownTwiceAppendsASecondArchiveBatch(t *testing.T) {
 		SELECT listing_id::text FROM p2_down_execution_manifest_sid WHERE audit_id = 2`))
 }
 
+func TestP2DownArchiveRestoresWithReadmeSQL(t *testing.T) {
+	ctx, pool := securityPool(t)
+	t.Setenv(AllowP2DownEnv, "true")
+	listing := prepareListedApple(t, ctx, pool)
+	_, err := pool.Exec(ctx, `
+		INSERT INTO execution_manifest (execution_id, recorded_at, manifest_source) VALUES
+			('exec-run', '2024-01-02 00:00:00+00', 'run'),
+			('exec-backfill', '2024-06-01 00:00:00+00', 'backfill')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO execution_manifest_sid (execution_id, sid, instrument_id, listing_id) VALUES
+			('exec-run', 0, 'US0378331005', $1),
+			('exec-backfill', 1, 'US0378331005', $1)`, listing)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO execution_manifest_window (
+			execution_id, sid, kind, provider, symbol, valid_from, valid_to) VALUES
+			('exec-run', 0, 'ticker', '', 'AAPL', '2020-01-02', '2021-06-01'),
+			('exec-run', 0, 'provider', 'yahoo', 'AAPL', '2020-01-02', NULL)`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO provider_symbol (
+			instrument_id, listing_id, provider, symbol, from_date, to_date, evidence) VALUES
+			('US0378331005', $1, 'openfigi', 'BBG001S5N8V8', '2020-01-02', NULL, 'manual'),
+			('US0378331005', $1, 'saxo', '123456', '2010-01-01', NULL, 'broker'),
+			('US0378331005', $1, 'ibkr', '265598', '2010-01-01', '2024-01-01', 'broker')`, listing)
+	require.NoError(t, err)
+
+	beforeManifests := mustText(t, ctx, pool, `
+		SELECT execution_id || '|' || manifest_source || '|' || (recorded_at AT TIME ZONE 'UTC')::text
+		  FROM execution_manifest ORDER BY execution_id`)
+	beforeSids := mustText(t, ctx, pool, `
+		SELECT execution_id || '|' || sid::text || '|' || instrument_id
+		  FROM execution_manifest_sid ORDER BY execution_id, sid`)
+	beforeWindows := mustText(t, ctx, pool, `
+		SELECT execution_id || '|' || kind || '|' || provider || '|' || symbol
+		       || '|' || valid_from::text || '|' || COALESCE(valid_to::text, '')
+		  FROM execution_manifest_window ORDER BY execution_id, kind`)
+	beforeSymbols := mustText(t, ctx, pool, `
+		SELECT provider || '|' || symbol || '|' || evidence || '|' || instrument_id
+		       || '|' || from_date::text || '|' || COALESCE(to_date::text, '')
+		  FROM provider_symbol ORDER BY provider, symbol`)
+
+	require.NoError(t, Down(ctx, pool))
+	var auditID int64
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM p2_down_audit`).Scan(&auditID))
+	require.Equal(t, int64(1), auditID)
+
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+	require.NoError(t, EnsureManifestSchema(ctx, pool))
+	var restoredListing int64
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT id FROM listing WHERE instrument_id = 'US0378331005' AND market = 'US' AND currency = 'USD'`).Scan(&restoredListing))
+	require.NoError(t, execScript(ctx, pool, `
+		UPDATE p2_down_execution_manifest_sid SET listing_id = -1 WHERE audit_id = 1;
+		UPDATE p2_down_provider_symbol SET listing_id = -1 WHERE audit_id = 1`))
+
+	for _, statement := range readmeRestoreSQL(t, auditID) {
+		sql := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(statement), ";"))
+		if strings.HasPrefix(strings.ToUpper(sql), "SELECT") {
+			rows, err := pool.Query(ctx, sql)
+			require.NoError(t, err)
+			require.False(t, rows.Next())
+			require.NoError(t, rows.Err())
+			rows.Close()
+			continue
+		}
+		require.NoError(t, execScript(ctx, pool, sql))
+	}
+
+	require.Equal(t, beforeManifests, mustText(t, ctx, pool, `
+		SELECT execution_id || '|' || manifest_source || '|' || (recorded_at AT TIME ZONE 'UTC')::text
+		  FROM execution_manifest ORDER BY execution_id`))
+	require.Equal(t, beforeSids, mustText(t, ctx, pool, `
+		SELECT execution_id || '|' || sid::text || '|' || instrument_id
+		  FROM execution_manifest_sid ORDER BY execution_id, sid`))
+	require.Equal(t, beforeWindows, mustText(t, ctx, pool, `
+		SELECT execution_id || '|' || kind || '|' || provider || '|' || symbol
+		       || '|' || valid_from::text || '|' || COALESCE(valid_to::text, '')
+		  FROM execution_manifest_window ORDER BY execution_id, kind`))
+	require.Equal(t, beforeSymbols, mustText(t, ctx, pool, `
+		SELECT provider || '|' || symbol || '|' || evidence || '|' || instrument_id
+		       || '|' || from_date::text || '|' || COALESCE(to_date::text, '')
+		  FROM provider_symbol ORDER BY provider, symbol`))
+	require.Equal(t, fmt.Sprintf("%d\n%d\n", restoredListing, restoredListing), mustText(t, ctx, pool, `
+		SELECT listing_id::text FROM execution_manifest_sid ORDER BY execution_id`))
+	require.Equal(t, fmt.Sprintf("%d\n", restoredListing), mustText(t, ctx, pool, `
+		SELECT DISTINCT listing_id::text FROM provider_symbol`))
+	var stale int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM execution_manifest_sid WHERE listing_id = -1`).Scan(&stale))
+	require.Zero(t, stale)
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM provider_symbol WHERE listing_id = -1`).Scan(&stale))
+	require.Zero(t, stale)
+}
+
 type protectedBatch struct {
 	executionID string
 	source      string
@@ -363,6 +464,51 @@ func prepareListedApple(t *testing.T, ctx context.Context, pool *pgxpool.Pool) i
 	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT id FROM listing WHERE instrument_id = 'US0378331005' ORDER BY id LIMIT 1`).Scan(&listing))
 	return listing
+}
+
+// readmeRestoreSQL returns the SQL blocks under "To copy one batch back"
+// in README.md, with <audit_id> replaced by the batch being restored.
+func readmeRestoreSQL(t *testing.T, auditID int64) []string {
+	t.Helper()
+	dir, err := os.Getwd()
+	require.NoError(t, err)
+	var readme string
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			readme = filepath.Join(dir, "README.md")
+			break
+		}
+		parent := filepath.Dir(dir)
+		require.NotEqual(t, dir, parent)
+		dir = parent
+	}
+	body, err := os.ReadFile(readme)
+	require.NoError(t, err)
+	text := string(body)
+	marker := "To copy one batch back"
+	start := strings.Index(text, marker)
+	require.NotEqual(t, -1, start)
+	section := text[start:]
+	if end := strings.Index(section, "\n## "); end >= 0 {
+		section = section[:end]
+	}
+	id := strconv.FormatInt(auditID, 10)
+	var blocks []string
+	for {
+		open := strings.Index(section, "```sql\n")
+		if open < 0 {
+			break
+		}
+		section = section[open+len("```sql\n"):]
+		close := strings.Index(section, "```")
+		require.NotEqual(t, -1, close)
+		block := strings.TrimSpace(section[:close])
+		require.Contains(t, block, "<audit_id>")
+		blocks = append(blocks, strings.ReplaceAll(block, "<audit_id>", id))
+		section = section[close+3:]
+	}
+	require.Len(t, blocks, 5)
+	return blocks
 }
 
 func dumpProtected(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
