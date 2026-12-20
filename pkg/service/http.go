@@ -83,7 +83,21 @@ type serviceCreateBody struct {
 	Image string `json:"image"`
 }
 
+// create stores the image and queues a start. The account is checked
+// before the body, the same way a refresh or a stop is, so a direct
+// mount does not parse, validate, or count pods for a caller who
+// cannot create.
 func (h serviceRoutes) create(w http.ResponseWriter, r *http.Request) {
+	if environment.GetAuthEnabled() {
+		account, ok := h.account(w, r)
+		if !ok {
+			return
+		}
+		if err := auth.MayCreate(account); err != nil {
+			auth.WriteHTTP(w, err)
+			return
+		}
+	}
 	var body serviceCreateBody
 	if err := web.ReadJSON(r, &body); err != nil {
 		web.BadRequest(w)

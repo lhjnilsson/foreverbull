@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/lhjnilsson/foreverbull/internal/auth"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	pb "github.com/lhjnilsson/foreverbull/pkg/pb/service"
@@ -15,11 +16,13 @@ import (
 )
 
 type fakePods struct {
-	n   int
-	err error
+	n     int
+	err   error
+	calls int
 }
 
 func (f *fakePods) CountRunning(context.Context) (int, error) {
+	f.calls++
 	if f.err != nil {
 		return 0, f.err
 	}
@@ -140,4 +143,89 @@ func TestCreateRejectsAnInvalidPodCap(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
 	require.Equal(t, sentenceBody(t, usercopy.ServicePodCapInvalid("ghcr.io/acme/algo:local", environment.ServicePodMaxRunningMax)), rec.Body.String())
 	require.Empty(t, fake.created)
+}
+
+func TestCreateRejectsAnUnauthenticatedRequestBeforeItReads(t *testing.T) {
+	t.Setenv(environment.AuthEnabled, "true")
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	t.Setenv(environment.ServicePodMaxRunning, "1")
+
+	serve := func(t *testing.T, body string) (*fakeServices, *fakePods, *httptest.ResponseRecorder) {
+		t.Helper()
+		fake := &fakeServices{}
+		pods := &fakePods{n: 1}
+		mux := http.NewServeMux()
+		service.RegisterHTTPWithPods(mux, fake, nil, &recordingPublisher{}, pods)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, jsonRequest(http.MethodPost, "/api/services", body))
+		return fake, pods, rec
+	}
+
+	t.Run("malformed body", func(t *testing.T) {
+		fake, pods, rec := serve(t, `{`)
+
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.JSONEq(t, `{"error":"unauthorized"}`, rec.Body.String())
+		require.Empty(t, fake.created)
+		require.Equal(t, 0, pods.calls)
+	})
+
+	t.Run("invalid image", func(t *testing.T) {
+		fake, pods, rec := serve(t, `{"image":"not an image"}`)
+
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.JSONEq(t, `{"error":"unauthorized"}`, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), usercopy.ServiceImageInvalid())
+		require.Empty(t, fake.created)
+		require.Equal(t, 0, pods.calls)
+	})
+
+	t.Run("pods already at the cap", func(t *testing.T) {
+		fake, pods, rec := serve(t, `{"image":"ghcr.io/acme/algo:local"}`)
+
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.JSONEq(t, `{"error":"unauthorized"}`, rec.Body.String())
+		require.NotContains(t, rec.Body.String(), usercopy.ServicePodsAtCap("ghcr.io/acme/algo:local", 1))
+		require.Empty(t, fake.created)
+		require.Equal(t, 0, pods.calls)
+	})
+}
+
+func TestCreateStillAdmitsAfterTheAccountIsAllowed(t *testing.T) {
+	t.Setenv(environment.AuthEnabled, "true")
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	t.Setenv(environment.ServicePodMaxRunning, "1")
+	fake := &fakeServices{}
+	pods := &fakePods{n: 1}
+	mux := http.NewServeMux()
+	service.RegisterHTTPWithPods(mux, fake, nil, &recordingPublisher{}, pods)
+	req := jsonRequest(http.MethodPost, "/api/services", `{"image":"ghcr.io/acme/algo:local"}`)
+	req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "acct-1", Role: auth.RoleEditor}))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusConflict, rec.Code)
+	require.Equal(t, sentenceBody(t, usercopy.ServicePodsAtCap("ghcr.io/acme/algo:local", 1)), rec.Body.String())
+	require.Empty(t, fake.created)
+	require.Equal(t, 1, pods.calls)
+}
+
+func TestCreateRefusesAViewerBeforeItReads(t *testing.T) {
+	t.Setenv(environment.AuthEnabled, "true")
+	t.Setenv(environment.ServicesStartEnabled, "true")
+	t.Setenv(environment.ServicePodMaxRunning, "1")
+	fake := &fakeServices{}
+	pods := &fakePods{n: 1}
+	mux := http.NewServeMux()
+	service.RegisterHTTPWithPods(mux, fake, nil, &recordingPublisher{}, pods)
+	req := jsonRequest(http.MethodPost, "/api/services", `{"image":"not an image"}`)
+	req = req.WithContext(auth.WithAccount(req.Context(), auth.Account{ID: "viewer-1", Role: auth.RoleViewer}))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.JSONEq(t, `{"error":"forbidden"}`, rec.Body.String())
+	require.NotContains(t, rec.Body.String(), usercopy.ServiceImageInvalid())
+	require.Empty(t, fake.created)
+	require.Equal(t, 0, pods.calls)
 }
