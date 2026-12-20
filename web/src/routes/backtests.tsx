@@ -538,14 +538,14 @@ function CreateBacktest({ onDone, onCreated }: { onDone: () => void; onCreated: 
     if (pending || !ok) return;
     setError("");
     setPending(true);
+    // The server refuses a create that omits the provider.
     const body: { name: string; start: string; end: string; provider: string; autoCloseOnUniverseDrop: boolean } = {
       name: f.name.trim(),
       start: f.start,
       end: f.end,
+      provider: f.provider,
       autoCloseOnUniverseDrop: f.closeOnDrop,
     };
-    // The server refuses a create that omits the provider.
-    body.provider = f.provider;
     const result = await postJson("/api/backtests", body);
     setPending(false);
     if (!result.ok) {
