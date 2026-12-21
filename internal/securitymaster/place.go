@@ -84,7 +84,9 @@ var nonUSExchMIC = map[string]string{
 }
 
 // PlaceExchCodes maps OpenFIGI exchCodes to one listing.
-// No mapped code is ErrNoExchange. More than one country is ErrAmbiguous.
+// An exchCode with no mapping fails the whole set, including when
+// another code maps. No mapped code is ErrNoExchange. More than one
+// country is ErrAmbiguous. The first MIC for that country is kept.
 func PlaceExchCodes(ctx context.Context, conn postgres.Query, codes []string) (ExchangePlace, error) {
 	seen := map[string]ExchangePlace{}
 	var order []string
