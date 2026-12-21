@@ -36,6 +36,13 @@ type Charts interface {
 	Chart(ctx context.Context, symbol string) (ChartMeta, error)
 }
 
+// closesBatch reads every date from one chart. ScreenHoldings uses it so a
+// cold create does not ask once per holdings date. The dates are the ones
+// that are not already fresh.
+type closesBatch interface {
+	ClosesOn(ctx context.Context, symbol string, dates []time.Time) ([]float64, error)
+}
+
 // Screen is the create-time check. A disagreement is the sentence the
 // user sees. An accepted file ticker is stored, with its listing date,
 // so a later run can name the instrument. The observation is stored too.
@@ -116,7 +123,9 @@ func (s *Screen) CurrentTicker(ctx context.Context, isin string) (string, error)
 
 // ScreenHoldings resolves every ISIN in one batched lookup, then reads one
 // Yahoo chart per current ticker. The file ticker is not sent to Yahoo.
-// The listing date is not checked: the dated ISIN is the evidence.
+// The listing date is not checked: the dated ISIN is the evidence. A
+// rename reads one more chart per ticker, covering every as-of that is
+// not already fresh, instead of one chart per date.
 func (s *Screen) ScreenHoldings(ctx context.Context, backtest string, lines []usercopy.HoldingLine) error {
 	if len(lines) == 0 {
 		return nil
@@ -257,6 +266,9 @@ func (s *Screen) splitAdjusted(ctx context.Context, symbol string, points []user
 	if len(points) == 0 {
 		return nil, nil
 	}
+	if batch, ok := s.charts.(closesBatch); ok {
+		return s.splitAdjustedOneChart(ctx, symbol, points, batch)
+	}
 	out := make([]linkPrice, 0, len(points))
 	for _, point := range points {
 		close, err := s.closeOn(ctx, symbol, point.AsOf)
@@ -266,6 +278,102 @@ func (s *Screen) splitAdjusted(ctx context.Context, symbol string, points []user
 		out = append(out, linkPrice{Unit: point.Unit, Close: close})
 	}
 	return out, nil
+}
+
+// splitAdjustedOneChart fetches the dates that are not already fresh in one
+// chart, then stores a close only when every one of those dates was read.
+// A chart that misses a date, or that cannot be read, stores nothing from
+// that fetch. A 429 or an unreachable chart still uses a stale close, and
+// only when every date being fetched has one.
+func (s *Screen) splitAdjustedOneChart(ctx context.Context, symbol string, points []usercopy.PriceOn, batch closesBatch) ([]linkPrice, error) {
+	closes := make([]float64, len(points))
+	needed := make([]int, 0, len(points))
+	stales := make(map[int]cachedClose)
+	for i, point := range points {
+		cached, err := s.readCachedClose(ctx, symbol, point.AsOf)
+		if err != nil {
+			return nil, closeMiss{asOf: point.AsOf, err: err}
+		}
+		if cached.fresh {
+			closes[i] = cached.value
+			continue
+		}
+		if cached.stale {
+			stales[i] = cached
+		}
+		needed = append(needed, i)
+	}
+	if len(needed) == 0 {
+		return linkPrices(points, closes), nil
+	}
+	dates := make([]time.Time, len(needed))
+	for n, i := range needed {
+		dates[n] = points[i].AsOf
+	}
+	fetched, err := batch.ClosesOn(ctx, symbol, dates)
+	if err != nil {
+		return s.closesFromStale(symbol, points, closes, needed, stales, err)
+	}
+	if len(fetched) != len(needed) {
+		err = fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
+		return nil, closeMiss{asOf: points[needed[0]].AsOf, err: err}
+	}
+	for n, i := range needed {
+		closes[i] = fetched[n]
+		if err := s.writeClose(ctx, symbol, points[i].AsOf, fetched[n]); err != nil {
+			return nil, closeMiss{asOf: points[i].AsOf, err: err}
+		}
+	}
+	return linkPrices(points, closes), nil
+}
+
+func linkPrices(points []usercopy.PriceOn, closes []float64) []linkPrice {
+	out := make([]linkPrice, len(points))
+	for i, point := range points {
+		out[i] = linkPrice{Unit: point.Unit, Close: closes[i]}
+	}
+	return out
+}
+
+func (s *Screen) closesFromStale(symbol string, points []usercopy.PriceOn, closes []float64, needed []int, stales map[int]cachedClose, err error) ([]linkPrice, error) {
+	s.noteMissingCloses(symbol, err)
+	if closeStaleOK(err) {
+		for _, i := range needed {
+			stale, ok := stales[i]
+			if !ok {
+				return nil, closeMiss{asOf: points[i].AsOf, err: err}
+			}
+			s.logStaleClose(symbol, points[i].AsOf, stale.at, err)
+			closes[i] = stale.value
+		}
+		return linkPrices(points, closes), nil
+	}
+	return nil, closeMissFor(points, needed, err)
+}
+
+func closeMissFor(points []usercopy.PriceOn, needed []int, err error) closeMiss {
+	asOf := points[needed[0]].AsOf
+	var missing *marketdata.NoCloseError
+	if errors.As(err, &missing) && len(missing.Days) > 0 {
+		asOf = missing.Days[0]
+	}
+	return closeMiss{asOf: asOf, err: err}
+}
+
+// noteMissingCloses logs every date a chart missed. The sentence names the
+// oldest; the log keeps the rest.
+func (s *Screen) noteMissingCloses(symbol string, err error) {
+	var missing *marketdata.NoCloseError
+	if !errors.As(err, &missing) || len(missing.Days) < 2 {
+		return
+	}
+	dates := make([]string, len(missing.Days))
+	for i, day := range missing.Days {
+		dates[i] = day.UTC().Format(time.DateOnly)
+	}
+	s.log.info().Str("symbol", strings.ToUpper(strings.TrimSpace(symbol))).
+		Strs("as_of", dates).
+		Msg("yahoo chart has no close within the lookback for these holdings dates")
 }
 
 // closeMiss is a CloseOn failure for one holdings as-of.
@@ -302,65 +410,88 @@ func closeKey(symbol string, on time.Time) string {
 	return strings.ToUpper(strings.TrimSpace(symbol)) + "|" + on.UTC().Format(time.DateOnly)
 }
 
+// cachedClose is a stored split-adjusted close. fresh is inside the
+// chart TTL. stale is older, and is used only when Yahoo is unreachable
+// or answers 429.
+type cachedClose struct {
+	value float64
+	at    time.Time
+	fresh bool
+	stale bool
+}
+
 func (s *Screen) closeOn(ctx context.Context, symbol string, on time.Time) (float64, error) {
-	key := closeKey(symbol, on)
-	var stale float64
-	var staleAt time.Time
-	var haveStale bool
-	if s.resolver != nil && s.resolver.store != nil {
-		obs, ok, err := s.resolver.store.NewestOK(ctx, chartResolver, key)
-		if err != nil {
-			return 0, err
-		}
-		if ok {
-			var row storedClose
-			if err := json.Unmarshal(obs.Response, &row); err == nil && row.Close > 0 && row.AsOf == on.UTC().Format(time.DateOnly) {
-				if s.resolver.fresh(obs.FetchedAt) {
-					return row.Close, nil
-				}
-				stale, staleAt, haveStale = row.Close, obs.FetchedAt, true
-			}
-		}
+	cached, err := s.readCachedClose(ctx, symbol, on)
+	if err != nil {
+		return 0, err
 	}
+	if cached.fresh {
+		return cached.value, nil
+	}
+	got, err := s.fetchOneClose(ctx, symbol, on)
+	if err != nil {
+		if cached.stale && closeStaleOK(err) {
+			s.logStaleClose(symbol, on, cached.at, err)
+			return cached.value, nil
+		}
+		return 0, err
+	}
+	if err := s.writeClose(ctx, symbol, on, got); err != nil {
+		return 0, err
+	}
+	return got, nil
+}
+
+func (s *Screen) fetchOneClose(ctx context.Context, symbol string, on time.Time) (float64, error) {
 	dated, ok := s.charts.(interface {
 		CloseOn(context.Context, string, time.Time) (float64, error)
 	})
 	if !ok {
-		err := fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
-		if haveStale && closeStaleOK(err) {
-			s.logStaleClose(symbol, on, staleAt, err)
-			return stale, nil
-		}
-		return 0, err
+		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", symbol)
 	}
-	got, err := dated.CloseOn(ctx, symbol, on)
+	return dated.CloseOn(ctx, symbol, on)
+}
+
+func (s *Screen) readCachedClose(ctx context.Context, symbol string, on time.Time) (cachedClose, error) {
+	if s.resolver == nil || s.resolver.store == nil {
+		return cachedClose{}, nil
+	}
+	obs, ok, err := s.resolver.store.NewestOK(ctx, chartResolver, closeKey(symbol, on))
+	if err != nil || !ok {
+		return cachedClose{}, err
+	}
+	var row storedClose
+	if err := json.Unmarshal(obs.Response, &row); err != nil || row.Close <= 0 || row.AsOf != on.UTC().Format(time.DateOnly) {
+		return cachedClose{}, nil
+	}
+	if s.resolver.fresh(obs.FetchedAt) {
+		return cachedClose{value: row.Close, at: obs.FetchedAt, fresh: true}, nil
+	}
+	return cachedClose{value: row.Close, at: obs.FetchedAt, stale: true}, nil
+}
+
+func (s *Screen) writeClose(ctx context.Context, symbol string, on time.Time, close float64) error {
+	if s.resolver == nil || s.resolver.store == nil {
+		return nil
+	}
+	body, err := json.Marshal(storedClose{Close: close, AsOf: on.UTC().Format(time.DateOnly)})
 	if err != nil {
-		if haveStale && closeStaleOK(err) {
-			s.logStaleClose(symbol, on, staleAt, err)
-			return stale, nil
-		}
-		return 0, err
+		return err
 	}
-	if s.resolver != nil && s.resolver.store != nil {
-		body, err := json.Marshal(storedClose{Close: got, AsOf: on.UTC().Format(time.DateOnly)})
-		if err != nil {
-			return 0, err
-		}
-		request, err := json.Marshal(map[string]string{"symbol": strings.ToUpper(strings.TrimSpace(symbol)), "as_of": on.UTC().Format(time.DateOnly)})
-		if err != nil {
-			return 0, err
-		}
-		if err := s.resolver.store.Insert(ctx, chartResolver, Observation{
-			RequestKey: key,
-			Request:    request,
-			Status:     "ok",
-			Response:   body,
-			FetchedAt:  s.resolver.clock().UTC(),
-		}); err != nil {
-			return 0, err
-		}
+	request, err := json.Marshal(map[string]string{
+		"symbol": strings.ToUpper(strings.TrimSpace(symbol)),
+		"as_of":  on.UTC().Format(time.DateOnly),
+	})
+	if err != nil {
+		return err
 	}
-	return got, nil
+	return s.resolver.store.Insert(ctx, chartResolver, Observation{
+		RequestKey: closeKey(symbol, on),
+		Request:    request,
+		Status:     "ok",
+		Response:   body,
+		FetchedAt:  s.resolver.clock().UTC(),
+	})
 }
 
 // closeStaleOK is a 429 or Yahoo being unreachable. A chart that has no

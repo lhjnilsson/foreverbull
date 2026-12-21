@@ -148,6 +148,10 @@ func (c liveCharts) CloseOn(ctx context.Context, symbol string, on time.Time) (f
 	return c.client.CloseOn(ctx, symbol, on)
 }
 
+func (c liveCharts) ClosesOn(ctx context.Context, symbol string, dates []time.Time) ([]float64, error) {
+	return c.client.ClosesOn(ctx, symbol, dates)
+}
+
 func TestRenameWithADifferentShareClassStaysANameMiss(t *testing.T) {
 	t.Parallel()
 	screen := recordedScreen(t, recordedHolding{
