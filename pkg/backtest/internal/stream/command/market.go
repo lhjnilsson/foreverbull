@@ -17,33 +17,84 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/universe"
 )
 
+// placeUnknownExchanges asks OpenFIGI where a holding is listed when the
+// exchange name is not in the map. A placer that batches sends at most
+// the documented job cap per request, 10 without a key and 100 with one.
+// The same ISIN is asked once. The first failure, in snapshot order, is
+// the error create returns.
 func placeUnknownExchanges(ctx context.Context, name, etf string, snaps []universe.Snapshot) error {
-	placer := securitymaster.CurrentExchangePlacer()
+	var order [][2]int
+	seen := map[string]struct{}{}
+	var isins []string
 	for i := range snaps {
 		for j := range snaps[i].Holdings {
 			holding := &snaps[i].Holdings[j]
 			if !holding.NeedsPlace {
 				continue
 			}
-			if placer == nil {
-				return unknownExchange(etf, snaps[i].AsOf, holding)
+			if _, ok := seen[holding.ISIN]; !ok {
+				seen[holding.ISIN] = struct{}{}
+				isins = append(isins, holding.ISIN)
 			}
-			place, err := placer.Place(ctx, holding.ISIN)
-			switch {
-			case err == nil:
-				holding.MIC = place.MIC
-				holding.Currency = place.Currency
-				holding.NeedsPlace = false
-			case errors.Is(err, securitymaster.ErrUnmatched), errors.Is(err, securitymaster.ErrAmbiguous), errors.Is(err, securitymaster.ErrNoExchange):
-				return unknownExchange(etf, snaps[i].AsOf, holding)
-			case errors.Is(err, securitymaster.ErrUnreachable):
-				return errors.New(usercopy.IdentityUnreachable(name, holding.Symbol))
-			default:
-				return err
-			}
+			order = append(order, [2]int{i, j})
 		}
 	}
+	if len(order) == 0 {
+		return nil
+	}
+	placer := securitymaster.CurrentExchangePlacer()
+	if placer == nil {
+		holding := &snaps[order[0][0]].Holdings[order[0][1]]
+		return unknownExchange(etf, snaps[order[0][0]].AsOf, holding)
+	}
+	placed, err := placeHoldings(ctx, placer, isins)
+	if err != nil {
+		return err
+	}
+	byISIN := make(map[string]securitymaster.Placed, len(placed))
+	for _, item := range placed {
+		byISIN[item.ISIN] = item
+	}
+	for _, idx := range order {
+		holding := &snaps[idx[0]].Holdings[idx[1]]
+		item, ok := byISIN[holding.ISIN]
+		if !ok {
+			return errors.New("openfigi mapping returned no result")
+		}
+		if item.Err != nil {
+			return placeFailure(name, etf, snaps[idx[0]].AsOf, holding, item.Err)
+		}
+		holding.MIC = item.Place.MIC
+		holding.Currency = item.Place.Currency
+		holding.NeedsPlace = false
+	}
 	return nil
+}
+
+func placeHoldings(ctx context.Context, placer securitymaster.ExchangePlacer, isins []string) ([]securitymaster.Placed, error) {
+	if batch, ok := placer.(securitymaster.BatchPlacer); ok {
+		return batch.PlaceMany(ctx, isins)
+	}
+	out := make([]securitymaster.Placed, 0, len(isins))
+	for _, isin := range isins {
+		place, err := placer.Place(ctx, isin)
+		out = append(out, securitymaster.Placed{ISIN: isin, Place: place, Err: err})
+		if err != nil {
+			return out, nil
+		}
+	}
+	return out, nil
+}
+
+func placeFailure(name, etf string, asOf time.Time, holding *universe.Holding, err error) error {
+	switch {
+	case errors.Is(err, securitymaster.ErrUnmatched), errors.Is(err, securitymaster.ErrAmbiguous), errors.Is(err, securitymaster.ErrNoExchange):
+		return unknownExchange(etf, asOf, holding)
+	case errors.Is(err, securitymaster.ErrUnreachable):
+		return errors.New(usercopy.IdentityUnreachable(name, holding.Symbol))
+	default:
+		return err
+	}
 }
 
 func unknownExchange(etf string, asOf time.Time, holding *universe.Holding) error {

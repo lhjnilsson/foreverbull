@@ -28,6 +28,19 @@ type ExchangePlacer interface {
 	Place(ctx context.Context, isin string) (ExchangePlace, error)
 }
 
+// Placed is one ISIN from a batched placement.
+type Placed struct {
+	ISIN  string
+	Place ExchangePlace
+	Err   error
+}
+
+// BatchPlacer places many ISINs in OpenFIGI-sized requests.
+// placeUnknownExchanges uses it when the placer implements it.
+type BatchPlacer interface {
+	PlaceMany(ctx context.Context, isins []string) ([]Placed, error)
+}
+
 var (
 	placeMu       sync.RWMutex
 	currentPlacer ExchangePlacer

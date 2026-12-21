@@ -44,6 +44,9 @@ var Module = fx.Options( //nolint: gochecknoglobals
 				return nil, nil, fmt.Errorf("failed to create Yahoo client: %w", err)
 			}
 			key := environment.GetOpenFIGIAPIKey()
+			// OpenFIGI allows 25 mapping requests a minute without a key
+			// and 250 with one. Each batch waits for one turn. The job
+			// cap is the client's batch size, 10 or 100.
 			interval := time.Minute / 25
 			if key != "" {
 				interval = 6 * time.Second / 25
@@ -240,6 +243,49 @@ type exchangePlacer struct {
 
 func (p exchangePlacer) Place(ctx context.Context, isin string) (securitymaster.ExchangePlace, error) {
 	rows, err := p.client.MapISINMarkets(ctx, isin)
+	return p.placeRows(ctx, rows, err)
+}
+
+// PlaceMany posts ISINs in OpenFIGI-sized requests. A batch that cannot
+// place an ISIN is not followed by another request: the caller stops at
+// the first failure, in the order it asked.
+func (p exchangePlacer) PlaceMany(ctx context.Context, isins []string) ([]securitymaster.Placed, error) {
+	if p.client == nil {
+		return nil, errors.New("openfigi client is not configured")
+	}
+	if len(isins) == 0 {
+		return nil, errors.New("openfigi mapping has no jobs")
+	}
+	size := p.client.BatchSize()
+	out := make([]securitymaster.Placed, 0, len(isins))
+	for start := 0; start < len(isins); start += size {
+		end := start + size
+		if end > len(isins) {
+			end = len(isins)
+		}
+		hits, err := p.client.MapISINsMarkets(ctx, isins[start:end])
+		if err != nil {
+			return nil, err
+		}
+		if len(hits) != end-start {
+			return nil, errors.New("openfigi mapping returned no result")
+		}
+		failed := false
+		for _, hit := range hits {
+			place, placeErr := p.placeRows(ctx, hit.Rows, hit.Err)
+			out = append(out, securitymaster.Placed{ISIN: hit.ISIN, Place: place, Err: placeErr})
+			if placeErr != nil {
+				failed = true
+			}
+		}
+		if failed {
+			return out, nil
+		}
+	}
+	return out, nil
+}
+
+func (p exchangePlacer) placeRows(ctx context.Context, rows []openfigi.Row, err error) (securitymaster.ExchangePlace, error) {
 	if errors.Is(err, openfigi.ErrNoMatch) {
 		return securitymaster.ExchangePlace{}, securitymaster.ErrUnmatched
 	}
