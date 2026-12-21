@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -482,46 +483,145 @@ func (y *YahooClient) ChartIdentity(ctx context.Context, symbol string) (quoteTy
 	return chartIdentity(asked, body)
 }
 
-// CloseOn is the last close on or before on, looking back at most five
-// sessions, multiplied by the Yahoo split ratios dated after on. The
-// close field is the one compared. adjclose is never read. A chart that
-// cannot be read, or that has no close in that lookback, is an error.
+// closeChartLookbackDays is how far before the earliest as-of the chart
+// request starts. The close check uses the last five sessions, and fourteen
+// calendar days still covers a weekend and a holiday.
+const closeChartLookbackDays = 14
+
+// chartCloseBodyLimit is the most bytes of one close chart that are parsed.
+// A longer body is refused unread past this, so a cut-off chart cannot
+// supply a close or a split.
+const chartCloseBodyLimit = 8 << 20
+
+// CloseOn is ClosesOn for one date.
 func (y *YahooClient) CloseOn(ctx context.Context, symbol string, on time.Time) (float64, error) {
-	chartURL := y.chartURL
-	if chartURL == "" {
-		chartURL = defaultYahooChartURL
+	closes, err := y.ClosesOn(ctx, symbol, []time.Time{on})
+	if err != nil {
+		return 0, err
+	}
+	if len(closes) != 1 {
+		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", strings.ToUpper(strings.TrimSpace(symbol)))
+	}
+	return closes[0], nil
+}
+
+// ClosesOn is the split-adjusted close of each date, from one chart. The
+// request starts closeChartLookbackDays before the earliest date and ends
+// the day after now. The end stays on today because Yahoo's close is already
+// adjusted for every split through today; stopping at the last date would
+// drop those splits. dates come back in the order given. An empty dates
+// asks for nothing. A date that cannot be read fails the call and returns
+// no closes.
+func (y *YahooClient) ClosesOn(ctx context.Context, symbol string, dates []time.Time) ([]float64, error) {
+	if len(dates) == 0 {
+		return nil, nil
 	}
 	asked := strings.ToUpper(strings.TrimSpace(symbol))
 	ticker, err := y.yahooTicker(symbol)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	asOf := time.Date(on.Year(), on.Month(), on.Day(), 0, 0, 0, 0, time.UTC)
+	earliest := closeAsOf(dates[0])
+	for _, date := range dates[1:] {
+		asOf := closeAsOf(date)
+		if asOf.Before(earliest) {
+			earliest = asOf
+		}
+	}
+	start := earliest.AddDate(0, 0, -closeChartLookbackDays)
+	body, err := y.fetchCloseChart(ctx, asked, ticker, start, y.closeChartEnd())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]float64, len(dates))
+	var missing []time.Time
+	seen := make(map[string]struct{})
+	for i, date := range dates {
+		asOf := closeAsOf(date)
+		got, err := ComparableClose(asked, asOf, body)
+		if err != nil {
+			var noClose *NoCloseError
+			if !errors.As(err, &noClose) {
+				return nil, err
+			}
+			key := asOf.Format(time.DateOnly)
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				missing = append(missing, asOf)
+			}
+			continue
+		}
+		out[i] = got
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	sort.Slice(missing, func(i, j int) bool { return missing[i].Before(missing[j]) })
+	return nil, &NoCloseError{Symbol: asked, Days: missing}
+}
+
+func closeAsOf(on time.Time) time.Time {
+	return time.Date(on.Year(), on.Month(), on.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func (y *YahooClient) closeChartEnd() time.Time {
 	end := time.Now().UTC().AddDate(0, 0, 1)
-	if y.now != nil {
+	if y != nil && y.now != nil {
 		end = y.now().UTC().AddDate(0, 0, 1)
 	}
-	start := asOf.AddDate(0, 0, -14)
+	return end
+}
+
+func (y *YahooClient) fetchCloseChart(ctx context.Context, asked, ticker string, start, end time.Time) ([]byte, error) {
+	chartURL := y.chartURL
+	if chartURL == "" {
+		chartURL = defaultYahooChartURL
+	}
 	raw := fmt.Sprintf("%s%s?interval=1d&events=split&period1=%d&period2=%d",
 		chartURL, url.PathEscape(ticker), start.Unix(), end.Unix())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
+		return nil, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
 	}
 	req.Header.Add("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	resp, err := y.client().Do(req)
 	if err != nil {
-		return 0, lookupTransport("chart", asked, ctx, err)
+		return nil, lookupTransport("chart", asked, ctx, err)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(chartCloseBodyLimit)+1))
 	if err != nil {
-		return 0, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
+		return nil, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
 	}
+	// A 429 or a 5xx is that status even when the body is past the limit.
+	// The status is what a stored close is allowed to stand in for.
 	if resp.StatusCode != http.StatusOK {
-		return 0, lookupStatus("chart", asked, resp.StatusCode, resp.Status)
+		return nil, lookupStatus("chart", asked, resp.StatusCode, resp.Status)
 	}
-	return ComparableClose(asked, asOf, body)
+	if len(body) > chartCloseBodyLimit {
+		log.Warn().Str("symbol", asked).Int("limit", chartCloseBodyLimit).
+			Msg("yahoo chart is larger than the read limit")
+		return nil, fmt.Errorf("yahoo chart for %s couldn't be read", asked)
+	}
+	return body, nil
+}
+
+// NoCloseError is a chart with no usable close on or before one or more
+// dates. Days are those dates, oldest first, with no duplicates.
+type NoCloseError struct {
+	Symbol string
+	Days   []time.Time
+}
+
+func (e *NoCloseError) Error() string {
+	if e == nil || len(e.Days) == 0 {
+		return "yahoo chart has no close"
+	}
+	parts := make([]string, len(e.Days))
+	for i, day := range e.Days {
+		parts[i] = day.UTC().Format(time.DateOnly)
+	}
+	return fmt.Sprintf("yahoo chart for %s has no close on or before %s", e.Symbol, strings.Join(parts, ", "))
 }
 
 // ComparableClose is CloseOn's parser. It multiplies the session close by
@@ -557,7 +657,7 @@ func ComparableClose(symbol string, asOf time.Time, body []byte) (float64, error
 		sessions = append(sessions, row)
 	}
 	if len(sessions) == 0 {
-		return 0, fmt.Errorf("yahoo chart for %s has no close on or before %s", symbol, day.Format(time.DateOnly))
+		return 0, &NoCloseError{Symbol: symbol, Days: []time.Time{day}}
 	}
 	from := 0
 	if len(sessions) > 5 {
@@ -573,7 +673,7 @@ func ComparableClose(symbol string, asOf time.Time, body []byte) (float64, error
 		}
 	}
 	if !found {
-		return 0, fmt.Errorf("yahoo chart for %s has no close on or before %s", symbol, day.Format(time.DateOnly))
+		return 0, &NoCloseError{Symbol: symbol, Days: []time.Time{day}}
 	}
 	factor := 1.0
 	for _, split := range result.Events.Splits {

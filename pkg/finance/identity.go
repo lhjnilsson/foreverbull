@@ -117,6 +117,11 @@ func (q yahooQuotes) CloseOn(ctx context.Context, symbol string, on time.Time) (
 	return q.client.CloseOn(ctx, symbol, on)
 }
 
+// ClosesOn is one chart for every holdings date of symbol.
+func (q yahooQuotes) ClosesOn(ctx context.Context, symbol string, dates []time.Time) ([]float64, error) {
+	return q.client.ClosesOn(ctx, symbol, dates)
+}
+
 // ParseChartIdentity reads the type, the long name, and the listing date
 // from one Yahoo chart body, using the same parser as ChartIdentity.
 func ParseChartIdentity(symbol string, body []byte) (quoteType, name string, listed time.Time, err error) {
