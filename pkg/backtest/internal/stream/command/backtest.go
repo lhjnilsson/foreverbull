@@ -214,18 +214,16 @@ func CreateBacktestFromETF(ctx context.Context, msg stream.Message) error {
 		return errors.New("error casting marketdata client")
 	}
 
-	// The share-class write looks the instrument up by ISIN. Store the
-	// instrument rows first, so an ISIN that was not in an earlier
-	// backtest has a row. Aliases stay until the ticker lookup succeeds.
-	if err := persistInstrumentRows(ctx, db, snapshots, result); err != nil {
-		return err
-	}
+	// OpenFIGI and the map status run before any instrument insert, so a
+	// refusal keeps that status and does not leave a new instrument row.
+	// The insert and the FIGI rows then share one transaction. Aliases
+	// stay until the ticker lookup succeeds.
 	isins := universeISINs(snapshots, benchmarkISIN(ctx, db, benchmark))
 	mapper := securitymaster.CurrentMapper()
 	if mapper == nil {
 		return errors.New("isin mapper is missing")
 	}
-	if err := securitymaster.ResolveForCreate(ctx, db, mapper, command.BacktestName, isins); err != nil {
+	if err := storeInstrumentsAndResolve(ctx, db, snapshots, result, command.BacktestName, isins, mapper); err != nil {
 		return err
 	}
 	if err := securitymaster.RefuseUnusable(ctx, db, command.BacktestName, isins); err != nil {
@@ -873,13 +871,48 @@ func intervalOverlapsPeriod(from time.Time, to *time.Time, start, end time.Time)
 	return dateOnly(*to).After(start)
 }
 
-func persistInstrumentRows(ctx context.Context, db *pgxpool.Pool, snaps []universe.Snapshot, result universe.Result) error {
+func persistInstrumentRows(ctx context.Context, conn postgres.Query, snaps []universe.Snapshot, result universe.Result) error {
 	names := instrumentNames(snaps)
-	instruments := repository.Instrument{Conn: db}
+	instruments := repository.Instrument{Conn: conn}
 	for _, member := range result.Members {
 		if err := instruments.Upsert(ctx, member.ISIN, names[member.ISIN]); err != nil {
 			return fmt.Errorf("error storing instrument %s: %w", member.ISIN, err)
 		}
+	}
+	return nil
+}
+
+// storeInstrumentsAndResolve records the mapper result before it inserts
+// instruments. OpenFIGI is not called inside the instrument transaction.
+// A refusal rolls that transaction back and leaves the map status in place.
+func storeInstrumentsAndResolve(ctx context.Context, db *pgxpool.Pool, snaps []universe.Snapshot, result universe.Result, name string, isins []string, mapper securitymaster.ISINMapper) error {
+	hits, err := securitymaster.PrepareCreate(ctx, db, mapper, name, isins)
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("instrument store: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	if err = persistInstrumentRows(ctx, tx, snaps, result); err != nil {
+		return err
+	}
+	conflicts, err := securitymaster.WriteCreateFIGIs(ctx, tx, name, hits)
+	if err != nil {
+		return err
+	}
+	if len(conflicts) > 0 {
+		if err = tx.Rollback(ctx); err != nil {
+			return fmt.Errorf("instrument store: %w", err)
+		}
+		return securitymaster.NoteCreateDuplicates(ctx, db, name, isins, conflicts)
+	}
+	if err = securitymaster.RefuseUnusable(ctx, tx, name, isins); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return fmt.Errorf("instrument store: %w", err)
 	}
 	return nil
 }

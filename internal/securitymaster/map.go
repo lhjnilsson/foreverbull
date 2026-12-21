@@ -19,6 +19,10 @@ var ErrUnmatched = errors.New("unmatched ISIN")
 // The database's no-rows text is not the error a caller shows.
 var ErrInstrumentNotStored = errors.New("instrument is not stored")
 
+// errDuplicateFIGI is a share class or composite another instrument already
+// holds. insertFIGI returns it without leaving the transaction aborted.
+var errDuplicateFIGI = errors.New("duplicate figi")
+
 // ErrAmbiguous is an ISIN OpenFIGI resolved to more than one US share class.
 var ErrAmbiguous = errors.New("ambiguous ISIN")
 
@@ -191,6 +195,9 @@ func MapISINs(ctx context.Context, conn postgres.Query, mapper ISINMapper) (Repo
 }
 
 func isDuplicateFIGI(err error) bool {
+	if errors.Is(err, errDuplicateFIGI) {
+		return true
+	}
 	var pg *pgconn.PgError
 	if !errors.As(err, &pg) {
 		return false
@@ -235,31 +242,53 @@ func writeFIGI(ctx context.Context, conn postgres.Query, isin string, hit ISINHi
 }
 
 func insertFIGI(ctx context.Context, conn postgres.Query, id, scheme, value, from string, observation *int64) error {
-	_, err := conn.Exec(ctx, `
+	// ON CONFLICT DO NOTHING covers the exclusion constraint. Raising that
+	// error aborts the surrounding transaction, and the owner lookup would
+	// then fail with "current transaction is aborted".
+	tag, err := conn.Exec(ctx, `
 		INSERT INTO instrument_identifier (
 			instrument_id, scheme, namespace, value, valid_from, source, observation_id, recorded_at)
 		SELECT $1, $2, '', $3, $4::date, 'openfigi', $5, now()
 		 WHERE NOT EXISTS (
 			SELECT 1 FROM instrument_identifier d
 			 WHERE d.instrument_id = $1 AND d.scheme = $2 AND d.namespace = ''
-			   AND d.value = $3 AND d.superseded_at IS NULL)`,
+			   AND d.value = $3 AND d.superseded_at IS NULL)
+		ON CONFLICT DO NOTHING`,
 		id, scheme, value, from, observation)
-	if err == nil {
-		return nil
-	}
-	if !isDuplicateFIGI(err) {
+	if err != nil {
 		return fmt.Errorf("figi %s: %w", value, err)
 	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
 	var owner string
-	readErr := conn.QueryRow(ctx, `
+	err = conn.QueryRow(ctx, `
 		SELECT instrument_id FROM instrument_identifier
 		 WHERE scheme = $1 AND namespace = '' AND value = $2 AND superseded_at IS NULL`,
 		scheme, value).Scan(&owner)
-	if readErr != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Self-exclusion swallowed a different FIGI of this same scheme.
+		// The new value has no owner. The instrument's current row is the
+		// conflict, and the refusal is duplicate_figi, not a missing row.
+		var held string
+		heldErr := conn.QueryRow(ctx, `
+			SELECT value FROM instrument_identifier
+			 WHERE instrument_id = $1 AND scheme = $2 AND namespace = ''
+			   AND superseded_at IS NULL
+			 LIMIT 1`, id, scheme).Scan(&held)
+		if heldErr != nil {
+			return fmt.Errorf("figi %s: %w", value, err)
+		}
+		if held != value {
+			return fmt.Errorf("figi %s: %w", value, errDuplicateFIGI)
+		}
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("figi %s: %w", value, err)
 	}
 	if owner == id {
 		return nil
 	}
-	return fmt.Errorf("figi %s: %w", value, err)
+	return fmt.Errorf("figi %s: %w", value, errDuplicateFIGI)
 }
