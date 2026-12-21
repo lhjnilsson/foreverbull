@@ -21,6 +21,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest/service"
 	"github.com/lhjnilsson/foreverbull/pkg/service/worker"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -327,7 +328,7 @@ func (s *grpcSessionServer) StoreResult(ctx context.Context, req *servicePb.Stor
 	}
 	rsp, err := s.backtestSession.GetResult(ctx, req.ExecutionId)
 	if err != nil {
-		return nil, s.recordStoreStop(req.ExecutionId, getResultError(req.ExecutionId, err))
+		return nil, s.recordStoreStop(req.ExecutionId, getResultError(log.Logger, req.ExecutionId, err))
 	}
 	executions := repository.Execution{Conn: s.db}
 	provider, err := executions.GetProvider(ctx, req.ExecutionId)
@@ -346,7 +347,7 @@ func (s *grpcSessionServer) StoreResult(ctx context.Context, req *servicePb.Stor
 }
 
 func (s *grpcSessionServer) recordExecutionStop(executionID string, err error) error {
-	clientErr := runFailureError(executionID, err)
+	clientErr := runFailureError(log.Logger, executionID, err)
 	st, ok := status.FromError(clientErr)
 	if !ok {
 		sentence := usercopy.RunFailureUnclassified()
@@ -466,8 +467,8 @@ func (s *grpcSessionServer) writeExecutionStatus(executionID string, failed bool
 // same way on every run, so it is passed on as written. Any other stop is
 // classified. The sentence does not include the cause: the cause can quote a
 // database URL or a stack, and it stays in the log.
-func runFailureError(executionID string, err error) error {
-	event := log.Error().Err(err).Str("execution_id", executionID)
+func runFailureError(logger zerolog.Logger, executionID string, err error) error {
+	event := logger.Error().Err(err).Str("execution_id", executionID)
 	var reported *worker.ReportedError
 	if errors.As(err, &reported) {
 		event = event.Str("exception_type", reported.ExceptionType)
@@ -503,27 +504,27 @@ const engineResultErrorTag = "engine result error: "
 // getResultError is StoreResult's error when the engine's result couldn't be
 // read. Only the engine's own failure is the fixed report sentence; a lost
 // connection, a cancel or a deadline is returned as it was.
-func getResultError(executionID string, err error) error {
+func getResultError(logger zerolog.Logger, executionID string, err error) error {
 	var notReady *repository.NotReadyError
 	if errors.As(err, &notReady) {
-		log.Error().Err(err).Str("step", notReady.Step).Str("execution_id", executionID).Msg("result is not ready")
+		logger.Error().Err(err).Str("step", notReady.Step).Str("execution_id", executionID).Msg("result is not ready")
 		return fbgrpc.UserSentence(codes.FailedPrecondition, notReady.Error())
 	}
 	var unread *engine.ResultUnread
 	if errors.As(err, &unread) {
-		return resultUnreadableError(executionID, err)
+		return resultUnreadableError(logger, executionID, err)
 	}
 	if engine, ok := engineStatus(err); ok && engine.Code() == codes.Internal &&
 		strings.HasPrefix(engine.Message(), engineResultErrorTag) {
-		return resultUnreadableError(executionID, err)
+		return resultUnreadableError(logger, executionID, err)
 	}
 	return fmt.Errorf("error getting result: %w", err)
 }
 
 // resultUnreadableError logs why the result couldn't be read and returns the
 // fixed sentence: the engine's text can name internal checks and values.
-func resultUnreadableError(executionID string, err error) error {
-	log.Error().Err(err).Str("execution_id", executionID).Msg("error getting result")
+func resultUnreadableError(logger zerolog.Logger, executionID string, err error) error {
+	logger.Error().Err(err).Str("execution_id", executionID).Msg("error getting result")
 	return fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.ResultUnreadable())
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
 	"github.com/lhjnilsson/foreverbull/pkg/service/worker"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -63,7 +64,7 @@ func TestSessionRunError(t *testing.T) {
 // An engine error while reading the result reaches fbull only as the fixed
 // sentence, never as the engine's own text.
 func TestResultUnreadableErrorHidesTheEngineText(t *testing.T) {
-	err := resultUnreadableError("e-1", status.Error(codes.Unknown,
+	err := resultUnreadableError(log.Logger, "e-1", status.Error(codes.Unknown,
 		"error getting result: Exception calling application: a reported metric has no value"))
 	st, ok := status.FromError(err)
 	require.True(t, ok)
@@ -79,9 +80,9 @@ func TestResultUnreadableErrorHidesTheEngineText(t *testing.T) {
 }
 
 func TestGetResultMapsAMissingManifestToTheReportSentence(t *testing.T) {
-	logs := captureRunLog(t)
+	logger, logs := captureRunLog()
 	raw := errors.New("POSTGRES_URL is not set")
-	err := getResultError("exec-1", &engine.ResultUnread{Err: fmt.Errorf("execution exec-1: the manifest could not be read: %w", raw)})
+	err := getResultError(logger, "exec-1", &engine.ResultUnread{Err: fmt.Errorf("execution exec-1: the manifest could not be read: %w", raw)})
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	require.Equal(t, codes.FailedPrecondition, st.Code())
@@ -91,7 +92,7 @@ func TestGetResultMapsAMissingManifestToTheReportSentence(t *testing.T) {
 	require.NotContains(t, st.Message(), "POSTGRES_URL")
 	require.Contains(t, logs.String(), "POSTGRES_URL is not set")
 
-	err = getResultError("exec-1", status.Error(codes.Internal,
+	err = getResultError(logger, "exec-1", status.Error(codes.Internal,
 		engineResultErrorTag+"execution exec-1: the result request has no manifest, so the result was not stored"))
 	st, ok = status.FromError(err)
 	require.True(t, ok)
@@ -106,7 +107,7 @@ func TestGetResultMapsAMissingManifestToTheReportSentence(t *testing.T) {
 // A stop Zipline names is passed on as written. Every other stop is classified,
 // and the sentence does not carry the cause. The cause stays in the log.
 func TestRunFailureErrorClassifiesTheStop(t *testing.T) {
-	logs := captureRunLog(t)
+	logger, logs := captureRunLog()
 	secret := "postgres://foreverbull:secret-token@postgres:5432/foreverbull"
 	unpaid := "The backtest run stopped: foreverbull didn't pay a dividend on its ex-date. " +
 		"This is a problem in foreverbull, not in your algo. " +
@@ -259,7 +260,7 @@ func TestRunFailureErrorClassifiesTheStop(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			logs.Reset()
-			clientErr := runFailureError("e-1", tc.err)
+			clientErr := runFailureError(logger, "e-1", tc.err)
 			st, ok := status.FromError(clientErr)
 			require.True(t, ok)
 			require.Equal(t, tc.code, st.Code())
@@ -286,20 +287,18 @@ func TestRunFailureErrorClassifiesTheStop(t *testing.T) {
 		})
 	}
 
-	st, ok := status.FromError(runFailureError("", status.Error(codes.Unknown, "Exception calling application: boom")))
+	st, ok := status.FromError(runFailureError(logger, "", status.Error(codes.Unknown, "Exception calling application: boom")))
 	require.True(t, ok)
 	require.Equal(t, codes.Internal, st.Code())
 	require.Equal(t, "The backtest run stopped because the backtest engine hit an unexpected error, and no result was saved. "+
 		"This is a bug in foreverbull. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.", st.Message())
 }
 
-func captureRunLog(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	var buf bytes.Buffer
-	previous := log.Logger
-	log.Logger = log.Output(&buf)
-	t.Cleanup(func() { log.Logger = previous })
-	return &buf
+// captureRunLog writes into the buffer so the test can read the cause
+// without replacing the process logger.
+func captureRunLog() (zerolog.Logger, *bytes.Buffer) {
+	buf := &bytes.Buffer{}
+	return zerolog.New(buf), buf
 }
 
 // Only the engine's own failure to read the result is the report sentence. A
@@ -307,11 +306,11 @@ func captureRunLog(t *testing.T) *bytes.Buffer {
 func TestGetResultErrorTellsTheEngineFromTheConnection(t *testing.T) {
 	engine := fmt.Errorf("error getting result: %w",
 		status.Error(codes.Internal, "engine result error: a reported metric has no value"))
-	st, ok := status.FromError(getResultError("e-1", engine))
+	st, ok := status.FromError(getResultError(log.Logger, "e-1", engine))
 	require.True(t, ok)
 	require.Equal(t, codes.FailedPrecondition, st.Code())
 	require.Equal(t, usercopy.ResultUnreadable(), st.Message())
-	_, tagged := fbgrpc.UserSentenceMessage(getResultError("e-1", engine))
+	_, tagged := fbgrpc.UserSentenceMessage(getResultError(log.Logger, "e-1", engine))
 	require.True(t, tagged)
 
 	for _, kept := range []error{
@@ -322,7 +321,7 @@ func TestGetResultErrorTellsTheEngineFromTheConnection(t *testing.T) {
 		context.Canceled,
 		context.DeadlineExceeded,
 	} {
-		err := getResultError("e-1", kept)
+		err := getResultError(log.Logger, "e-1", kept)
 		require.EqualError(t, err, "error getting result: "+kept.Error())
 		require.ErrorIs(t, err, kept)
 		require.Equal(t, status.Code(kept), status.Code(err))
