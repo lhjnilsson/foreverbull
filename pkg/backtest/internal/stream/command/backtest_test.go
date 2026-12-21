@@ -519,6 +519,129 @@ func (test *BacktestCommandTest) TestUnknownExchangeOpenFIGIMissIsTheFaultReport
 	test.Equal(1, placer.n)
 }
 
+func (test *BacktestCommandTest) TestCreateBacktestFromETFMappingFailureLeavesNoInstrument() {
+	ctx := context.Background()
+	const kept = "US5949181045"
+	_, err := securitymaster.SaveEquity(ctx, test.db, kept, "Already", "ishares")
+	test.Require().NoError(err)
+	restore := securitymaster.SetMapper(outageMapper{})
+	test.T().Cleanup(restore)
+	day := test.date("2024-06-28")
+	err = test.createETFBacktestNamed("map-fail", "iShares S&P 100", "OEF", "2024-06-28", "2024-06-30",
+		map[time.Time][]dependency.Asset{day: {
+			equityAsset("AAPL", "Apple", aaplISIN),
+			equityAsset("MSFT", "Microsoft renamed", kept),
+		}})
+	test.Require().EqualError(err, "Couldn't create backtest 'map-fail': foreverbull hasn't finished looking up US0378331005 and US5949181045 yet. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.")
+	test.requireNothingStored("map-fail")
+	var n int
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT COUNT(*) FROM instrument WHERE isin=$1`, aaplISIN).Scan(&n))
+	test.Equal(0, n)
+	var status string
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT status FROM isin_map_status WHERE isin=$1`, aaplISIN).Scan(&status))
+	test.Equal("failed", status)
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT status FROM isin_map_status WHERE isin=$1`, kept).Scan(&status))
+	test.Equal("failed", status)
+	var name string
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT name FROM instrument WHERE isin=$1`, kept).Scan(&name))
+	test.Equal("Already", name)
+}
+
+func (test *BacktestCommandTest) TestCreateBacktestFromETFDuplicateFIGIIsTheRefusal() {
+	ctx := context.Background()
+	restore := securitymaster.SetMapper(sharedFIGIMapper{})
+	test.T().Cleanup(restore)
+	day := test.date("2024-06-28")
+	err := test.createETFBacktestNamed("dup-figi", "iShares S&P 100", "OEF", "2024-06-28", "2024-06-30",
+		map[time.Time][]dependency.Asset{day: {
+			equityAsset("AAPL", "Apple", aaplISIN),
+			equityAsset("MSFT", "Microsoft", msftISIN),
+		}})
+	test.Require().EqualError(err, "Couldn't create backtest 'dup-figi': the fund holds US5949181045, an ISIN foreverbull can't use. The backtest wasn't saved. Choose another fund, then run `fbull backtest create` again. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.")
+	test.NotContains(err.Error(), "SQLSTATE")
+	test.NotContains(err.Error(), "current transaction is aborted")
+	var n int
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT COUNT(*) FROM instrument WHERE isin=$1 OR isin=$2`, aaplISIN, msftISIN).Scan(&n))
+	test.Equal(0, n)
+	var status string
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT status FROM isin_map_status WHERE isin=$1`, msftISIN).Scan(&status))
+	test.Equal("duplicate_figi", status)
+}
+
+func (test *BacktestCommandTest) TestCreateBacktestFromETFRefusalKeepsMapStatus() {
+	ctx := context.Background()
+	const kept = "US5949181045"
+	_, err := securitymaster.SaveEquity(ctx, test.db, kept, "Already", "ishares")
+	test.Require().NoError(err)
+	restore := securitymaster.SetMapper(unmatchedMapper{})
+	test.T().Cleanup(restore)
+	day := test.date("2024-06-28")
+	// The bad check digit refuses the create. The unmatched ISIN's
+	// no_match row is already stored, and the new instrument is not.
+	const bad = "US0378331006"
+	err = test.createETFBacktestNamed("map-status", "iShares S&P 100", "OEF", "2024-06-28", "2024-06-30",
+		map[time.Time][]dependency.Asset{day: {
+			equityAsset("AAPL", "Apple", aaplISIN),
+			equityAsset("MSFT", "Microsoft renamed", kept),
+			equityAsset("BAD", "Bad", bad),
+		}})
+	test.Require().EqualError(err, "Couldn't create backtest 'map-status': the fund holds US0378331006, an ISIN foreverbull can't use. The backtest wasn't saved. Choose another fund, then run `fbull backtest create` again. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.")
+	var status string
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT status FROM isin_map_status WHERE isin=$1`, aaplISIN).Scan(&status))
+	test.Equal("no_match", status)
+	var n int
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT COUNT(*) FROM instrument WHERE isin=$1`, aaplISIN).Scan(&n))
+	test.Equal(0, n)
+	var name string
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT name FROM instrument WHERE isin=$1`, kept).Scan(&name))
+	test.Equal("Already", name)
+}
+
+func (test *BacktestCommandTest) TestCreateBacktestFromETFChangedShareClassFIGIIsTheRefusal() {
+	ctx := context.Background()
+	id, err := securitymaster.SaveEquity(ctx, test.db, aaplISIN, "Already", "ishares")
+	test.Require().NoError(err)
+	_, err = test.db.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		VALUES ($1, 'figi_share_class', '', 'BBG000FIGIAAA', CURRENT_DATE, 'openfigi', now())`, id)
+	test.Require().NoError(err)
+	restore := securitymaster.SetMapper(changedFIGIMapper{})
+	test.T().Cleanup(restore)
+	day := test.date("2024-06-28")
+	err = test.createETFBacktestNamed("changed-figi", "iShares S&P 100", "OEF", "2024-06-28", "2024-06-30",
+		map[time.Time][]dependency.Asset{day: {
+			equityAsset("AAPL", "Apple renamed", aaplISIN),
+		}})
+	test.Require().EqualError(err, "Couldn't create backtest 'changed-figi': the fund holds US0378331005, an ISIN foreverbull can't use. The backtest wasn't saved. Choose another fund, then run `fbull backtest create` again. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.")
+	test.NotContains(err.Error(), "SQLSTATE")
+	test.NotContains(err.Error(), "no rows")
+	var n int
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT COUNT(*) FROM instrument WHERE isin=$1`, aaplISIN).Scan(&n))
+	test.Equal(1, n)
+	var name, figi, status string
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT name FROM instrument WHERE id=$1`, id).Scan(&name))
+	test.Equal("Already", name)
+	test.Require().NoError(test.db.QueryRow(ctx, `
+		SELECT value FROM instrument_identifier
+		 WHERE instrument_id=$1 AND scheme='figi_share_class' AND superseded_at IS NULL`, id).Scan(&figi))
+	test.Equal("BBG000FIGIAAA", figi)
+	test.Require().NoError(test.db.QueryRow(ctx, `SELECT status FROM isin_map_status WHERE isin=$1`, aaplISIN).Scan(&status))
+	test.Equal("duplicate_figi", status)
+}
+
+type sharedFIGIMapper struct{}
+
+func (sharedFIGIMapper) MapISIN(context.Context, string) (securitymaster.ISINHit, error) {
+	return securitymaster.ISINHit{ShareClassFIGI: "BBG000SHARED1", CompositeFIGI: "BBG000SHARED2"}, nil
+}
+
+type changedFIGIMapper struct{}
+
+func (changedFIGIMapper) MapISIN(context.Context, string) (securitymaster.ISINHit, error) {
+	return securitymaster.ISINHit{ShareClassFIGI: "BBG000FIGIBBB", CompositeFIGI: "BBG000COMPBBB"}, nil
+}
+
 func (test *BacktestCommandTest) TestCreateRefusesAPendingMappingInItsUniverse() {
 	_, err := test.db.Exec(context.Background(), `
 		INSERT INTO isin_map_status (isin, status, detail, recorded_at)
