@@ -17,6 +17,7 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/internal/repository"
+	"github.com/lhjnilsson/foreverbull/pkg/finance"
 	financebars "github.com/lhjnilsson/foreverbull/pkg/finance/bars"
 	"github.com/lhjnilsson/foreverbull/pkg/pb/backtest"
 	servicePb "github.com/lhjnilsson/foreverbull/pkg/pb/backtest/service"
@@ -239,6 +240,11 @@ func (s *grpcSessionServer) CreateExecution(ctx context.Context, req *servicePb.
 		}
 		if errors.As(err, &missing) {
 			return nil, fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.RunManifestFailed(stored.GetName()))
+		}
+		if market, ok := finance.SuffixMarket(err); ok {
+			log.Info().Err(err).Str("backtest", stored.GetName()).Str("symbol", market.Symbol).
+				Msg("execution refused: the pinned listing is outside the US")
+			return nil, fbgrpc.UserSentence(codes.FailedPrecondition, usercopy.GlobalMarketsRun(stored.GetName(), []usercopy.MarketSymbol{market}, nil))
 		}
 		log.Error().Err(err).Str("session", s.session.GetId()).Str("backtest", stored.GetName()).Msg("error creating execution")
 		return nil, status.Error(codes.Internal, usercopy.ExecutionCreateFailed(stored.GetName()))
