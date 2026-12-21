@@ -153,6 +153,47 @@ func TestStampAfterAPinOnALegacyBRKBInstrumentAcceptsTheStoredName(t *testing.T)
 	}
 }
 
+// A pin of a new instrument starts on the day it is made. There is no
+// window before that day: the pin attests the ticker from then on, and a
+// backtest that starts earlier still has no record of it. An instrument
+// that already had the ticker keeps the earlier window.
+func TestNewInstrumentPinHasNoWindowBeforeThePinDate(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, Recreate(ctx, pool))
+
+	pinned, err := securitymaster.PinInstrument(ctx, pool, securitymaster.PinRequest{
+		Symbol: "ZZZP", ShareClassFIGI: "BBG00PIN0001", CompositeFIGI: "BBG00PIN0002", Name: "Pinned",
+	})
+	require.NoError(t, err)
+
+	var onPinDay int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM instrument_identifier
+		 WHERE instrument_id = $1 AND superseded_at IS NULL
+		   AND valid_from = CURRENT_DATE`, pinned.InstrumentID).Scan(&onPinDay))
+	require.Equal(t, 3, onPinDay)
+
+	var before int
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT count(*) FROM instrument_identifier
+		 WHERE instrument_id = $1 AND valid_from < CURRENT_DATE`, pinned.InstrumentID).Scan(&before))
+	require.Zero(t, before)
+
+	past := time.Date(2000, 1, 3, 0, 0, 0, 0, time.UTC)
+	_, err = instrumentForSymbol(ctx, pool, "ZZZP", past, time.Now().UTC().Add(time.Minute))
+	require.ErrorIs(t, err, errNoInstrument)
+
+	var today time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT CURRENT_DATE`).Scan(&today))
+	id, err := instrumentForSymbol(ctx, pool, "ZZZP", today, time.Now().UTC().Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, pinned.InstrumentID, id)
+}
+
 func coveringTickers(manifest Manifest, day time.Time) int {
 	n := 0
 	for _, sid := range manifest.Sids {
