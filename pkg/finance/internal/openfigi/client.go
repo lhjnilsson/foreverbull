@@ -22,8 +22,11 @@ const (
 	userAgent         = "foreverbull (+https://github.com/lhjnilsson/foreverbull)"
 	// bodyLimit bounds one mapping response. A keyed batch of 100 jobs
 	// fits well under it.
-	bodyLimit           = 4 << 20
-	openFIGITimeout     = 30 * time.Second
+	bodyLimit       = 4 << 20
+	openFIGITimeout = 30 * time.Second
+	// OpenFIGI documents POST /v3/mapping as 10 jobs and 25 requests a
+	// minute without a key, and 100 jobs and 250 requests a minute with
+	// one. A request over the job cap is rejected with 413.
 	jobsWithoutKey      = 10
 	jobsWithKey         = 100
 	maxRateLimitRetries = 3
@@ -119,23 +122,77 @@ func (c *Client) HasKey() bool {
 	return c != nil && c.key != ""
 }
 
+// MarketResult is one ID_ISIN lookup with no exchCode filter.
+// Rows and Err are that job's answer.
+type MarketResult struct {
+	ISIN string
+	Rows []Row
+	Err  error
+}
+
 // MapISINMarkets posts one ID_ISIN lookup with no exchCode filter, so the
 // answer can name a listing outside the US.
 func (c *Client) MapISINMarkets(ctx context.Context, isin string) ([]Row, error) {
-	results, err := c.Map(ctx, []Job{{IDType: "ID_ISIN", IDValue: isin}})
+	results, err := c.MapISINsMarkets(ctx, []string{isin})
 	if err != nil {
 		return nil, err
 	}
 	if len(results) != 1 {
 		return nil, errors.New("openfigi mapping returned no result")
 	}
-	if results[0].Error != "" {
-		return nil, fmt.Errorf("api.openfigi.com: %s", clipUpstream(results[0].Error))
+	return results[0].Rows, results[0].Err
+}
+
+// MapISINsMarkets posts one ID_ISIN job per ISIN, with no exchCode, so
+// each answer can name a listing outside the US. Jobs go out BatchSize
+// at a time, which is OpenFIGI's job cap. Results are in the same order
+// as isins. A 429 is retried like Map. A failed request is that error on
+// each ISIN from the failed batch onward, and earlier batches keep the
+// results they already received.
+func (c *Client) MapISINsMarkets(ctx context.Context, isins []string) ([]MarketResult, error) {
+	if c == nil {
+		return nil, errors.New("openfigi client is not configured")
 	}
-	if strings.Contains(results[0].Warning, "No identifier found") {
+	if len(isins) == 0 {
+		return nil, errors.New("openfigi mapping has no jobs")
+	}
+	size := c.BatchSize()
+	out := make([]MarketResult, len(isins))
+	for start := 0; start < len(isins); start += size {
+		end := start + size
+		if end > len(isins) {
+			end = len(isins)
+		}
+		jobs := make([]Job, end-start)
+		for i, isin := range isins[start:end] {
+			jobs[i] = Job{IDType: "ID_ISIN", IDValue: isin}
+		}
+		results, err := c.mapBatch(ctx, jobs)
+		if err != nil || len(results) != len(jobs) {
+			if err == nil {
+				err = fmt.Errorf("%s returned %d results for %d jobs", c.host(), len(results), len(jobs))
+			}
+			for i := start; i < len(isins); i++ {
+				out[i] = MarketResult{ISIN: isins[i], Err: err}
+			}
+			return out, nil
+		}
+		for i := range jobs {
+			rows, rowErr := marketRows(results[i])
+			out[start+i] = MarketResult{ISIN: isins[start+i], Rows: rows, Err: rowErr}
+		}
+	}
+	return out, nil
+}
+
+func marketRows(result Result) ([]Row, error) {
+	if result.Error != "" {
+		return nil, fmt.Errorf("api.openfigi.com: %s", clipUpstream(result.Error))
+	}
+	if strings.Contains(result.Warning, "No identifier found") {
 		return nil, ErrNoMatch
 	}
-	return results[0].Data, nil
+	return result.Data, nil
 }
 
 // BatchSize is 100 with a key and 10 without one.
