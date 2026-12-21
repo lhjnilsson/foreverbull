@@ -51,6 +51,8 @@ def create_version(
     strategy_name: str,
     service_image: str,
     parameters: dict | None = None,
+    strategy_owner: str | None = None,
+    service_owner: str | None = None,
 ) -> strategy_pb.Version:
     req = strategy_service_pb.CreateVersionRequest(
         strategy_name=strategy_name,
@@ -58,6 +60,10 @@ def create_version(
     )
     if parameters:
         req.parameters = Struct.from_python(parameters)
+    if strategy_owner:
+        req.strategy_owner = strategy_owner
+    if service_owner:
+        req.service_owner = service_owner
     return required(servicer.create_version(req).version, "version")
 
 

@@ -505,13 +505,17 @@ func VersionRevConflict(name, image string) string {
 }
 
 // VersionStrategyAmbiguous is more than one visible strategy with this name.
+// The sentence leaves <login> for the reader to replace.
 func VersionStrategyAmbiguous(name string) string {
-	return fmt.Sprintf("Several strategies named '%s' are visible to your account, so nothing was added.", name)
+	return fmt.Sprintf("Several strategies named '%s' are visible to your account, so nothing was added. "+
+		"Run the command again with --strategy-owner <login> to choose one.", name)
 }
 
 // VersionImageAmbiguous is more than one visible service with this image.
+// The sentence leaves <login> for the reader to replace.
 func VersionImageAmbiguous(name, image string) string {
-	return fmt.Sprintf("Several services with image '%s' are visible to your account, so nothing was added to '%s'.",
+	return fmt.Sprintf("Several services with image '%s' are visible to your account, so nothing was added to '%s'. "+
+		"Run the command again with --service-owner <login> to choose one.",
 		image, name)
 }
 
