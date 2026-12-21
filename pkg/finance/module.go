@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
+	"github.com/lhjnilsson/foreverbull/internal/resolverobservation"
 	"github.com/lhjnilsson/foreverbull/internal/securitymaster"
 	"github.com/lhjnilsson/foreverbull/internal/startup"
 	"github.com/lhjnilsson/foreverbull/internal/stream"
@@ -173,6 +174,37 @@ var Module = fx.Options( //nolint: gochecknoglobals
 				},
 			})
 			return nil
+		},
+		// The first prune stops the broker. A later prune logs the error
+		// and tries again the next hour. A read already ignores a row
+		// that is 30 days old or older.
+		func(lc fx.Lifecycle, conn *pgxpool.Pool, shutdowner fx.Shutdowner) {
+			pruner := resolverobservation.NewPruner(conn)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			lc.Append(fx.Hook{
+				OnStart: func(context.Context) error {
+					go func() {
+						defer close(done)
+						if err := pruner.Run(ctx); err != nil {
+							log.Printf("stopping the broker: resolver observations can't be pruned: %v", err)
+							if err := shutdowner.Shutdown(fx.ExitCode(1)); err != nil {
+								log.Printf("error stopping the broker: %v", err)
+							}
+						}
+					}()
+					return nil
+				},
+				OnStop: func(stopCtx context.Context) error {
+					cancel()
+					select {
+					case <-done:
+						return nil
+					case <-stopCtx.Done():
+						return fmt.Errorf("error stopping the resolver observation pruner: %w", stopCtx.Err())
+					}
+				},
+			})
 		},
 	),
 )

@@ -254,8 +254,8 @@ func (r *Resolver) LinkedTicker(ctx context.Context, isin string) (string, bool,
 
 // tickerRows is every row of the TICKER+US answer. The lookup is the
 // same store path as resolveMany: 24 hours, then a refresh, and on a
-// 429 or an outage a stored body of any age. A 429 with no stored body
-// is returned and nothing is written.
+// 429 or an outage a stored body inside ObservationRetention. A 429 with
+// no stored body is returned and nothing is written.
 func (r *Resolver) tickerRows(ctx context.Context, ticker string) ([]Row, error) {
 	ticker = figiTicker(ticker)
 	if ticker == "" {

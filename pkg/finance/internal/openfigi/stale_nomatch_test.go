@@ -31,7 +31,7 @@ func TestStaleNoMatchBeatsAnOlderOKDuringAnOutage(t *testing.T) {
 	}}})
 	require.NoError(t, err)
 	require.NoError(t, store.Insert(context.Background(), ResolverName, Observation{
-		RequestKey: RequestKey(job), Status: "ok", Response: okBody, FetchedAt: now.AddDate(0, 0, -90),
+		RequestKey: RequestKey(job), Status: "ok", Response: okBody, FetchedAt: now.Add(-20 * 24 * time.Hour),
 	}))
 	miss, err := json.Marshal(Result{Warning: "No identifier found."})
 	require.NoError(t, err)

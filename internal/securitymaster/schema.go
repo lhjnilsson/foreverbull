@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS instrument_identifier (
 	valid_from date NOT NULL,
 	valid_to date,
 	source text NOT NULL,
-	observation_id bigint REFERENCES resolver_observation (id),
+	observation_id bigint REFERENCES resolver_observation (id) ON DELETE SET NULL,
 	recorded_at timestamptz NOT NULL,
 	superseded_at timestamptz,
 	CONSTRAINT instrument_identifier_window CHECK (valid_to IS NULL OR valid_from < valid_to)
@@ -93,6 +93,9 @@ func applySchema(ctx context.Context, conn postgres.Query) error {
 		return fmt.Errorf("resolver_observation: %w", err)
 	}
 	if _, err := conn.Exec(ctx, resolverobservation.Index); err != nil {
+		return fmt.Errorf("resolver_observation: %w", err)
+	}
+	if _, err := conn.Exec(ctx, resolverobservation.FetchedAtIndex); err != nil {
 		return fmt.Errorf("resolver_observation: %w", err)
 	}
 	if _, err := conn.Exec(ctx, marketTable); err != nil {
@@ -125,6 +128,12 @@ func applySchema(ctx context.Context, conn postgres.Query) error {
 	if _, err := conn.Exec(ctx, identifierTable); err != nil {
 		return fmt.Errorf("instrument_identifier: %w", err)
 	}
+	// CREATE TABLE IF NOT EXISTS leaves a database that already had the
+	// foreign key on NO ACTION. A prune of that row would then fail and
+	// stop the broker. SET NULL clears the pointer and keeps the identifier.
+	if err := observationIdentifierFK(ctx, conn); err != nil {
+		return err
+	}
 	if err := identifierExclusions(ctx, conn); err != nil {
 		return err
 	}
@@ -142,6 +151,50 @@ func applySchema(ctx context.Context, conn postgres.Query) error {
 		return fmt.Errorf("isin_map_status: %w", err)
 	}
 	return defaultBenchmarkFK(ctx, conn)
+}
+
+func observationIdentifierFK(ctx context.Context, conn postgres.Query) error {
+	const name = "instrument_identifier_observation_id_fkey"
+	action, err := fkDeleteAction(ctx, conn, "instrument_identifier", name)
+	if err != nil {
+		return err
+	}
+	if action == "n" {
+		return nil
+	}
+	if action != "" {
+		if _, err = conn.Exec(ctx, `ALTER TABLE instrument_identifier DROP CONSTRAINT `+name); err != nil {
+			return fmt.Errorf("instrument_identifier observation: %w", err)
+		}
+	}
+	if _, err = conn.Exec(ctx, `
+		ALTER TABLE instrument_identifier
+		  ADD CONSTRAINT instrument_identifier_observation_id_fkey
+		  FOREIGN KEY (observation_id) REFERENCES resolver_observation (id)
+		  ON DELETE SET NULL`); err != nil {
+		return fmt.Errorf("instrument_identifier observation: %w", err)
+	}
+	return nil
+}
+
+// fkDeleteAction is pg_constraint.confdeltype: n is ON DELETE SET NULL,
+// a is NO ACTION. An empty string means the constraint is not there.
+func fkDeleteAction(ctx context.Context, conn postgres.Query, table, name string) (string, error) {
+	var action string
+	err := conn.QueryRow(ctx, `
+		SELECT COALESCE((
+			SELECT c.confdeltype::text
+			  FROM pg_constraint c
+			  JOIN pg_class t ON t.oid = c.conrelid
+			  JOIN pg_namespace n ON n.oid = t.relnamespace
+			 WHERE n.nspname = current_schema()
+			   AND t.relname = $1
+			   AND c.conname = $2
+		), '')`, table, name).Scan(&action)
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", table, name, err)
+	}
+	return action, nil
 }
 
 func defaultBenchmarkFK(ctx context.Context, conn postgres.Query) error {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lhjnilsson/foreverbull/internal/resolverobservation"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 )
 
@@ -54,8 +55,9 @@ func NewResolver(client *Client, store Store) *Resolver {
 const identityTTL = 24 * time.Hour
 
 // ResolveTicker is an identity lookup. A stored answer younger than
-// identityTTL is used as it is. An older one is refreshed, and a stored
-// answer of any age is used when OpenFIGI cannot be reached.
+// identityTTL is used as it is. An older one inside ObservationRetention
+// is refreshed, and that row is used when OpenFIGI cannot be reached.
+// A row past the window is not an answer.
 func (r *Resolver) ResolveTicker(ctx context.Context, ticker string) (Identity, error) {
 	ticker = figiTicker(ticker)
 	if ticker == "" {
@@ -98,10 +100,11 @@ func (r *Resolver) ResolveUnlisted(ctx context.Context, isin string) (Identity, 
 }
 
 // CurrentTicker is the later-ticker lookup. A stored ticker and name
-// younger than identityTTL are used without a request. An older answer is
-// refreshed. When OpenFIGI cannot be reached, the newest stored row is
-// used at any age and that fallback is logged. The FIGI is kept. Only the
-// ticker and the name are refreshed after identityTTL.
+// younger than identityTTL are used without a request. An older answer
+// inside ObservationRetention is refreshed. When OpenFIGI cannot be
+// reached, that row is used and the fallback is logged. A row past the
+// window is not a ticker. The FIGI is kept. Only the ticker and the name
+// are refreshed after identityTTL.
 func (r *Resolver) CurrentTicker(ctx context.Context, isin string) (string, string, error) {
 	isin = normalizeISIN(isin)
 	if isin == "" {
@@ -184,15 +187,40 @@ func (r *Resolver) resolveCached(ctx context.Context, job Job) (Identity, error)
 	return got[0].ID, got[0].Err
 }
 
-// hasNoMatch reports a stored listed no_match for the ISIN. A network
-// failure is not stored, so this row stays readable on the next run.
+// hasNoMatch reports a stored listed no_match that is still inside
+// ObservationRetention. A network failure is not stored, so the row stays
+// readable on the next run. A no_match past the window is not a miss: a
+// holding that was relisted is not kept "no longer listed" when OpenFIGI
+// cannot be asked again.
 func (r *Resolver) hasNoMatch(ctx context.Context, isin string) (bool, error) {
 	if r == nil || r.store == nil {
 		return false, nil
 	}
 	job := Job{IDType: "ID_ISIN", IDValue: normalizeISIN(isin), ExchCode: "US"}
-	_, ok, err := r.store.NewestStatus(ctx, ResolverName, RequestKey(job), "no_match")
+	_, ok, err := r.withinWindow(r.store.NewestStatus(ctx, ResolverName, RequestKey(job), "no_match"))
 	return ok, err
+}
+
+// retained reports whether fetchedAt is still inside ObservationRetention.
+// A timestamp exactly one window old is expired, the same rule as identityTTL.
+func (r *Resolver) retained(at time.Time) bool {
+	if at.IsZero() {
+		return false
+	}
+	return r.clock().Before(at.Add(resolverobservation.ObservationRetention))
+}
+
+// withinWindow drops a row that can no longer decide a lookup. The newest
+// row of a key is the youngest, so an expired newest means every older row
+// of that read is expired too.
+func (r *Resolver) withinWindow(obs Observation, ok bool, err error) (Observation, bool, error) {
+	if err != nil || !ok {
+		return obs, ok, err
+	}
+	if !r.retained(obs.FetchedAt) {
+		return Observation{}, false, nil
+	}
+	return obs, true, nil
 }
 
 func networkFailure(err error) bool {
@@ -203,14 +231,14 @@ func (r *Resolver) newestOK(ctx context.Context, key string) (Observation, bool,
 	if r.store == nil {
 		return Observation{}, false, nil
 	}
-	return r.store.NewestOK(ctx, ResolverName, key)
+	return r.withinWindow(r.store.NewestOK(ctx, ResolverName, key))
 }
 
 func (r *Resolver) newestAny(ctx context.Context, key string) (Observation, bool, error) {
 	if r.store == nil {
 		return Observation{}, false, nil
 	}
-	return r.store.Newest(ctx, ResolverName, key)
+	return r.withinWindow(r.store.Newest(ctx, ResolverName, key))
 }
 
 // resolved is one job's identity or the error that names why it failed.
@@ -255,8 +283,9 @@ func (r *Resolver) resolveMany(ctx context.Context, jobs []Job) []resolved {
 
 // resolveJobs is the store path for one OpenFIGI batch. keepRows is the
 // link's TICKER and unfiltered ISIN lookups: a stored body with rows is
-// used at any age when the source answers 429 or cannot be reached.
-// The identity lookup does not do that for an ambiguous body.
+// used when the source answers 429 or cannot be reached, if that body is
+// still inside ObservationRetention. The identity lookup does not do that
+// for an ambiguous body. A row past the window is not a body.
 func (r *Resolver) resolveJobs(ctx context.Context, jobs []Job, keepRows bool) []resolved {
 	out := make([]resolved, len(jobs))
 	missAt := make([]int, 0, len(jobs))
