@@ -362,3 +362,80 @@ func LookupManual(ctx context.Context, conn postgres.Query, ticker string) (Manu
 	}
 	return identity, true, nil
 }
+
+// LookupManualForListing is the manual pin on the instrument that holds
+// isin, when that instrument has a listing covering today. The listing is
+// how a holding given by ISIN reaches the pin. found is false when the
+// ISIN is not one this process stores, when it has no listing covering
+// today, or when that listing's instrument has no manual pin. Two
+// instruments, or two manual tickers, is an error and nothing is chosen.
+func LookupManualForListing(ctx context.Context, conn postgres.Query, isin string) (ManualIdentity, bool, error) {
+	normalized, err := NormalizeISIN(isin)
+	if err != nil {
+		return ManualIdentity{}, false, nil
+	}
+	rows, err := conn.Query(ctx, `
+		SELECT i.id
+		  FROM instrument i
+		 WHERE i.isin = $1
+		   AND EXISTS (
+				SELECT 1 FROM listing l
+				 WHERE l.instrument_id = i.id
+				   AND l.valid_from <= CURRENT_DATE
+				   AND (l.valid_to IS NULL OR CURRENT_DATE < l.valid_to)
+		   )
+		   AND EXISTS (
+				SELECT 1 FROM instrument_identifier d
+				 WHERE d.instrument_id = i.id
+				   AND d.scheme = 'ticker' AND d.namespace = 'US'
+				   AND d.source = 'manual' AND d.superseded_at IS NULL
+				   AND d.valid_from <= CURRENT_DATE
+				   AND (d.valid_to IS NULL OR CURRENT_DATE < d.valid_to)
+		   )`, normalized)
+	if err != nil {
+		return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", normalized, err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", normalized, err)
+		}
+		ids = append(ids, id)
+	}
+	if err = rows.Err(); err != nil {
+		return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", normalized, err)
+	}
+	if len(ids) == 0 {
+		return ManualIdentity{}, false, nil
+	}
+	if len(ids) > 1 {
+		return ManualIdentity{}, false, fmt.Errorf("pin %s: more than one instrument", normalized)
+	}
+	tickerRows, err := conn.Query(ctx, `
+		SELECT value FROM instrument_identifier
+		 WHERE instrument_id = $1 AND scheme = 'ticker' AND namespace = 'US'
+		   AND source = 'manual' AND superseded_at IS NULL
+		   AND valid_from <= CURRENT_DATE
+		   AND (valid_to IS NULL OR CURRENT_DATE < valid_to)`, ids[0])
+	if err != nil {
+		return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", normalized, err)
+	}
+	defer tickerRows.Close()
+	var tickers []string
+	for tickerRows.Next() {
+		var value string
+		if err = tickerRows.Scan(&value); err != nil {
+			return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", normalized, err)
+		}
+		tickers = append(tickers, value)
+	}
+	if err = tickerRows.Err(); err != nil {
+		return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", normalized, err)
+	}
+	if len(tickers) != 1 {
+		return ManualIdentity{}, false, fmt.Errorf("pin %s: %d manual tickers", normalized, len(tickers))
+	}
+	return LookupManual(ctx, conn, tickers[0])
+}

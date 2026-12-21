@@ -17,6 +17,12 @@ type ManualLookup interface {
 	ManualIdentity(ctx context.Context, ticker string) (Identity, bool, error)
 }
 
+// ListingPin is a manual pin reached from an ISIN holding's listing.
+// A lookup that does not implement it leaves ISIN resolution unchanged.
+type ListingPin interface {
+	ManualForListing(ctx context.Context, isin string) (Identity, bool, error)
+}
+
 // Resolver maps tickers and ISINs through OpenFIGI and stores every call.
 type Resolver struct {
 	client *Client
@@ -261,6 +267,20 @@ func (r *Resolver) resolveJobs(ctx context.Context, jobs []Job, keepRows bool) [
 		if job.IDValue == "" {
 			out[i].Err = errors.New("openfigi isin is empty")
 			continue
+		}
+		if job.IDType == "ID_ISIN" && r.manual != nil {
+			pins, ok := r.manual.(ListingPin)
+			if ok {
+				id, found, pinErr := pins.ManualForListing(ctx, job.IDValue)
+				if pinErr != nil {
+					out[i].Err = pinErr
+					continue
+				}
+				if found {
+					out[i] = resolved{ID: id}
+					continue
+				}
+			}
 		}
 		if job.IDType == "TICKER" && r.manual != nil {
 			id, ok, err := r.manual.ManualIdentity(ctx, job.IDValue)
