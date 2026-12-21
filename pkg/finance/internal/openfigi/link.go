@@ -15,9 +15,13 @@ import (
 // A later create reads it instead of asking again inside the TTL.
 const nameLinkResolver = "name_link"
 
+// lindeISIN is the one Irish-domiciled ISIN that lists in the United
+// States. Any other IE ISIN is not that exception.
+const lindeISIN = "IE00BZ12WP82"
+
 // linkFileTicker is the US listing for fileTicker when ID_ISIN with
-// exchCode US returned no identifier. The ISIN prefix is US, or IE for
-// Linde plc, the holding currency is USD, and every as-of price is
+// exchCode US returned no identifier. The ISIN prefix is US, or
+// lindeISIN, the holding currency is USD, and every as-of price is
 // within 2% of the split-adjusted close. It then links when the
 // unfiltered ISIN answer and the US ticker are the same non-empty
 // share class, or, when those FIGIs differ, when the names are the
@@ -37,14 +41,14 @@ func (r *Resolver) linkFileTicker(ctx context.Context, isin, fileTicker, company
 	if isin == "" || fileTicker == "" {
 		return Identity{}, false, nil
 	}
-	// A US listing's ISIN is US. Linde plc is the exception: IE00BZ12WP82
-	// is Irish-domiciled and listed in the United States. The holding's
-	// currency has to be the ticker's currency, USD.
-	prefix := securitymaster.CountryPrefix(isin)
+	// A US listing's ISIN is US. Linde plc (lindeISIN) is the exception:
+	// it is Irish-domiciled and listed in the United States. Another IE
+	// ISIN is not. The holding's currency has to be the ticker's
+	// currency, USD.
 	// A price, currency, or prefix miss is this as-of only. Recording it
 	// as no_match would hide an earlier ok link, and a later window whose
 	// price does agree would then refuse without looking.
-	if (prefix != "US" && prefix != "IE") || !strings.EqualFold(strings.TrimSpace(currency), "USD") || !pricesAgreeAll(points) {
+	if !usOrLinde(isin) || !strings.EqualFold(strings.TrimSpace(currency), "USD") || !pricesAgreeAll(points) {
 		return Identity{}, false, nil
 	}
 	if cached, decided, err := r.cachedLink(ctx, isin); err != nil || decided {
@@ -141,6 +145,13 @@ func linkRows(rows []Row, id Identity, company string) (bool, string, string, []
 		return false, "", "", nil
 	}
 	return true, "name", venueClass, nil
+}
+
+func usOrLinde(isin string) bool {
+	if securitymaster.CountryPrefix(isin) == "US" {
+		return true
+	}
+	return isin == lindeISIN
 }
 
 func pricesAgreeAll(points []linkPrice) bool {

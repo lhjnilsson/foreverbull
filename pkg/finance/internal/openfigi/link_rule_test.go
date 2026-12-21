@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -474,6 +475,30 @@ func TestGermanISINDoesNotLinkToLindeWhenThePriceAgrees(t *testing.T) {
 	}})
 	require.Error(t, err)
 	require.NotEqual(t, usercopy.NoLongerListed("oef-2022", "LIN", isin, "LINDE PLC"), err.Error())
+}
+
+func TestLinkRefusesAnIrishISINThatIsNotLinde(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		http.Error(w, "no", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	client, err := NewClient(ClientOptions{BaseURL: srv.URL})
+	require.NoError(t, err)
+	resolver := NewResolver(client, nil)
+	points := []linkPrice{{Unit: 100, Close: 100}}
+
+	id, ok, err := resolver.linkFileTicker(context.Background(), "IE00B4BNMY34", "CSPX", "ISHARES CORE", "USD", points)
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Empty(t, id.Ticker)
+	require.Zero(t, calls.Load())
+
+	_, _, err = resolver.linkFileTicker(context.Background(), lindeISIN, "LIN", "LINDE PLC", "USD", points)
+	require.Error(t, err)
+	require.Equal(t, int32(1), calls.Load())
 }
 
 func TestLinkRefusesAPriceOutsideTwoPercent(t *testing.T) {
