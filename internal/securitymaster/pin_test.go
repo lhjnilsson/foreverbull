@@ -129,6 +129,60 @@ func TestPinRefusesWhenAnotherInstrumentHoldsTheFoldedTicker(t *testing.T) {
 	require.Zero(t, added)
 }
 
+func TestManualPinAppliesToAnISINHoldingThroughItsListing(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	resetSecurityDB(t, ctx, pool)
+	require.NoError(t, execScript(ctx, pool, legacySchema))
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+
+	const isin = "US0378331005"
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument (id, isin, name, kind, created_at, created_by)
+		VALUES ('ins_aapl', $1, 'Apple', 'equity', now(), 'test')`, isin)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		VALUES ('ins_aapl', 'figi_share_class', '', 'BBG001S5N8V8', '2010-01-01', 'migration', now())`)
+	require.NoError(t, err)
+
+	_, ok, err := LookupManualForListing(ctx, pool, isin)
+	require.NoError(t, err)
+	require.False(t, ok, "a share class with no listing is not the holding's pin")
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO listing (instrument_id, market, currency, valid_from)
+		VALUES ('ins_aapl', 'US', 'USD', '2010-01-01')`)
+	require.NoError(t, err)
+	_, ok, err = LookupManualForListing(ctx, pool, isin)
+	require.NoError(t, err)
+	require.False(t, ok, "a listing with no manual pin is not a pin")
+
+	pinned, err := PinInstrument(ctx, pool, PinRequest{
+		Symbol: "AAPL", ShareClassFIGI: "BBG001S5N8V8", CompositeFIGI: "BBG000B9XRY4", Name: "Apple",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "ins_aapl", pinned.InstrumentID)
+
+	got, ok, err := LookupManualForListing(ctx, pool, isin)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, pinned.InstrumentID, got.InstrumentID)
+	require.Equal(t, "BBG001S5N8V8", got.ShareClassFIGI)
+	require.Equal(t, "AAPL", got.Symbol)
+
+	_, err = pool.Exec(ctx, `DELETE FROM listing WHERE instrument_id = 'ins_aapl'`)
+	require.NoError(t, err)
+	_, ok, err = LookupManualForListing(ctx, pool, isin)
+	require.NoError(t, err)
+	require.False(t, ok, "without the holding's listing the pin does not apply")
+}
+
 func pinSource(t *testing.T, ctx context.Context, pool *pgxpool.Pool, instrumentID, scheme, value string) string {
 	t.Helper()
 	var source string

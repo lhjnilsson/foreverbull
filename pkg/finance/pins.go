@@ -18,10 +18,22 @@ func (m manualPins) ManualIdentity(ctx context.Context, ticker string) (openfigi
 	if err != nil || !ok {
 		return openfigi.Identity{}, false, err
 	}
+	return pinIdentity(got), true, nil
+}
+
+func (m manualPins) ManualForListing(ctx context.Context, isin string) (openfigi.Identity, bool, error) {
+	got, ok, err := securitymaster.LookupManualForListing(ctx, m.conn, isin)
+	if err != nil || !ok {
+		return openfigi.Identity{}, false, err
+	}
+	return pinIdentity(got), true, nil
+}
+
+func pinIdentity(got securitymaster.ManualIdentity) openfigi.Identity {
 	return openfigi.Identity{
 		ShareClassFIGI: got.ShareClassFIGI,
 		CompositeFIGI:  got.CompositeFIGI,
 		Ticker:         got.Symbol,
 		Name:           got.Name,
-	}, true, nil
+	}
 }

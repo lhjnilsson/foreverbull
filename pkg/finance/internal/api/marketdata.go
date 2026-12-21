@@ -555,6 +555,23 @@ func (fs *MarketdataServer) lookupCurrentListing(ctx context.Context, symbol str
 	if inst == nil || strings.TrimSpace(inst.ISIN) == "" {
 		return symbol, "", nil
 	}
+	// A manual pin on this holding's listing wins over OpenFIGI. The file
+	// ticker is not a Yahoo request, and neither is a later OpenFIGI ticker.
+	pinned, pinnedOK, pinErr := securitymaster.LookupManualForListing(ctx, fs.pgx, inst.ISIN)
+	if pinErr != nil {
+		log.Error().Err(pinErr).Str("symbol", symbol).Str("isin", inst.ISIN).
+			Msg("historical data download failed: the manual pin could not be read")
+		return "", "", internalDownloadError(symbol, "manual pin", pinErr)
+	}
+	if pinnedOK {
+		yahoo, spellErr := mapping.Spell("yahoo", pinned.Symbol, "", nil)
+		if spellErr != nil || !ticker.Valid(yahoo) {
+			log.Warn().Str("symbol", symbol).Str("provider_symbol", ticker.Logged(pinned.Symbol)).
+				Msg("manual pin returned a ticker outside the symbol pattern")
+			return "", "", downloadFailedError(symbol)
+		}
+		return yahoo, inst.ID, nil
+	}
 	found, searchErr := fs.marketdata.SearchAsset(ctx, inst.ISIN)
 	if searchErr != nil {
 		log.Error().Err(searchErr).Str("symbol", symbol).Str("isin", inst.ISIN).
