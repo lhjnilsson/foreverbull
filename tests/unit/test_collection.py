@@ -30,7 +30,7 @@ _SMOKE = (
     "e2e/test_features.py::test_the_demo_runs_total_and_price_returns_follow_from_its_value_and_dividends",
     "e2e/test_features.py::test_the_demo_runs_metrics_match_a_recomputation_from_its_daily_returns",
     "e2e/test_features.py::test_the_demo_run_has_one_period_per_nyse_session",
-    "e2e/test_features.py::test_the_demo_runs_stored_fills_carry_instrument_ids",
+    "e2e/test_features.py::test_the_demo_runs_stored_fills_carry_instrument_ids_and_the_ticker_on_that_day",
     "e2e/test_features.py::test_the_demo_runs_fills_come_on_the_next_session_at_the_close_with_slippage",
     "e2e/test_features.py::test_a_stale_bundle_rebuilds_exactly_once",
     "e2e/test_features.py::test_the_broker_keeps_working_through_a_zipline_restart",

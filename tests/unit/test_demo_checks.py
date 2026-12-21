@@ -255,7 +255,7 @@ def test_fill_rejects_a_same_session_price(capsys):
 
 def test_fill_instruments_read_the_pod_transactions():
     record = _record([_period("2021-01-04")])
-    record["transactions"] = [{"symbol": "AAPL", "instrument_id": "ins_aapl"}]
+    record["transactions"] = [{"symbol": "AAPL", "instrument_id": "ins_aapl", "symbol_on_day": "AAPL"}]
     with pytest.raises(AssertionError, match="stored no fills"):
         check_fill_instruments(record)
 
@@ -264,17 +264,49 @@ def test_fill_instruments_reject_a_fill_with_no_id():
     record = _record(
         [_period("2021-01-04")],
         transactions=[
-            {"symbol": "AAPL", "instrument_id": "ins_aapl"},
-            {"symbol": "MSFT", "instrument_id": "  "},
+            {"symbol": "AAPL", "instrument_id": "ins_aapl", "symbol_on_day": "AAPL"},
+            {"symbol": "MSFT", "instrument_id": "  ", "symbol_on_day": "MSFT"},
         ],
     )
     with pytest.raises(AssertionError, match="1 fills have no instrument id"):
         check_fill_instruments(record)
 
 
+def test_fill_instruments_reject_a_fill_with_no_ticker_on_that_day():
+    record = _record(
+        [_period("2021-01-04")],
+        transactions=[{"symbol": "AAPL", "instrument_id": "ins_aapl", "symbol_on_day": "  "}],
+    )
+    with pytest.raises(AssertionError, match="ins_aapl on None has no ticker on that day"):
+        check_fill_instruments(record)
+
+
 def test_fill_instruments_accept_a_stored_id():
     record = _record(
         [_period("2021-01-04")],
-        transactions=[{"symbol": "AAPL", "instrument_id": "ins_aapl"}],
+        transactions=[{"symbol": "AAPL", "instrument_id": "ins_aapl", "symbol_on_day": "AAPL"}],
     )
     check_fill_instruments(record)
+
+
+def test_fill_instruments_accept_a_renamed_ticker():
+    record = _record(
+        [_period("2022-06-08")],
+        transactions=[
+            {"symbol": "META", "instrument_id": "ins_meta", "dt": "2022-06-08", "symbol_on_day": "FB"},
+            {"symbol": "META", "instrument_id": "ins_meta", "dt": "2022-06-09", "symbol_on_day": "META"},
+            {"symbol": "AAPL", "instrument_id": "ins_aapl", "dt": "2022-06-08", "symbol_on_day": "AAPL"},
+        ],
+    )
+    check_fill_instruments(record)
+
+
+def test_fill_instruments_reject_the_wrong_ticker_on_that_day():
+    record = _record(
+        [_period("2022-06-09")],
+        transactions=[
+            {"symbol": "META", "instrument_id": "ins_meta", "dt": "2022-06-09", "symbol_on_day": "FB"},
+        ],
+    )
+    with pytest.raises(AssertionError, match="wanted META"):
+        check_fill_instruments(record)

@@ -42,12 +42,12 @@ Feature: Demo backtest
     Then the demo run has one period per NYSE session
 
   @smoke
-  Scenario: The demo run's stored fills carry instrument ids
+  Scenario: The demo run's stored fills carry instrument ids and the ticker on that day
     Given foreverbull is running
     And a project made from the simple template
     And the demo backtest has been run
     When I read the demo run's periods, fills and bars
-    Then the demo run's stored fills carry instrument ids
+    Then the demo run's stored fills carry instrument ids and the ticker on that day
 
   @smoke
   Scenario: The demo run's fills come on the next session at the close with slippage

@@ -200,6 +200,21 @@ def _record_symbol(item: dict) -> str:
     return symbol
 
 
+def _record_on_day(item: dict) -> str:
+    """The ticker on that session, or empty when the result has none.
+
+    An empty value stays on the row so the fill check can fail it. A
+    renamed ticker keeps symbol as the bundle name and this field as the
+    name used that day.
+    """
+    if not isinstance(item, dict) or "symbol_on_day" not in item:
+        return ""
+    value = item["symbol_on_day"]
+    if not isinstance(value, str):
+        return ""
+    return value.strip()
+
+
 def _record_instrument(item: dict) -> str:
     """The stored instrument id, or empty when the result has none.
 
@@ -367,6 +382,7 @@ def _transactions(frame: pd.DataFrame) -> list[dict]:
                     "sid": _record_sid(item),
                     "symbol": _record_symbol(item),
                     "instrument_id": _record_instrument(item),
+                    "symbol_on_day": _record_on_day(item),
                 }
             )
     return rows
