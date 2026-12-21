@@ -57,7 +57,7 @@ func TestLinkOpenFIGIErrorIsTheRequestRejectedRefusal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			screen := recordedScreen(t, tc.hold, listed)
-			err := screen.ScreenHolding(context.Background(), "oef-2022", tc.hold.symbol, tc.hold.isin, tc.hold.company)
+			err := screenHolding(context.Background(), screen, "oef-2022", tc.hold.symbol, tc.hold.isin, tc.hold.company)
 			require.EqualError(t, err, usercopy.IdentityRequestRejected("oef-2022", "DD"))
 			require.NotContains(t, err.Error(), jobError)
 			obs, ok, storeErr := screen.resolver.store.Newest(context.Background(), ResolverName, tc.key)
@@ -89,7 +89,7 @@ func TestLinkOpenFIGIOutageIsTheUnreachableRefusal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			screen, seen := linkOutageScreen(t, tc.failKey)
-			err := screen.ScreenHolding(context.Background(), "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC")
+			err := screenHolding(context.Background(), screen, "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC")
 			require.EqualError(t, err, usercopy.IdentityUnreachable("oef-2022", "DD"))
 			require.NotContains(t, seen(), "ID_ISIN|US26614N1028|US|unlisted")
 			if tc.name == "venue" {

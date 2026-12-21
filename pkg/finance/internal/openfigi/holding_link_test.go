@@ -76,7 +76,7 @@ func TestScreenHoldingAcceptsTheRecordedSP100Rows(t *testing.T) {
 			t.Parallel()
 			tc.unit, tc.close = 100, 100
 			screen := recordedScreen(t, tc, listed)
-			err := screen.ScreenHolding(context.Background(), "oef-2022", tc.symbol, tc.isin, tc.company)
+			err := screenHolding(context.Background(), screen, "oef-2022", tc.symbol, tc.isin, tc.company)
 			require.NoError(t, err)
 		})
 	}
@@ -97,7 +97,7 @@ func TestScreenHoldingWalgreensStaysDelisted(t *testing.T) {
 		unlisted: rowResult("WBA", "WALGREENS BOOTS ALLIANCE INC", "BBG001S5XBY7", "BBG000BCPH44", "Common Stock", "Common Stock"),
 	}
 	screen := recordedScreen(t, tc, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	err := screen.ScreenHolding(context.Background(), "oef-2022", tc.symbol, tc.isin, tc.company)
+	err := screenHolding(context.Background(), screen, "oef-2022", tc.symbol, tc.isin, tc.company)
 	require.EqualError(t, err, usercopy.NoLongerListed("oef-2022", "WBA", tc.isin, tc.company))
 }
 
@@ -112,7 +112,7 @@ func TestScreenHoldingRejectsADifferentCompanyAndAFund(t *testing.T) {
 		ticker: rowResult("ZZ", "APPLE INC", "BBG0000000BB", "BBG0000000BB", "Common Stock", "Common Stock"),
 	}
 	screen := recordedScreen(t, different, listed)
-	err := screen.ScreenHolding(context.Background(), "oef-2022", different.symbol, different.isin, different.company)
+	err := screenHolding(context.Background(), screen, "oef-2022", different.symbol, different.isin, different.company)
 	require.EqualError(t, err, usercopy.NoIdentity("oef-2022", "ZZ", usercopy.RoleHolding, "ZZ", ""))
 
 	fund := recordedHolding{
@@ -121,6 +121,6 @@ func TestScreenHoldingRejectsADifferentCompanyAndAFund(t *testing.T) {
 		us: rowResult("XTSLA", "BLCKRCK CASH-TRSRY-SL AGNCY", "BBG000CASH01", "BBG000CASH01", "Open-End Fund", "Mutual Fund"),
 	}
 	screen = recordedScreen(t, fund, listed)
-	err = screen.ScreenHolding(context.Background(), "oef-2022", fund.symbol, fund.isin, fund.company)
+	err = screenHolding(context.Background(), screen, "oef-2022", fund.symbol, fund.isin, fund.company)
 	require.EqualError(t, err, usercopy.TypeDisagreement("oef-2022", "XTSLA", "EQUITY", "Mutual Fund", usercopy.RoleHolding, "CASH", "XTSLA"))
 }

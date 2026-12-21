@@ -18,7 +18,6 @@ import (
 // IdentityScreen is the create-time FIGI check. The process sets it before
 // it serves. Tests replace it and restore the previous one.
 type IdentityScreen interface {
-	ScreenHolding(ctx context.Context, backtest, symbol, isin, company string) error
 	ScreenHoldings(ctx context.Context, backtest string, lines []usercopy.HoldingLine) error
 	ScreenTicker(ctx context.Context, backtest, symbol string, windowStart time.Time, role usercopy.Role) error
 	ScreenTickers(ctx context.Context, backtest string, symbols []string, windowStart time.Time, role usercopy.Role) error

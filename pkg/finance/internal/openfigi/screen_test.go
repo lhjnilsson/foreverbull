@@ -19,6 +19,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// screenHolding is the one-row form tests used to call on Screen. The
+// as-of and the USD unit stay here so production never hard-codes a
+// holdings date or reads a test-only price.
+func screenHolding(ctx context.Context, screen *Screen, backtest, symbol, isin, company string) error {
+	asOf := time.Date(2022, 5, 31, 0, 0, 0, 0, time.UTC)
+	line := usercopy.HoldingLine{
+		FileSymbol: symbol,
+		ISIN:       isin,
+		Company:    company,
+		Currency:   "USD",
+		AsOf:       asOf,
+	}
+	if priced, ok := screen.charts.(interface{ HoldingPrice(string) float64 }); ok {
+		line.UnitPrice = priced.HoldingPrice(isin)
+	}
+	if line.UnitPrice > 0 {
+		line.Prices = []usercopy.PriceOn{{AsOf: asOf, Unit: line.UnitPrice, Currency: "USD"}}
+	}
+	return screen.ScreenHoldings(ctx, backtest, []usercopy.HoldingLine{line})
+}
+
 func TestScreenTickerListingDate(t *testing.T) {
 	t.Parallel()
 	quotes := newChartQuotes(t)
@@ -53,7 +74,7 @@ func TestScreenHoldingResolvesFBToMETAAndDoesNotAskYahooForFB(t *testing.T) {
 	t.Parallel()
 	quotes := newChartQuotes(t)
 	screen := newFixtureScreen(t, quotes, false)
-	err := screen.ScreenHolding(context.Background(), "oef-2015", "FB", "US30303M1027", "FACEBOOK CLASS A  INC")
+	err := screenHolding(context.Background(), screen, "oef-2015", "FB", "US30303M1027", "FACEBOOK CLASS A  INC")
 	require.NoError(t, err)
 	require.NotContains(t, quotes.asked, "FB")
 	require.Contains(t, quotes.asked, "META")
@@ -70,11 +91,11 @@ func TestScreenHoldingDelistedThenOffline(t *testing.T) {
 	screen := NewScreen(NewResolver(client, &Memory{}), quotes)
 
 	want := usercopy.NoLongerListed("x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
-	err = screen.ScreenHolding(context.Background(), "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
+	err = screenHolding(context.Background(), screen, "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
 	require.EqualError(t, err, want)
 
 	down = true
-	err = screen.ScreenHolding(context.Background(), "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
+	err = screenHolding(context.Background(), screen, "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
 	require.EqualError(t, err, want)
 }
 
@@ -394,7 +415,7 @@ func TestUnreachableListedLookupDoesNotUseACachedUnlistedAnswer(t *testing.T) {
 	_, err = resolver.ResolveUnlisted(context.Background(), "US00507V1098")
 	require.NoError(t, err)
 	down = true
-	err = screen.ScreenHolding(context.Background(), "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
+	err = screenHolding(context.Background(), screen, "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
 	require.EqualError(t, err, "Couldn't create backtest 'x': OpenFIGI (api.openfigi.com) didn't respond when foreverbull asked it to identify ATVI. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again.")
 }
 
@@ -430,10 +451,10 @@ func TestRateLimitedDelistedHoldingReusesTheStoredAnswer(t *testing.T) {
 	store := &Memory{}
 	screen := NewScreen(NewResolver(client, store), &fixedChart{})
 	want := "Couldn't create backtest 'x': the fund held ATVI (US00507V1098, ACTIVISION BLIZZARD INC) in this window, but it's no longer listed and foreverbull has no price history for it. The backtest wasn't saved. Start the backtest after the fund stopped holding ATVI, then run `fbull backtest create` again."
-	err = screen.ScreenHolding(context.Background(), "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
+	err = screenHolding(context.Background(), screen, "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
 	require.EqualError(t, err, want)
 	limited = true
-	err = screen.ScreenHolding(context.Background(), "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
+	err = screenHolding(context.Background(), screen, "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
 	require.EqualError(t, err, want)
 	obs, ok, err := store.Newest(context.Background(), ResolverName, RequestKey(Job{IDType: "ID_ISIN", IDValue: "US00507V1098", ExchCode: "US"}))
 	require.NoError(t, err)
@@ -450,7 +471,7 @@ func TestRateLimitedHoldingWithNothingStored(t *testing.T) {
 	client, err := NewClient(ClientOptions{BaseURL: srv.URL})
 	require.NoError(t, err)
 	screen := NewScreen(NewResolver(client, &Memory{}), &fixedChart{})
-	err = screen.ScreenHolding(context.Background(), "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
+	err = screenHolding(context.Background(), screen, "x", "ATVI", "US00507V1098", "ACTIVISION BLIZZARD INC")
 	require.EqualError(t, err, "Couldn't create backtest 'x': OpenFIGI (api.openfigi.com) refused foreverbull's requests because it sent too many, so ATVI couldn't be identified. The backtest wasn't saved. Wait a few minutes, then run `fbull backtest create` again. An OpenFIGI API key raises the limit: put it in `.foreverbull/openfigi-api-key`, then run `fbenv create` or `fbenv update` again with the same options.")
 }
 
