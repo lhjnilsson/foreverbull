@@ -11,6 +11,39 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/test_helper"
 )
 
+func TestApplySchemaRefusesANameKeyedPin(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	_, err = pool.Exec(ctx, `
+		CREATE TABLE instrument (
+			id text PRIMARY KEY,
+			isin text UNIQUE,
+			name text
+		);
+		CREATE TABLE backtest_pin (
+			backtest_name text NOT NULL,
+			isin text NOT NULL,
+			as_of date NOT NULL,
+			listing_id bigint NOT NULL,
+			PRIMARY KEY (backtest_name, isin, as_of)
+		);
+		INSERT INTO backtest_pin (backtest_name, isin, as_of, listing_id)
+		VALUES ('demo', 'US0378331005', '2024-01-02', 1)`)
+	require.NoError(t, err)
+
+	err = applySchema(ctx, pool)
+	require.EqualError(t, err, "backtest_pin is still keyed by backtest name and has no backtest_id; drop backtest_pin and start again")
+
+	var name, isin string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT backtest_name, isin FROM backtest_pin`).Scan(&name, &isin))
+	require.Equal(t, "demo", name)
+	require.Equal(t, "US0378331005", isin)
+}
+
 func TestSchemaSeedsTheUSMarket(t *testing.T) {
 	ctx := context.Background()
 	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
