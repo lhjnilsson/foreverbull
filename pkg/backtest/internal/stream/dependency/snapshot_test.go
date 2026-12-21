@@ -794,6 +794,22 @@ func TestLoadSnapshotWindowFailsOnUnusableRows(t *testing.T) {
 		" can't be used: row 1 (ABC) has no ISIN. Choose dates that don't include "+day.Format(time.DateOnly)+".")
 }
 
+func TestParseHoldingsDoesNotInventAnAsOf(t *testing.T) {
+	t.Parallel()
+
+	downloaded := testDate(t, "2022-12-31")
+	body, err := os.ReadFile("testdata/etf_snapshots/iShares_S_P_100/20221231.json")
+	require.NoError(t, err)
+	assets, published, err := parseHoldings(body, "iShares S&P 100", downloaded)
+	require.NoError(t, err)
+	require.True(t, published)
+	require.NotEmpty(t, assets)
+	for _, asset := range assets {
+		require.True(t, asset.HoldingsAsOf.IsZero(), asset.Symbol)
+	}
+	require.True(t, filePriceDate(assets).IsZero())
+}
+
 func TestParseHoldingsAllowsNullSector(t *testing.T) {
 	t.Parallel()
 
