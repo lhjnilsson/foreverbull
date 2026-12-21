@@ -337,7 +337,7 @@ func linkRowsFrom(one resolved, venue bool) ([]Row, error) {
 		return nil, one.Err
 	}
 	if one.Result.Error != "" {
-		return nil, fmt.Errorf("api.openfigi.com: %s: %w", one.Result.Error, ErrRejected)
+		return nil, fmt.Errorf("api.openfigi.com: %s: %w", clipUpstream(one.Result.Error), ErrRejected)
 	}
 	if len(one.Result.Data) > 0 && (one.Err == nil || errors.Is(one.Err, ErrAmbiguous)) {
 		return one.Result.Data, nil
@@ -352,7 +352,7 @@ func linkRowsFrom(one resolved, venue bool) ([]Row, error) {
 		if venue {
 			return nil, ErrRejected
 		}
-		return nil, fmt.Errorf("api.openfigi.com: %s", one.Result.Warning)
+		return nil, fmt.Errorf("api.openfigi.com: %s", clipUpstream(one.Result.Warning))
 	}
 	return one.Result.Data, nil
 }

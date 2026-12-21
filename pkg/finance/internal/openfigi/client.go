@@ -130,7 +130,7 @@ func (c *Client) MapISINMarkets(ctx context.Context, isin string) ([]Row, error)
 		return nil, errors.New("openfigi mapping returned no result")
 	}
 	if results[0].Error != "" {
-		return nil, fmt.Errorf("api.openfigi.com: %s", results[0].Error)
+		return nil, fmt.Errorf("api.openfigi.com: %s", clipUpstream(results[0].Error))
 	}
 	if strings.Contains(results[0].Warning, "No identifier found") {
 		return nil, ErrNoMatch

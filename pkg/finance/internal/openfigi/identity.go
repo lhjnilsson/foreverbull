@@ -94,13 +94,13 @@ func uniqueUS(rows []Row) (Identity, error) {
 
 func classify(result Result) (string, Identity, error) {
 	if result.Error != "" {
-		return "error", Identity{}, fmt.Errorf("api.openfigi.com: %s", result.Error)
+		return "error", Identity{}, fmt.Errorf("api.openfigi.com: %s", clipUpstream(result.Error))
 	}
 	if strings.Contains(result.Warning, "No identifier found") {
 		return "no_match", Identity{}, ErrNoMatch
 	}
 	if result.Warning != "" {
-		return "error", Identity{}, fmt.Errorf("api.openfigi.com: %s", result.Warning)
+		return "error", Identity{}, fmt.Errorf("api.openfigi.com: %s", clipUpstream(result.Warning))
 	}
 	id, err := uniqueUS(result.Data)
 	if errors.Is(err, ErrNoMatch) {
