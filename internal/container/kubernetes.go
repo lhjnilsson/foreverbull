@@ -556,19 +556,15 @@ func (e *engine) ServicePodNames(ctx context.Context) ([]string, error) {
 
 // servicePodOccupiesSlot is a service pod that is not finished. Pending,
 // running, and a pod that is still being deleted all count. Succeeded and
-// Failed do not.
+// Failed do not. Any other phase counts too.
 func servicePodOccupiesSlot(pod *corev1.Pod) bool {
 	if !isServicePod(pod) {
 		return false
 	}
-	switch pod.Status.Phase {
-	case corev1.PodSucceeded, corev1.PodFailed:
+	if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 		return false
-	case corev1.PodPending, corev1.PodRunning, corev1.PodUnknown:
-		return true
-	default:
-		return true
 	}
+	return true
 }
 
 func (e *engine) newServicePod(image, name, provider string, policy corev1.PullPolicy) *corev1.Pod {
@@ -1105,14 +1101,11 @@ func podHealth(pod *corev1.Pod) string {
 		return HealthUnhealthy
 	}
 
-	switch pod.Status.Phase {
-	case corev1.PodRunning:
+	if pod.Status.Phase == corev1.PodRunning {
 		return HealthHealthy
-	case corev1.PodPending, "":
-		return HealthStarting
-	case corev1.PodSucceeded, corev1.PodFailed, corev1.PodUnknown:
-		return HealthUnhealthy
-	default:
-		return HealthUnhealthy
 	}
+	if pod.Status.Phase == corev1.PodPending || pod.Status.Phase == "" {
+		return HealthStarting
+	}
+	return HealthUnhealthy
 }
