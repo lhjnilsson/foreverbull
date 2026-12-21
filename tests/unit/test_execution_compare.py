@@ -109,6 +109,7 @@ def test_run_transactions_keep_the_stored_instrument_id():
             "sid": 1,
             "symbol": "AAPL",
             "instrument_id": "ins_aapl",
+            "symbol_on_day": "",
         }
     ]
     missing = pd.DataFrame(
@@ -128,6 +129,28 @@ def test_run_transactions_keep_the_stored_instrument_id():
         }
     )
     assert bundle._transactions(missing)[0]["instrument_id"] == ""
+    assert bundle._transactions(missing)[0]["symbol_on_day"] == ""
+    renamed = pd.DataFrame(
+        {
+            "transactions": [
+                [
+                    {
+                        "amount": 10,
+                        "dt": "2021-06-01T00:00:00",
+                        "price": 1.25,
+                        "order_id": "a",
+                        "sid": 1,
+                        "symbol": "META",
+                        "instrument_id": "ins_meta",
+                        "symbol_on_day": "FB",
+                    }
+                ]
+            ]
+        }
+    )
+    got = bundle._transactions(renamed)[0]
+    assert got["symbol"] == "META"
+    assert got["symbol_on_day"] == "FB"
 
 
 def test_pickle_transactions_drop_only_the_order_id():

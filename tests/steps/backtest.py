@@ -296,9 +296,12 @@ def demo_sessions_match(demo_record):
     check_sessions(demo_record)
 
 
-@then("the demo run's stored fills carry instrument ids")
+@then("the demo run's stored fills carry instrument ids and the ticker on that day")
 def demo_fills_carry_instrument_ids(demo_record):
-    """Each stored fill has the instrument the manifest stamped."""
+    """Each stored fill has the instrument and the ticker on that day.
+
+    symbol_on_day may differ from the bundle ticker when the name changed.
+    """
     check_fill_instruments(demo_record)
 
 

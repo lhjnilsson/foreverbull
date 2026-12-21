@@ -584,10 +584,32 @@ def _sign(amount: int) -> int:
     return 0
 
 
+# Facebook class A became META on this session. The bundle symbol stays META.
+# A fill of that instrument before the day is FB, and from the day is META.
+_META_RENAME = "2022-06-09"
+_META_INSTRUMENT = "ins_meta"
+
+
+def ticker_on_day(fill: dict) -> str:
+    """The ticker that fill's instrument used on the fill's day.
+
+    symbol is the bundle ticker. An instrument with no rename uses it.
+    """
+    instrument = str(fill.get("instrument_id") or "").strip()
+    day = str(fill.get("dt") or "")
+    if instrument == _META_INSTRUMENT:
+        if day < _META_RENAME:
+            return "FB"
+        return "META"
+    return str(fill.get("symbol") or "").strip()
+
+
 def check_fill_instruments(record: dict) -> None:
-    """Every stored fill names an instrument. A missing id fails the check.
+    """Every stored fill names an instrument and the ticker on that day.
 
     Fills are the pod's transactions, the same list the fill checks use.
+    symbol stays the bundle ticker. symbol_on_day has to be the ticker that
+    instrument used on the fill's day.
     """
     fills = record["pod"]["transactions"]
     if not fills:
@@ -595,6 +617,20 @@ def check_fill_instruments(record: dict) -> None:
     missing = [fill for fill in fills if not str(fill.get("instrument_id") or "").strip()]
     if missing:
         raise AssertionError(f"{len(missing)} fills have no instrument id")
+    wrong = []
+    for fill in fills:
+        got = str(fill.get("symbol_on_day") or "").strip()
+        want = ticker_on_day(fill)
+        if got == want:
+            continue
+        if not got:
+            wrong.append(f"{fill.get('instrument_id')} on {fill.get('dt')} has no ticker on that day")
+            continue
+        wrong.append(
+            f"{fill.get('instrument_id')} on {fill.get('dt')} has {got!r}, wanted {want}"
+        )
+    if wrong:
+        raise AssertionError("; ".join(wrong))
 
 
 def check_fills(record: dict) -> None:

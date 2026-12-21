@@ -24,6 +24,7 @@ The suite lives in this directory. `tests/e2e/` is the Kind product flow: one `f
 | The demo run's total and price returns follow from its value and dividends | smoke | Total, price and daily return, and dividend cash on the ex-date. |
 | The demo run's metrics match a recomputation from its daily returns | smoke | Volatility, Sharpe, Sortino, drawdown, alpha, beta and the benchmark. |
 | The demo run has one period per NYSE session | smoke | The stored dates are the XNYS sessions in the demo window. |
+| The demo run's stored fills carry instrument ids and the ticker on that day | smoke | Each fill has an instrument id and symbol_on_day. A renamed ticker keeps the bundle symbol and symbol_on_day is the name that day. |
 | The demo run's fills come on the next session at the close with slippage | smoke | Next-session fills, slippage, commission and the volume cap. An order on the last session stays open. |
 | The Grafana dashboards link to the foreverbull web page | smoke | The overview and execution dashboards use the page origin, and the placeholder is gone. |
 | Remote gRPC over TLS through Traefik works | smoke | The broker answers a TLS dial through Traefik. |
