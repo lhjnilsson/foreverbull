@@ -114,11 +114,11 @@ func CreateBacktestFromBacktest(ctx context.Context, msg stream.Message) error {
 			if errors.As(err, &conflict) {
 				return plainSentence(usercopy.ScreenedConflict(b.GetName(), conflict.Symbol))
 			}
-			symbol := "the backtest"
-			if len(accepted) > 0 {
-				symbol = accepted[0].Symbol
+			symbols := make([]string, 0, len(accepted))
+			for _, item := range accepted {
+				symbols = append(symbols, item.Symbol)
 			}
-			return plainSentence(usercopy.ScreenedStore(b.GetName(), symbol))
+			return plainSentence(usercopy.ScreenedStore(b.GetName(), symbols))
 		}
 		return nil
 	})
