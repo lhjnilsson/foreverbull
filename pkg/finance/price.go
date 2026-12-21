@@ -1,9 +1,12 @@
 package finance
 
 import (
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/lhjnilsson/foreverbull/internal/environment"
+	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/mapping"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 )
@@ -21,6 +24,37 @@ func FormatProviderSymbol(provider, ticker, mic string) (string, error) {
 // an empty MIC is the US composite.
 func ProviderSpelling(provider, symbol, mic string, hints []string) (string, error) {
 	return mapping.Spell(provider, symbol, mic, hints)
+}
+
+// SuffixMarket is the non-US listing a provider spelling refused because
+// the MIC spells a suffix. ok is false when err is some other failure.
+// The symbol includes the suffix, and the fields are the ones the
+// non-US refusal sentence already uses.
+func SuffixMarket(err error) (usercopy.MarketSymbol, bool) {
+	var off *mapping.NonUSSuffixError
+	if !errors.As(err, &off) || off == nil || off.Symbol == "" {
+		return usercopy.MarketSymbol{}, false
+	}
+	got, refused, classErr := marketdata.Classify("yahoo", off.Symbol, marketdata.Quote{}, nil)
+	if classErr != nil || !refused {
+		got = usercopy.MarketSymbol{Symbol: off.Symbol, Suffix: off.Suffix}
+	}
+	return suffixCurrency(got), true
+}
+
+// suffixCurrency fills the currency the suffix refusal already names when
+// the quote did not. London is GBP. Xetra is EUR.
+func suffixCurrency(s usercopy.MarketSymbol) usercopy.MarketSymbol {
+	if s.Currency != "" {
+		return s
+	}
+	switch strings.ToUpper(s.Suffix) {
+	case "L", "UK":
+		s.Currency = "GBP"
+	case "DE":
+		s.Currency = "EUR"
+	}
+	return s
 }
 
 // CanonicalTicker is the one stored spelling of ticker. A separated share

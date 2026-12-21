@@ -74,9 +74,40 @@ func TestFormatProviderPlainTickerAndRefusals(t *testing.T) {
 	_, err = FormatProvider("yahoo", " ", "")
 	require.EqualError(t, err, "provider symbol: ticker is empty")
 	_, err = FormatProvider("stooq", "BRK-B", "XLON")
-	require.ErrorContains(t, err, "MIC XLON")
+	var londonStooq *NonUSSuffixError
+	require.ErrorAs(t, err, &londonStooq)
+	require.Equal(t, "BRK-B.L", londonStooq.Symbol)
+	require.Equal(t, "L", londonStooq.Suffix)
 	_, err = FormatProvider("yahoo", "SAP", "XETR")
-	require.ErrorContains(t, err, "MIC XETR")
+	var xetra *NonUSSuffixError
+	require.ErrorAs(t, err, &xetra)
+	require.Equal(t, "SAP.DE", xetra.Symbol)
 	_, err = FormatProvider("binance", "AAPL", "")
 	require.ErrorContains(t, err, "unknown provider")
+}
+
+func TestFormatProviderRecognisesNonUSSuffixes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		provider, ticker, mic, symbol, suffix string
+	}{
+		{provider: "stooq", ticker: "ERIC", mic: "XSTO", symbol: "ERIC.ST", suffix: "ST"},
+		{provider: "alpaca", ticker: "ERIC", mic: "XSTO", symbol: "ERIC.ST", suffix: "ST"},
+		{provider: "stooq", ticker: "SAP", mic: "XETR", symbol: "SAP.DE", suffix: "DE"},
+		{provider: "alpaca", ticker: "SAP", mic: "XETR", symbol: "SAP.DE", suffix: "DE"},
+		{provider: "stooq", ticker: "SAP", mic: "XFRA", symbol: "SAP.F", suffix: "F"},
+		{provider: "alpaca", ticker: "SAP", mic: "XFRA", symbol: "SAP.F", suffix: "F"},
+		{provider: "yahoo", ticker: "SAP", mic: "XFRA", symbol: "SAP.F", suffix: "F"},
+		{provider: "yahoo", ticker: "ERIC", mic: "XSTO", symbol: "ERIC.ST", suffix: "ST"},
+	}
+	for _, tc := range cases {
+		_, err := FormatProvider(tc.provider, tc.ticker, tc.mic)
+		var got *NonUSSuffixError
+		require.ErrorAs(t, err, &got, "%s %s %s", tc.provider, tc.ticker, tc.mic)
+		require.Equal(t, tc.symbol, got.Symbol)
+		require.Equal(t, tc.suffix, got.Suffix)
+		require.NotContains(t, err.Error(), "MIC")
+	}
+	_, err := FormatProvider("stooq", "ERIC", "XBER")
+	require.ErrorContains(t, err, "MIC XBER")
 }

@@ -198,6 +198,106 @@ func (s *SessionTest) TestCreateExecutionRefusesALondonListing() {
 	s.Zero(executions)
 }
 
+func (s *SessionTest) TestPinnedNonUSSuffixRefusesInsteadOfARawError() {
+	restore := finance.SetQuoteReader(func(context.Context, string, string, string) (finance.Quote, error) {
+		return finance.Quote{Exchange: "NMS", Currency: "USD", Reported: true}, nil
+	})
+	defer restore()
+	cases := []struct {
+		name, provider, ticker, isin, market, mic, currency, symbol, detail string
+	}{
+		{name: "pin-st", provider: "stooq", ticker: "ERIC", isin: "SE0000108656", market: "SE", mic: "XSTO", currency: "SEK", symbol: "ERIC.ST", detail: "the .ST suffix isn't a US exchange"},
+		{name: "pin-de", provider: "alpaca", ticker: "SAP", isin: "DE0007164600", market: "DE", mic: "XETR", currency: "EUR", symbol: "SAP.DE", detail: "Xetra, EUR"},
+		{name: "pin-f", provider: "stooq", ticker: "SAP", isin: "DE0007164600", market: "DE", mic: "XFRA", currency: "EUR", symbol: "SAP.F", detail: "the .F suffix isn't a US exchange"},
+	}
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			s.pinNonUS(tc.name, tc.provider, tc.ticker, tc.isin, tc.market, tc.mic, tc.currency)
+			client, session := s.sessionClient(tc.name)
+			_, err := client.CreateExecution(context.Background(), &servicePb.CreateExecutionRequest{
+				Session:   session.GetId(),
+				StartDate: &pb.Date{Year: 2024, Month: 1, Day: 2},
+				EndDate:   &pb.Date{Year: 2024, Month: 6, Day: 30},
+				Algorithm: &service_pb.Algorithm{},
+			})
+			sentence := "Couldn't run backtest '" + tc.name + "': " + tc.symbol + " is listed outside the US (" + tc.detail + "). Global markets aren't supported yet. Nothing was run. Delete it with `fbull backtest delete " + tc.name + "`, remove " + tc.symbol + " from the backtest file, then create it again with `fbull backtest create`."
+			s.Require().EqualError(err, "rpc error: code = FailedPrecondition desc = "+sentence)
+			s.NotContains(err.Error(), "MIC")
+			s.NotContains(err.Error(), "provider symbol")
+			var executions int
+			s.Require().NoError(s.conn.QueryRow(context.Background(), `SELECT count(*) FROM backtest_execution WHERE session = $1`, session.GetId()).Scan(&executions))
+			s.Zero(executions)
+		})
+	}
+}
+
+func (s *SessionTest) pinNonUS(name, provider, ticker, isin, market, mic, currency string) {
+	s.T().Helper()
+	ctx := context.Background()
+	_, err := s.conn.Exec(ctx, `
+		INSERT INTO market (code, country, currency, calendar, venue_order)
+		VALUES ($1, $1, $2, $3, ARRAY[$3])
+		ON CONFLICT (code) DO NOTHING`, market, currency, mic)
+	s.Require().NoError(err)
+	_, err = s.conn.Exec(ctx, `
+		INSERT INTO instrument (id, isin, name) VALUES ($1, $1, $2)
+		ON CONFLICT (id) DO NOTHING`, isin, ticker)
+	s.Require().NoError(err)
+	var listingID int64
+	s.Require().NoError(s.conn.QueryRow(ctx, `
+		INSERT INTO listing (instrument_id, market, mic, currency, valid_from)
+		VALUES ($1, $2, $3, $4, '2010-01-01')
+		RETURNING id`, isin, market, mic, currency).Scan(&listingID))
+	_, err = s.conn.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		SELECT $1, 'ticker', 'US', $2, '2010-01-01', 'migration', '2010-01-02'
+		 WHERE NOT EXISTS (
+			SELECT 1 FROM instrument_identifier
+			 WHERE instrument_id = $1 AND scheme = 'ticker' AND namespace = 'US'
+			   AND value = $2 AND superseded_at IS NULL)`, isin, ticker)
+	s.Require().NoError(err)
+	backtests := repository.Backtest{Conn: s.conn}
+	_, _, err = backtests.Create(ctx, &backtest.Backtest{
+		Name: name, Benchmark: ticker, Provider: provider,
+		Periods: []*backtest.Backtest_Period{{
+			StartDate: &pb.Date{Year: 2024, Month: 1, Day: 1},
+			EndDate:   &pb.Date{Year: 2024, Month: 12, Day: 31},
+			Assets:    []*backtest.Backtest_Period_Asset{{Symbol: ticker, Enabled: true}},
+		}},
+	})
+	s.Require().NoError(err)
+	var backtestID string
+	s.Require().NoError(s.conn.QueryRow(ctx, `SELECT id FROM backtest WHERE name = $1`, name).Scan(&backtestID))
+	_, err = s.conn.Exec(ctx, `
+		INSERT INTO backtest_pin (backtest_id, backtest_name, instrument_id, isin, as_of, listing_id)
+		VALUES ($1, $2, $3, $3, '2010-01-01', $4)`, backtestID, name, isin, listingID)
+	s.Require().NoError(err)
+}
+
+func (s *SessionTest) sessionClient(name string) (servicePb.SessionServicerClient, *backtest.Session) {
+	s.T().Helper()
+	sessions := repository.Session{Conn: s.conn}
+	session, err := sessions.Create(context.Background(), name)
+	s.Require().NoError(err)
+	eng := new(engine.MockEngine)
+	eng.On("NewSession", mock.Anything, mock.Anything).Return(new(engine.MockEngineSession), nil)
+	grpcServer, _, err := api.NewGRPCSessionServer(session, s.conn, eng)
+	s.Require().NoError(err)
+	listener := bufconn.Listen(1024 * 1024)
+	go func() { _ = grpcServer.Serve(listener) }()
+	s.T().Cleanup(grpcServer.Stop)
+	conn, err := grpc.NewClient(listener.Addr().String(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+			return listener.Dial()
+		}),
+	)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = conn.Close() })
+	return servicePb.NewSessionServicerClient(conn), session
+}
+
 func testISIN(symbol string) string {
 	switch symbol {
 	case "AAPL":

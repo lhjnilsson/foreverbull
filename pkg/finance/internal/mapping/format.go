@@ -55,6 +55,56 @@ func usMIC(mic string) bool {
 	}
 }
 
+// listingSuffix is the exchange suffix a MIC spells. Stockholm is .ST.
+// Xetra is .DE and Frankfurt is .F. London is .L. A MIC that is not here
+// is not a suffix this process names.
+func listingSuffix(mic string) (string, bool) {
+	switch mic {
+	case "XLON":
+		return "L", true
+	case "XETR":
+		return "DE", true
+	case "XFRA":
+		return "F", true
+	case "XSTO":
+		return "ST", true
+	default:
+		return "", false
+	}
+}
+
+// NonUSSuffixError is a listing MIC that spells a suffix outside the US.
+// Symbol includes the suffix. Stooq and Alpaca do not download it. The
+// caller uses the non-US refusal, not this text.
+type NonUSSuffixError struct {
+	Symbol string
+	Suffix string
+}
+
+func (e *NonUSSuffixError) Error() string {
+	if e == nil {
+		return "listing is outside the US"
+	}
+	return e.Symbol + " ." + e.Suffix
+}
+
+func suffixed(base, suffix string) string {
+	base = strings.ToUpper(strings.TrimSpace(base))
+	dot := "." + suffix
+	if strings.HasSuffix(base, dot) {
+		return base
+	}
+	return base + dot
+}
+
+func nonUSSuffix(base, mic string) (NonUSSuffixError, bool) {
+	suffix, ok := listingSuffix(mic)
+	if !ok {
+		return NonUSSuffixError{}, false
+	}
+	return NonUSSuffixError{Symbol: suffixed(base, suffix), Suffix: suffix}, true
+}
+
 func yahooProvider(upper, company, class string, share bool, mic string) (string, error) {
 	base := upper
 	if share {
@@ -69,10 +119,20 @@ func yahooProvider(upper, company, class string, share bool, mic string) (string
 		}
 		return base + ".L", nil
 	}
+	if refusal, ok := nonUSSuffix(base, mic); ok {
+		return "", &refusal
+	}
 	return "", fmt.Errorf("provider symbol: yahoo has no suffix for MIC %s", mic)
 }
 
 func stooqProvider(upper, company, class string, share bool, mic string) (string, error) {
+	base := upper
+	if share {
+		base = company + "-" + class
+	}
+	if refusal, ok := nonUSSuffix(base, mic); ok {
+		return "", &refusal
+	}
 	if !usMIC(mic) {
 		return "", fmt.Errorf("provider symbol: stooq has no suffix for MIC %s", mic)
 	}
@@ -87,6 +147,13 @@ func stooqProvider(upper, company, class string, share bool, mic string) (string
 }
 
 func alpacaProvider(upper, company, class string, share bool, mic string) (string, error) {
+	base := upper
+	if share {
+		base = company + "-" + class
+	}
+	if refusal, ok := nonUSSuffix(base, mic); ok {
+		return "", &refusal
+	}
 	if !usMIC(mic) {
 		return "", fmt.Errorf("provider symbol: alpaca has no symbol for MIC %s", mic)
 	}
