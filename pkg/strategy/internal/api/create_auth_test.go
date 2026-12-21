@@ -243,9 +243,11 @@ func TestMapVersionCreateSentences(t *testing.T) {
 		codes.PermissionDenied, "Your account can't use the service with image 'lhjnilsson/my-algo:local', so nothing was added to 'mean-rev'. "+
 			"Ask the service's owner to give your account viewer access to it.")
 	requireStatus(t, refuseVersionStrategy("mean-rev", auth.ErrNameAmbiguous),
-		codes.FailedPrecondition, "Several strategies named 'mean-rev' are visible to your account, so nothing was added.")
+		codes.FailedPrecondition, "Several strategies named 'mean-rev' are visible to your account, so nothing was added. "+
+			"Run the command again with --strategy-owner <login> to choose one.")
 	requireStatus(t, refuseVersionService("mean-rev", image, auth.ErrNameAmbiguous),
-		codes.FailedPrecondition, "Several services with image 'lhjnilsson/my-algo:local' are visible to your account, so nothing was added to 'mean-rev'.")
+		codes.FailedPrecondition, "Several services with image 'lhjnilsson/my-algo:local' are visible to your account, so nothing was added to 'mean-rev'. "+
+			"Run the command again with --service-owner <login> to choose one.")
 	requireStatus(t, refuseVersionService("mean-rev", image, auth.ErrNotFound),
 		codes.FailedPrecondition, "There's no service with image 'lhjnilsson/my-algo:local', so nothing was added to 'mean-rev'. "+
 			"Register the image on the Services page, wait until it shows READY, "+
@@ -379,7 +381,8 @@ func TestCreateVersionAmbiguousNames(t *testing.T) {
 		StrategyName: "mean-rev", ServiceImage: "algo:local",
 	})
 	requireStatus(t, err, codes.FailedPrecondition,
-		"Several strategies named 'mean-rev' are visible to your account, so nothing was added.")
+		"Several strategies named 'mean-rev' are visible to your account, so nothing was added. "+
+			"Run the command again with --strategy-owner <login> to choose one.")
 
 	_, err = pool.Exec(ctx, `DELETE FROM strategy WHERE name = 'mean-rev' AND owner_id = $1`, otherID)
 	require.NoError(t, err)
@@ -387,8 +390,69 @@ func TestCreateVersionAmbiguousNames(t *testing.T) {
 		StrategyName: "mean-rev", ServiceImage: "algo:local",
 	})
 	requireStatus(t, err, codes.FailedPrecondition,
-		"Several services with image 'algo:local' are visible to your account, so nothing was added to 'mean-rev'.")
+		"Several services with image 'algo:local' are visible to your account, so nothing was added to 'mean-rev'. "+
+			"Run the command again with --service-owner <login> to choose one.")
 	require.Equal(t, 0, versionCount(t, pool))
+}
+
+func TestCreateVersionOwnersChooseTheNamedRows(t *testing.T) {
+	pool, editor := ownedStrategyDB(t)
+	ctx := context.Background()
+	server := &StrategyServer{pgx: pool}
+	otherID := insertExperimentAccount(t, ctx, pool, auth.RoleEditor, "other")
+	var adminID string
+	err := pool.QueryRow(ctx, `SELECT account_id FROM account_password WHERE username = 'admin'`).Scan(&adminID)
+	require.NoError(t, err)
+	adminCtx := auth.WithAccount(ctx, auth.Account{ID: adminID, Role: auth.RoleAdmin})
+
+	_, err = pool.Exec(ctx, `INSERT INTO strategy (name, owner_id) VALUES ('mean-rev', $1)`, editor.ID)
+	require.NoError(t, err)
+	var otherStrategy string
+	err = pool.QueryRow(ctx, `
+		INSERT INTO strategy (name, owner_id) VALUES ('mean-rev', $1) RETURNING id`, otherID).Scan(&otherStrategy)
+	require.NoError(t, err)
+	var editorService string
+	err = pool.QueryRow(ctx, `
+		INSERT INTO service (image, status, owner_id) VALUES ('algo:local', $1, $2) RETURNING id`,
+		int(service.Service_Status_READY), editor.ID).Scan(&editorService)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO service (image, status, owner_id) VALUES ('algo:local', $1, $2)`,
+		int(service.Service_Status_READY), otherID)
+	require.NoError(t, err)
+
+	_, err = server.CreateVersion(adminCtx, &servicePb.CreateVersionRequest{
+		StrategyName: "mean-rev", ServiceImage: "algo:local",
+	})
+	requireStatus(t, err, codes.FailedPrecondition,
+		"Several strategies named 'mean-rev' are visible to your account, so nothing was added. "+
+			"Run the command again with --strategy-owner <login> to choose one.")
+
+	_, err = server.CreateVersion(adminCtx, &servicePb.CreateVersionRequest{
+		StrategyName: "mean-rev", ServiceImage: "algo:local", StrategyOwner: "editor",
+	})
+	requireStatus(t, err, codes.FailedPrecondition,
+		"Several services with image 'algo:local' are visible to your account, so nothing was added to 'mean-rev'. "+
+			"Run the command again with --service-owner <login> to choose one.")
+	require.Equal(t, 0, versionCount(t, pool))
+
+	created, err := server.CreateVersion(adminCtx, &servicePb.CreateVersionRequest{
+		StrategyName:  "mean-rev",
+		ServiceImage:  "algo:local",
+		StrategyOwner: "other",
+		ServiceOwner:  "editor",
+	})
+	require.NoError(t, err)
+	got := created.GetVersion()
+	require.Equal(t, int32(1), got.GetRev())
+	require.Equal(t, "mean-rev", got.GetStrategyName())
+	require.Equal(t, "algo:local", got.GetServiceImage())
+	require.Equal(t, otherStrategy, got.GetStrategyId())
+	var storedService string
+	err = pool.QueryRow(ctx, `SELECT service_id FROM strategy_version WHERE id = $1`, got.GetId()).Scan(&storedService)
+	require.NoError(t, err)
+	require.Equal(t, editorService, storedService)
+	require.Equal(t, 1, versionCount(t, pool))
 }
 
 func versionCount(t *testing.T, pool *pgxpool.Pool) int {

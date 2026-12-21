@@ -334,6 +334,17 @@ func TestStrategyTextRefusals(t *testing.T) {
 	}
 }
 
+func TestVersionAmbiguousSentences(t *testing.T) {
+	require.Equal(t,
+		"Several strategies named 'mean-rev' are visible to your account, so nothing was added. "+
+			"Run the command again with --strategy-owner <login> to choose one.",
+		usercopy.VersionStrategyAmbiguous("mean-rev"))
+	require.Equal(t,
+		"Several services with image 'algo:local' are visible to your account, so nothing was added to 'mean-rev'. "+
+			"Run the command again with --service-owner <login> to choose one.",
+		usercopy.VersionImageAmbiguous("mean-rev", "algo:local"))
+}
+
 func TestExecutionBacktestCheckFailed(t *testing.T) {
 	require.Equal(t, "Couldn't check your access to backtest 'spy' for execution e-1. "+
 		"Run `fbenv status` to check that the environment is running, then open the experiment again.",

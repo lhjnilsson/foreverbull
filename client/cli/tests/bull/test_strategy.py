@@ -180,6 +180,14 @@ _CREATE_INTERNAL = (
 _VERSION_INTERNAL = (
     "Couldn't add a version to 'mean-rev' because foreverbull hit an internal error: the worker failed. " + _ISSUES
 )
+_STRATEGY_AMBIGUOUS = (
+    "Several strategies named 'mean-rev' are visible to your account, so nothing was added. "
+    "Run the command again with --strategy-owner <login> to choose one."
+)
+_SERVICE_AMBIGUOUS = (
+    "Several services with image 'algo:local' are visible to your account, so nothing was added to 'mean-rev'. "
+    "Run the command again with --service-owner <login> to choose one."
+)
 _BROKER_SENTENCE = "There's already a strategy named 'mean-rev', so nothing was created."
 
 
@@ -321,6 +329,20 @@ def test_version_add_unauthenticated_is_the_entry_point_sentence(monkeypatch, tm
         (
             ["version", "add", "mean-rev", "--image", "algo:local"],
             "foreverbull.broker.strategy.create_version",
+            grpc.StatusCode.FAILED_PRECONDITION,
+            _STRATEGY_AMBIGUOUS,
+            _STRATEGY_AMBIGUOUS,
+        ),
+        (
+            ["version", "add", "mean-rev", "--image", "algo:local"],
+            "foreverbull.broker.strategy.create_version",
+            grpc.StatusCode.FAILED_PRECONDITION,
+            _SERVICE_AMBIGUOUS,
+            _SERVICE_AMBIGUOUS,
+        ),
+        (
+            ["version", "add", "mean-rev", "--image", "algo:local"],
+            "foreverbull.broker.strategy.create_version",
             grpc.StatusCode.INTERNAL,
             "the worker failed",
             _VERSION_INTERNAL,
@@ -353,6 +375,10 @@ def test_version_add_help_says_ready_is_for_the_experiment(runner):
     help_text = " ".join(plain.replace("│", " ").split())
     assert "service image for this version; it must be READY before you run an experiment" in help_text
     assert "READY service image" not in help_text
+    assert "--strategy-owner" in help_text
+    assert "login of the strategy owner when several strategies share this name" in help_text
+    assert "--service-owner" in help_text
+    assert "login of the service owner when several services share this image" in help_text
 
 
 def test_strategy_version_add(runner):
@@ -364,7 +390,13 @@ def test_strategy_version_add(runner):
         )
 
     assert result.exit_code == 0
-    mock_create.assert_called_once_with("mean-rev", "lhjnilsson/my-algo:local", parameters=None)
+    mock_create.assert_called_once_with(
+        "mean-rev",
+        "lhjnilsson/my-algo:local",
+        parameters=None,
+        strategy_owner=None,
+        service_owner=None,
+    )
     assert "ver-1" in result.stdout
     assert "lhjnilsson/my-algo:local" in result.stdout
     assert "1" in result.stdout
@@ -391,7 +423,39 @@ def test_strategy_version_add_parameters(runner):
         "mean-rev",
         "lhjnilsson/my-algo:local",
         parameters={"lookback": 20},
+        strategy_owner=None,
+        service_owner=None,
     )
+
+
+def test_strategy_version_add_passes_owners(runner):
+    with patch("foreverbull.broker.strategy.create_version") as mock_create:
+        mock_create.return_value = _sample_version()
+        result = runner(
+            strategy,
+            [
+                "version",
+                "add",
+                "mean-rev",
+                "--image",
+                "lhjnilsson/my-algo:local",
+                "--strategy-owner",
+                "editor",
+                "--service-owner",
+                "other",
+            ],
+        )
+
+    assert result.exit_code == 0
+    mock_create.assert_called_once_with(
+        "mean-rev",
+        "lhjnilsson/my-algo:local",
+        parameters=None,
+        strategy_owner="editor",
+        service_owner="other",
+    )
+    assert "ver-1" in result.stdout
+    assert result.stderr == ""
 
 
 def test_strategy_version_add_invalid_parameters(monkeypatch):

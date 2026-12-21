@@ -299,10 +299,30 @@ def add_version(
         ),
     ],
     parameters: Annotated[str | None, typer.Option(help="JSON object of function parameter overrides")] = None,
+    strategy_owner: Annotated[
+        str | None,
+        typer.Option(
+            "--strategy-owner",
+            help="login of the strategy owner when several strategies share this name",
+        ),
+    ] = None,
+    service_owner: Annotated[
+        str | None,
+        typer.Option(
+            "--service-owner",
+            help="login of the service owner when several services share this image",
+        ),
+    ] = None,
 ):
     parsed = _parse_parameters(parameters)
     try:
-        entity = broker.strategy.create_version(name, image, parameters=parsed)
+        entity = broker.strategy.create_version(
+            name,
+            image,
+            parameters=parsed,
+            strategy_owner=strategy_owner,
+            service_owner=service_owner,
+        )
     except grpc.RpcError as exc:
         _report_rpc(
             exc,
