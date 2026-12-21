@@ -62,8 +62,35 @@ func ScreenedConflict(name, symbol string) string {
 		name, clipName(symbol), ReportIt)
 }
 
-// ScreenedStore is a file ticker the screen accepted that could not be saved.
-func ScreenedStore(name, symbol string) string {
-	return fmt.Sprintf("Couldn't create backtest '%s': foreverbull couldn't save its record of %s. The backtest wasn't saved. %s",
-		name, clipName(symbol), ReportIt)
+// ScreenedStore is the file tickers the screen accepted that could not be
+// saved. One ticker is one sentence. Several name each ticker, then one
+// closing line. More than ten names the first ten and how many remain.
+// A long ticker is clipped.
+func ScreenedStore(name string, symbols []string) string {
+	const maxShown = 10
+	if len(symbols) == 0 {
+		symbols = []string{"the backtest"}
+	}
+	shown := symbols
+	extra := 0
+	if len(symbols) > maxShown {
+		shown = symbols[:maxShown]
+		extra = len(symbols) - maxShown
+	}
+	step := "The backtest wasn't saved. " + ReportIt
+	if len(shown) == 1 {
+		return fmt.Sprintf("Couldn't create backtest '%s': foreverbull couldn't save its record of %s. %s",
+			name, clipName(shown[0]), step)
+	}
+	lines := make([]string, 0, len(shown)+2)
+	for _, symbol := range shown {
+		lines = append(lines, fmt.Sprintf(
+			"Couldn't create backtest '%s': foreverbull couldn't save its record of %s.",
+			name, clipName(symbol)))
+	}
+	if extra > 0 {
+		lines = append(lines, MoreCauses(extra))
+	}
+	lines = append(lines, step)
+	return strings.Join(lines, "\n")
 }

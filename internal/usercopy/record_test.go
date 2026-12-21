@@ -56,5 +56,33 @@ func TestScreenedSentences(t *testing.T) {
 		ScreenedConflict("demo", "AAPL"))
 	require.Equal(t,
 		"Couldn't create backtest 'demo': foreverbull couldn't save its record of AAPL. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
-		ScreenedStore("demo", "AAPL"))
+		ScreenedStore("demo", []string{"AAPL"}))
+	require.Equal(t,
+		"Couldn't create backtest 'demo': foreverbull couldn't save its record of the backtest. The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message.",
+		ScreenedStore("demo", nil))
+}
+
+func TestScreenedStoreNamesEveryAcceptedTicker(t *testing.T) {
+	step := "The backtest wasn't saved. Please report it at https://github.com/lhjnilsson/foreverbull/issues with this message."
+	require.Equal(t,
+		"Couldn't create backtest 'demo': foreverbull couldn't save its record of AAPL.\n"+
+			"Couldn't create backtest 'demo': foreverbull couldn't save its record of MSFT.\n"+
+			step,
+		ScreenedStore("demo", []string{"AAPL", "MSFT"}))
+
+	symbols := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"}
+	lines := make([]string, 0, 12)
+	for _, symbol := range symbols[:10] {
+		lines = append(lines, "Couldn't create backtest 'demo': foreverbull couldn't save its record of "+symbol+".")
+	}
+	lines = append(lines, MoreCauses(1), step)
+	got := ScreenedStore("demo", symbols)
+	require.Equal(t, strings.Join(lines, "\n"), got)
+	require.NotContains(t, got, "record of K")
+
+	long := strings.Repeat("A", 90)
+	clipped := ScreenedStore("demo", []string{long})
+	require.Contains(t, clipped, strings.Repeat("A", 77)+"...")
+	require.NotContains(t, clipped, long)
+	require.Contains(t, clipped, step)
 }
