@@ -319,6 +319,10 @@ func holdingFromAARow(row []interface{}, rowNum int) (Asset, usercopy.HoldingsFa
 // iShares does that for as-of dates it does not publish.
 var errHoldingsPage = errors.New("iShares returned a web page instead of holdings")
 
+// parseHoldings reads the legacy ajax body. That body is only aaData.
+// It has no as-of field. The date on the request is not the file's date:
+// a lookback can store an earlier list under a later day. HoldingsAsOf
+// stays zero, and create refuses, rather than invent a date.
 func parseHoldings(body []byte, etf string, asOf time.Time) (assets []Asset, published bool, err error) {
 	body = bytes.TrimSpace(trapBOM(body))
 	if len(body) == 0 {
