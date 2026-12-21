@@ -113,8 +113,8 @@ func applySchema(ctx context.Context, conn postgres.Query) error {
 	if _, err := conn.Exec(ctx, listingTable); err != nil {
 		return fmt.Errorf("listing: %w", err)
 	}
-	if _, err := conn.Exec(ctx, pinTable); err != nil {
-		return fmt.Errorf("backtest_pin: %w", err)
+	if err := ensurePinTable(ctx, conn); err != nil {
+		return err
 	}
 	if err := pinBacktestForeignKey(ctx, conn); err != nil {
 		return err
@@ -299,6 +299,52 @@ func identifierIndex(ctx context.Context, conn postgres.Query) error {
 		return fmt.Errorf("instrument_identifier index: %w", err)
 	}
 	return nil
+}
+
+// ensurePinTable creates backtest_pin, or leaves the current shape in
+// place. CREATE TABLE IF NOT EXISTS does not change a table that is
+// still keyed by backtest name. That shape is a dev database from
+// before backtest_id. The rows have no id to copy, so Migrate names
+// the table and stops instead of rewriting it.
+func ensurePinTable(ctx context.Context, conn postgres.Query) error {
+	exists, err := tableExists(ctx, conn, "backtest_pin")
+	if err != nil {
+		return fmt.Errorf("backtest_pin: %w", err)
+	}
+	if !exists {
+		if _, err = conn.Exec(ctx, pinTable); err != nil {
+			return fmt.Errorf("backtest_pin: %w", err)
+		}
+		return nil
+	}
+	id, err := hasColumn(ctx, conn, "backtest_pin", "backtest_id")
+	if err != nil {
+		return fmt.Errorf("backtest_pin: %w", err)
+	}
+	instrument, err := hasColumn(ctx, conn, "backtest_pin", "instrument_id")
+	if err != nil {
+		return fmt.Errorf("backtest_pin: %w", err)
+	}
+	if id && instrument {
+		return nil
+	}
+	return fmt.Errorf("backtest_pin is still keyed by backtest name and has no backtest_id; drop backtest_pin and start again")
+}
+
+func hasColumn(ctx context.Context, conn postgres.Query, table, column string) (bool, error) {
+	var exists bool
+	err := conn.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			  FROM information_schema.columns
+			 WHERE table_schema = current_schema()
+			   AND table_name = $1
+			   AND column_name = $2
+		)`, table, column).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("%s %s: %w", table, column, err)
+	}
+	return exists, nil
 }
 
 // pinBacktestForeignKey ties a pin to the backtest's id. The id is unique
