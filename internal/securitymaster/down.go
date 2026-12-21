@@ -63,6 +63,12 @@ func downIn(ctx context.Context, conn postgres.Query) error {
 	// resolver_observation stays. Main creates it for finance and
 	// backtest. Dropping instrument_identifier already removes the
 	// foreign key, so this table is not part of the migration.
+	// The fetched_at index is added here for the prune. Dropping it
+	// returns the table to the indexes it had before Migrate. Finance
+	// creates the index again on the next start.
+	if _, err := conn.Exec(ctx, `DROP INDEX IF EXISTS resolver_observation_fetched_at_idx`); err != nil {
+		return fmt.Errorf("down resolver_observation index: %w", err)
+	}
 	// backtest_pin exists only in the schema Migrate adds. Down removes
 	// that schema, pins included, so a database that has created a
 	// backtest can still return to the previous tables. Refusing while

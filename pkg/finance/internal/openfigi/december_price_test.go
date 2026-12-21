@@ -142,8 +142,9 @@ func TestPriceCheckRateLimitStoresNothing(t *testing.T) {
 	require.NoError(t, screen.ScreenHoldings(context.Background(), "oef-dec", []usercopy.HoldingLine{line}))
 }
 
-// A 429 uses a stale cached close of any age and logs that. The named
-// refusal is only when that symbol and date have no stored close.
+// A 429 uses a stale cached close inside ObservationRetention and logs
+// that. The named refusal is only when that symbol and date have no
+// stored close still inside the window.
 func TestStaleCachedCloseIsUsedWhenYahooIsRateLimited(t *testing.T) {
 	t.Parallel()
 	asOf := time.Date(2022, 12, 30, 0, 0, 0, 0, time.UTC)

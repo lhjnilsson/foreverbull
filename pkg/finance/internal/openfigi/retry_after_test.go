@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lhjnilsson/foreverbull/internal/resolverobservation"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,7 +30,7 @@ func TestRetryAfterAboveTheCapReusesTheStoredOKRow(t *testing.T) {
 		RequestKey: key,
 		Status:     "ok",
 		Response:   mustRead(t, "testdata/isin_aapl.json"),
-		FetchedAt:  now.Add(-90 * 24 * time.Hour),
+		FetchedAt:  now.Add(-resolverobservation.ObservationRetention + time.Hour),
 	}))
 	// The stored file is a one-element array. identityFromObservation expects one result.
 	store.rows[0].obs.Response = storedResult(t)

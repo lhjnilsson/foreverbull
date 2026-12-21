@@ -25,6 +25,8 @@ type Observation struct {
 type Store interface {
 	NewestOK(ctx context.Context, resolver, requestKey string) (Observation, bool, error)
 	Newest(ctx context.Context, resolver, requestKey string) (Observation, bool, error)
+	// NewestStatus is the newest row with that status, of any age. A lookup
+	// that decides a holding applies ObservationRetention before trusting it.
 	NewestStatus(ctx context.Context, resolver, requestKey, status string) (Observation, bool, error)
 	Insert(ctx context.Context, resolver string, obs Observation) error
 }
@@ -107,7 +109,9 @@ func (p PG) Newest(ctx context.Context, resolver, requestKey string) (Observatio
 	return p.newest(ctx, resolver, requestKey, "")
 }
 
-// NewestStatus reads the newest observation with that status.
+// NewestStatus reads the newest observation with that status, of any age.
+// A lookup that decides a holding does not use this row until it has
+// applied ObservationRetention. A no_match past that window is not a miss.
 func (p PG) NewestStatus(ctx context.Context, resolver, requestKey, status string) (Observation, bool, error) {
 	return p.newest(ctx, resolver, requestKey, status)
 }

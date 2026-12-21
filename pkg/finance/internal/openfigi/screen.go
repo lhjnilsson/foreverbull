@@ -400,7 +400,8 @@ func priceRefusal(name, symbol string, err error) string {
 // storedClose is one split-adjusted close for a symbol on a holdings as-of.
 // The row is yahoo:chart, keyed by symbol and date. A row younger than
 // identityTTL is used as it is. On a 429 or when Yahoo is unreachable, a
-// stale row of any age is used and the staleness is logged.
+// stale row inside ObservationRetention is used and the staleness is
+// logged. A row past that window is not a close.
 type storedClose struct {
 	Close float64 `json:"close"`
 	AsOf  string  `json:"as_of"`
@@ -411,8 +412,9 @@ func closeKey(symbol string, on time.Time) string {
 }
 
 // cachedClose is a stored split-adjusted close. fresh is inside the
-// chart TTL. stale is older, and is used only when Yahoo is unreachable
-// or answers 429.
+// chart TTL. stale is older and still inside ObservationRetention, and
+// is used only when Yahoo is unreachable or answers 429. A row past
+// that window is neither.
 type cachedClose struct {
 	value float64
 	at    time.Time
@@ -466,6 +468,11 @@ func (s *Screen) readCachedClose(ctx context.Context, symbol string, on time.Tim
 	}
 	if s.resolver.fresh(obs.FetchedAt) {
 		return cachedClose{value: row.Close, at: obs.FetchedAt, fresh: true}, nil
+	}
+	// A close past ObservationRetention is not a stale fallback. The
+	// batched chart path and closeOn both read this row.
+	if !s.resolver.retained(obs.FetchedAt) {
+		return cachedClose{}, nil
 	}
 	return cachedClose{value: row.Close, at: obs.FetchedAt, stale: true}, nil
 }
@@ -642,7 +649,9 @@ func (s *Screen) readChart(ctx context.Context, symbol string) (ChartMeta, error
 				if s.resolver.fresh(obs.FetchedAt) {
 					return meta, nil
 				}
-				stale, haveStale = meta, true
+				if s.resolver.retained(obs.FetchedAt) {
+					stale, haveStale = meta, true
+				}
 			}
 		}
 	}
