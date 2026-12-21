@@ -78,10 +78,6 @@ type screenNotAsked struct {
 	asked []string
 }
 
-func (s *screenNotAsked) ScreenHolding(context.Context, string, string, string, string) error {
-	return errors.New("the identity screen ran")
-}
-
 func (s *screenNotAsked) ScreenHoldings(context.Context, string, []usercopy.HoldingLine) error {
 	return errors.New("the identity screen ran")
 }
@@ -107,7 +103,6 @@ type quietScreen struct {
 	err    error
 }
 
-func (quietScreen) ScreenHolding(context.Context, string, string, string, string) error { return nil }
 func (quietScreen) ScreenHoldings(context.Context, string, []usercopy.HoldingLine) error {
 	return nil
 }

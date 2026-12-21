@@ -114,25 +114,6 @@ func (s *Screen) CurrentTicker(ctx context.Context, isin string) (string, error)
 	return ticker, err
 }
 
-// ScreenHolding resolves one ISIN. A fund's holdings go through ScreenHoldings,
-// which sends them in one batched lookup.
-func (s *Screen) ScreenHolding(ctx context.Context, backtest, symbol, isin, company string) error {
-	line := usercopy.HoldingLine{
-		FileSymbol: symbol,
-		ISIN:       isin,
-		Company:    company,
-		Currency:   "USD",
-		AsOf:       time.Date(2022, 5, 31, 0, 0, 0, 0, time.UTC),
-	}
-	if priced, ok := s.charts.(interface{ HoldingPrice(string) float64 }); ok {
-		line.UnitPrice = priced.HoldingPrice(isin)
-	}
-	if line.UnitPrice > 0 {
-		line.Prices = []usercopy.PriceOn{{AsOf: line.AsOf, Unit: line.UnitPrice, Currency: "USD"}}
-	}
-	return s.ScreenHoldings(ctx, backtest, []usercopy.HoldingLine{line})
-}
-
 // ScreenHoldings resolves every ISIN in one batched lookup, then reads one
 // Yahoo chart per current ticker. The file ticker is not sent to Yahoo.
 // The listing date is not checked: the dated ISIN is the evidence.

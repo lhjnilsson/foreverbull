@@ -26,7 +26,7 @@ func TestScreenHoldingAcceptsAGERenameOnTheSameShareClass(t *testing.T) {
 		yahooName: "GE Aerospace", yahooType: "EQUITY",
 		us: row, ticker: row, unit: 100, close: 101,
 	}, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	err := screen.ScreenHolding(context.Background(), "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
+	err := screenHolding(context.Background(), screen, "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
 	require.NoError(t, err)
 }
 
@@ -38,7 +38,7 @@ func TestRenameRefusesAPriceOutsideTwoPercent(t *testing.T) {
 		us:   rowResult("GE", "GENERAL ELECTRIC", "BBG001S5PVD5", "BBG000BK6MB5", "Common Stock", "Common Stock"),
 		unit: 100, close: 80,
 	}, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	err := screen.ScreenHolding(context.Background(), "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
+	err := screenHolding(context.Background(), screen, "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
 	require.EqualError(t, err, usercopy.NameDisagreement("oef-2022", "GE", "GE Aerospace", "GENERAL ELECTRIC", usercopy.RoleHolding, "GE", "GE"))
 }
 
@@ -50,7 +50,7 @@ func TestRenameRefusesAMissingClose(t *testing.T) {
 		us:   rowResult("GE", "GENERAL ELECTRIC", "BBG001S5PVD5", "BBG000BK6MB5", "Common Stock", "Common Stock"),
 		unit: 100, close: 0,
 	}, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	err := screen.ScreenHolding(context.Background(), "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
+	err := screenHolding(context.Background(), screen, "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
 	require.EqualError(t, err, usercopy.CloseOutsideLookback("oef-2022", "GE", time.Date(2022, 5, 31, 0, 0, 0, 0, time.UTC)))
 }
 
@@ -157,7 +157,7 @@ func TestRenameWithADifferentShareClassStaysANameMiss(t *testing.T) {
 		ticker: rowResult("GE", "SOME OTHER CO", "BBG0000THER1", "BBG0000THER1", "Common Stock", "Common Stock"),
 		unit:   100, close: 40,
 	}, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	err := screen.ScreenHolding(context.Background(), "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
+	err := screenHolding(context.Background(), screen, "oef-2022", "GE", "US3696043013", "GENERAL ELECTRIC")
 	require.EqualError(t, err, usercopy.NameDisagreement("oef-2022", "GE", "GE Aerospace", "GENERAL ELECTRIC", usercopy.RoleHolding, "GE", "GE"))
 }
 

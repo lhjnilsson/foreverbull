@@ -84,7 +84,7 @@ func TestLinkRefusesTheRecordedCollisions(t *testing.T) {
 		t.Run(tc.symbol+" "+tc.company, func(t *testing.T) {
 			t.Parallel()
 			screen := recordedScreen(t, tc, listed)
-			err := screen.ScreenHolding(context.Background(), "oef-2022", tc.symbol, tc.isin, tc.company)
+			err := screenHolding(context.Background(), screen, "oef-2022", tc.symbol, tc.isin, tc.company)
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), "name link")
 		})
@@ -132,7 +132,7 @@ func TestShareClassLinksDDAndHONWhenTheNamesDiffer(t *testing.T) {
 		unit:   100, close: 100,
 	}
 	screen := recordedScreen(t, dd, listed)
-	require.NoError(t, screen.ScreenHolding(context.Background(), "oef-2022", dd.symbol, dd.isin, dd.company))
+	require.NoError(t, screenHolding(context.Background(), screen, "oef-2022", dd.symbol, dd.isin, dd.company))
 	got := storedNameLink(t, screen, dd.isin)
 	require.Equal(t, "share_class", got.Reason)
 	require.Equal(t, "BBG00BN961H3", got.VenueShareClassFIGI)
@@ -148,7 +148,7 @@ func TestShareClassLinksDDAndHONWhenTheNamesDiffer(t *testing.T) {
 		unit:   100, close: 100,
 	}
 	screen = recordedScreen(t, hon, listed)
-	require.NoError(t, screen.ScreenHolding(context.Background(), "oef-2022", hon.symbol, hon.isin, hon.company))
+	require.NoError(t, screenHolding(context.Background(), screen, "oef-2022", hon.symbol, hon.isin, hon.company))
 	got = storedNameLink(t, screen, hon.isin)
 	require.Equal(t, "share_class", got.Reason)
 	require.Equal(t, "BBG001S5X1N1", got.VenueShareClassFIGI)
@@ -207,7 +207,7 @@ func TestDDLinkReplaysTheLiveOpenFIGIShape(t *testing.T) {
 		unit:   67.85, close: 67.85,
 	}
 	screen := recordedScreen(t, tc, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	require.NoError(t, screen.ScreenHolding(context.Background(), "oef-2022", tc.symbol, tc.isin, tc.company))
+	require.NoError(t, screenHolding(context.Background(), screen, "oef-2022", tc.symbol, tc.isin, tc.company))
 	got := storedNameLink(t, screen, tc.isin)
 	require.Equal(t, "share_class", got.Reason)
 	require.Equal(t, "BBG00BN961H3", got.VenueShareClassFIGI)
@@ -230,7 +230,7 @@ func TestAllBlankISINShareClassesAreRefused(t *testing.T) {
 		unit:   100, close: 100,
 	}
 	screen := recordedScreen(t, tc, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	require.Error(t, screen.ScreenHolding(context.Background(), "oef-2022", tc.symbol, tc.isin, tc.company))
+	require.Error(t, screenHolding(context.Background(), screen, "oef-2022", tc.symbol, tc.isin, tc.company))
 	obs, ok, err := screen.resolver.store.Newest(context.Background(), nameLinkResolver, tc.isin)
 	require.NoError(t, err)
 	if ok {
@@ -251,7 +251,7 @@ func TestSeveralTickerRowsOfDifferentClassesAreRefused(t *testing.T) {
 		}},
 		unit: 100, close: 100,
 	}, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	require.Error(t, screen.ScreenHolding(context.Background(), "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC"))
+	require.Error(t, screenHolding(context.Background(), screen, "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC"))
 	obs, ok, err := screen.resolver.store.Newest(context.Background(), nameLinkResolver, "US26614N1028")
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -271,7 +271,7 @@ func TestSeveralTickerRowsOfOneClassAreAccepted(t *testing.T) {
 		}},
 		unit: 100, close: 100,
 	}, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	require.NoError(t, screen.ScreenHolding(context.Background(), "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC"))
+	require.NoError(t, screenHolding(context.Background(), screen, "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC"))
 	got := storedNameLink(t, screen, "US26614N1028")
 	require.Equal(t, "share_class", got.Reason)
 	require.Equal(t, "BBG00BN961H3", got.TickerShareClassFIGI)
@@ -304,13 +304,13 @@ func TestStaleTickerRowsStillLinkWhenOpenFIGIIsRateLimited(t *testing.T) {
 		listed: now, names: map[string]string{"DD": "DUPONT DE NEMOURS INC"},
 		types: map[string]string{"DD": "EQUITY"}, close: 100, unit: 100,
 	})
-	require.NoError(t, screen.ScreenHolding(context.Background(), "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC"))
+	require.NoError(t, screenHolding(context.Background(), screen, "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC"))
 	stored, ok, err := resolver.store.Newest(context.Background(), ResolverName, "TICKER|DD|US")
 	require.NoError(t, err)
 	require.True(t, ok)
 	now = now.Add(48 * time.Hour)
 	limited = true
-	require.NoError(t, screen.ScreenHolding(context.Background(), "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC"))
+	require.NoError(t, screenHolding(context.Background(), screen, "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC"))
 	require.Contains(t, buf.String(), "openfigi rate limited the request; using the stored ticker")
 	again, ok, err := resolver.store.Newest(context.Background(), ResolverName, "TICKER|DD|US")
 	require.NoError(t, err)
@@ -348,7 +348,7 @@ func TestTickerRateLimitWithNoCacheIsTheNamedRefusal(t *testing.T) {
 		names:  map[string]string{"DD": "DUPONT DE NEMOURS INC"},
 		types:  map[string]string{"DD": "EQUITY"}, close: 100, unit: 100,
 	})
-	err = screen.ScreenHolding(context.Background(), "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC")
+	err = screenHolding(context.Background(), screen, "oef-2022", "DD", "US26614N1028", "DUPONT DE NEMOURS INC")
 	require.EqualError(t, err, usercopy.IdentityRateLimited("oef-2022", "DD"))
 	_, ok, storeErr := resolver.store.Newest(context.Background(), ResolverName, "TICKER|DD|US")
 	require.NoError(t, storeErr)
@@ -396,7 +396,7 @@ func TestBlankTickerShareClassIsRefused(t *testing.T) {
 		unit:   100, close: 100,
 	}
 	screen := recordedScreen(t, tc, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	require.Error(t, screen.ScreenHolding(context.Background(), "oef-2022", tc.symbol, tc.isin, tc.company))
+	require.Error(t, screenHolding(context.Background(), screen, "oef-2022", tc.symbol, tc.isin, tc.company))
 }
 
 func TestEmptyFIGIsAreRefusedEvenWhenTheNamesAndPriceAgree(t *testing.T) {
@@ -410,7 +410,7 @@ func TestEmptyFIGIsAreRefusedEvenWhenTheNamesAndPriceAgree(t *testing.T) {
 		unit:   100, close: 100,
 	}
 	screen := recordedScreen(t, tc, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	err := screen.ScreenHolding(context.Background(), "oef-2022", tc.symbol, tc.isin, tc.company)
+	err := screenHolding(context.Background(), screen, "oef-2022", tc.symbol, tc.isin, tc.company)
 	require.Error(t, err)
 }
 
@@ -427,7 +427,7 @@ func TestDifferentFIGIsStillNeedNamesAndPrice(t *testing.T) {
 	}
 	require.False(t, NamesLink(miss.venues.Data[0].Name, miss.ticker.Data[0].Name))
 	screen := recordedScreen(t, miss, listed)
-	require.Error(t, screen.ScreenHolding(context.Background(), "oef-2022", miss.symbol, miss.isin, miss.company))
+	require.Error(t, screenHolding(context.Background(), screen, "oef-2022", miss.symbol, miss.isin, miss.company))
 
 	named := recordedHolding{
 		symbol: "XOM", isin: "US30231G1022", company: "EXXON MOBIL CORP",
@@ -438,7 +438,7 @@ func TestDifferentFIGIsStillNeedNamesAndPrice(t *testing.T) {
 		unit:   100, close: 100,
 	}
 	screen = recordedScreen(t, named, listed)
-	require.NoError(t, screen.ScreenHolding(context.Background(), "oef-2022", named.symbol, named.isin, named.company))
+	require.NoError(t, screenHolding(context.Background(), screen, "oef-2022", named.symbol, named.isin, named.company))
 	got := storedNameLink(t, screen, named.isin)
 	require.Equal(t, "name", got.Reason)
 	require.Equal(t, "BBG001S69V32", got.VenueShareClassFIGI)
@@ -512,7 +512,7 @@ func TestLinkRefusesAPriceOutsideTwoPercent(t *testing.T) {
 		unit:   100, close: 80,
 	}
 	screen := recordedScreen(t, tc, time.Date(1980, 12, 12, 0, 0, 0, 0, time.UTC))
-	err := screen.ScreenHolding(context.Background(), "oef-2022", tc.symbol, tc.isin, tc.company)
+	err := screenHolding(context.Background(), screen, "oef-2022", tc.symbol, tc.isin, tc.company)
 	require.Error(t, err)
 	require.NotEqual(t, usercopy.NoLongerListed("oef-2022", "XOM", tc.isin, tc.company), err.Error())
 }
