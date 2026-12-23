@@ -72,10 +72,10 @@ func recordScreenedTicker(ctx context.Context, conn postgres.Query, in ScreenedT
 	if symbol == "" {
 		return errors.New("screened ticker: symbol is empty")
 	}
-	if !figiShape.MatchString(share) {
+	if !ValidFIGI(share) {
 		return fmt.Errorf("screened ticker %s: share class FIGI is not 12 letters or digits", symbol)
 	}
-	if !figiShape.MatchString(composite) {
+	if !ValidFIGI(composite) {
 		return fmt.Errorf("screened ticker %s: composite FIGI is not 12 letters or digits", symbol)
 	}
 	if share == composite {

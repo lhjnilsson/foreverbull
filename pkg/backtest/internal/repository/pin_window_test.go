@@ -166,7 +166,7 @@ func TestNewInstrumentPinHasNoWindowBeforeThePinDate(t *testing.T) {
 	require.NoError(t, Recreate(ctx, pool))
 
 	pinned, err := securitymaster.PinInstrument(ctx, pool, securitymaster.PinRequest{
-		Symbol: "ZZZP", ShareClassFIGI: "BBG00PIN0001", CompositeFIGI: "BBG00PIN0002", Name: "Pinned",
+		Symbol: "ZZZP", ShareClassFIGI: "BBG00PN00016", CompositeFIGI: "BBG00PN00025", Name: "Pinned",
 	})
 	require.NoError(t, err)
 

@@ -99,21 +99,10 @@ func (fs *MarketdataServer) PinInstrument(ctx context.Context, req *servicePb.Pi
 func pinInput(symbol, share, composite string) string {
 	share = strings.ToUpper(strings.TrimSpace(share))
 	composite = strings.ToUpper(strings.TrimSpace(composite))
-	ok := func(value string) bool {
-		if len(value) != 12 {
-			return false
-		}
-		for _, r := range value {
-			if (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
-				return false
-			}
-		}
-		return true
-	}
-	if !ok(share) {
+	if !securitymaster.ValidFIGI(share) {
 		return usercopy.PinShareClassFIGI(symbol)
 	}
-	if !ok(composite) {
+	if !securitymaster.ValidFIGI(composite) {
 		return usercopy.PinCompositeFIGI(symbol)
 	}
 	if share == composite {

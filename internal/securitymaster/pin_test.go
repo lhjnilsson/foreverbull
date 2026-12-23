@@ -36,7 +36,7 @@ func TestPinIsManualAndKeepsHistory(t *testing.T) {
 	require.Equal(t, first.InstrumentID, got.InstrumentID)
 
 	second, err := PinInstrument(ctx, pool, PinRequest{
-		Symbol: "BRK-B", ShareClassFIGI: "BBG00PIN0001", CompositeFIGI: "BBG00PIN0002",
+		Symbol: "BRK-B", ShareClassFIGI: "BBG00PN00016", CompositeFIGI: "BBG00PN00025",
 	})
 	require.NoError(t, err)
 	require.Equal(t, first.InstrumentID, second.InstrumentID)
@@ -50,8 +50,8 @@ func TestPinIsManualAndKeepsHistory(t *testing.T) {
 	current, ok, err := LookupManual(ctx, pool, "BRK-B")
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, "BBG00PIN0001", current.ShareClassFIGI)
-	require.Equal(t, "BBG00PIN0002", current.CompositeFIGI)
+	require.Equal(t, "BBG00PN00016", current.ShareClassFIGI)
+	require.Equal(t, "BBG00PN00025", current.CompositeFIGI)
 }
 
 func TestPinInstrumentReportsATickerAndFigiConflict(t *testing.T) {
