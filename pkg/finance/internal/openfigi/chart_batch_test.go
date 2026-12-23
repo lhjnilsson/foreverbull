@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lhjnilsson/foreverbull/internal/resolverobservation"
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 	"github.com/lhjnilsson/foreverbull/pkg/finance/internal/suppliers/marketdata"
 	"github.com/stretchr/testify/require"
@@ -172,6 +173,35 @@ func TestARateLimitWithoutEveryCloseFailsAndStoresNothingNew(t *testing.T) {
 	require.True(t, fetched.Equal(now.Add(-48*time.Hour)))
 	_, _, ok = readStoredClose(t, store, "GE", late)
 	require.False(t, ok)
+}
+
+// A 429 still uses a stale close inside ObservationRetention. A close
+// at that 30-day boundary is not a fallback, so the batched chart
+// cannot fill every date and stores nothing.
+func TestExpiredCachedCloseIsNotAStaleFallbackInTheBatchedChart(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)
+	early := time.Date(2022, 5, 31, 0, 0, 0, 0, time.UTC)
+	late := time.Date(2024, 5, 15, 0, 0, 0, 0, time.UTC)
+	inWindow := now.Add(-48 * time.Hour)
+	expired := now.Add(-resolverobservation.ObservationRetention)
+	charts := &statusCharts{code: http.StatusTooManyRequests}
+	store := &Memory{}
+	seedClose(t, store, "GE", early, 60, inWindow)
+	seedClose(t, store, "GE", late, 90, expired)
+	screen := screenWithCharts(t, store, now, geOnly(), charts)
+	line := batchLine("GE", "US3696043013", "GENERAL ELECTRIC", early, 60, late, 90)
+	err := screen.ScreenHoldings(context.Background(), "oef-2022", []usercopy.HoldingLine{line})
+	require.EqualError(t, err, usercopy.CloseNotReturned("oef-2022", "GE"))
+	require.Equal(t, 1, charts.calls)
+	require.Equal(t, []time.Time{early, late}, charts.dates)
+	_, fetched, ok := readStoredClose(t, store, "GE", early)
+	require.True(t, ok)
+	require.True(t, fetched.Equal(inWindow))
+	_, fetched, ok = readStoredClose(t, store, "GE", late)
+	require.True(t, ok)
+	require.True(t, fetched.Equal(expired))
+	require.Equal(t, 2, storedCloseRows(store, "GE", early, late))
 }
 
 func TestAMissingCloseStoresNothingFromTheChart(t *testing.T) {
@@ -451,4 +481,23 @@ func requireStoredClose(t *testing.T, store *Memory, symbol string, on time.Time
 	require.True(t, ok)
 	require.Equal(t, on.UTC().Format(time.DateOnly), row.AsOf)
 	require.InDelta(t, close, row.Close, 1e-9)
+}
+
+func storedCloseRows(store *Memory, symbol string, dates ...time.Time) int {
+	keys := make(map[string]struct{}, len(dates))
+	for _, on := range dates {
+		keys[closeKey(symbol, on)] = struct{}{}
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	n := 0
+	for _, row := range store.rows {
+		if row.resolver != chartResolver {
+			continue
+		}
+		if _, ok := keys[row.obs.RequestKey]; ok {
+			n++
+		}
+	}
+	return n
 }
