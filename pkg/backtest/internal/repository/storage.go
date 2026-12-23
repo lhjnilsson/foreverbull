@@ -242,6 +242,11 @@ func createRunTables(ctx context.Context, conn *pgxpool.Pool) error {
 	if err := MigrateExecutionStatus(ctx, conn); err != nil {
 		return err
 	}
+	// Manifest tables are created once here, under the schema lock.
+	// Execution create writes a manifest and does not run this DDL.
+	if err := securitymaster.EnsureManifestSchema(ctx, conn); err != nil {
+		return err
+	}
 	// The migrations above fail startup. These two steps do not.
 	StartDataSteps(ctx, conn)
 	return nil

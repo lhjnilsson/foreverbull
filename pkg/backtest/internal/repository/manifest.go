@@ -176,9 +176,6 @@ func insertManifests(ctx context.Context, conn postgres.Query, manifests []Manif
 // same backtest copies the earlier manifest, including its recorded_at,
 // and does not read identifiers again.
 func EnsureRunManifest(ctx context.Context, conn postgres.Query, executionID string) error {
-	if err := securitymaster.EnsureManifestSchema(ctx, conn); err != nil {
-		return err
-	}
 	got, found, err := LoadManifest(ctx, conn, executionID)
 	if err != nil {
 		return err
