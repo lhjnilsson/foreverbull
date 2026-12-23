@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/environment"
 	"github.com/lhjnilsson/foreverbull/internal/storage"
@@ -24,6 +25,8 @@ import (
 // the broker restarts.
 type LazyEngine struct {
 	ce container.Engine
+	// pool is the broker's shared Postgres pool. Sessions reuse it.
+	pool *pgxpool.Pool
 	// port is the Zipline engine gRPC port on the Service and on the pod.
 	port int
 
@@ -31,8 +34,8 @@ type LazyEngine struct {
 	inner *Zipline
 }
 
-func NewLazyEngine(ce container.Engine) *LazyEngine {
-	return &LazyEngine{ce: ce, port: ziplineControlPort}
+func NewLazyEngine(ce container.Engine, pool *pgxpool.Pool) *LazyEngine {
+	return &LazyEngine{ce: ce, pool: pool, port: ziplineControlPort}
 }
 
 func (l *LazyEngine) Init(ctx context.Context) error {
@@ -71,7 +74,7 @@ func (l *LazyEngine) get(ctx context.Context) (*Zipline, error) {
 		Pods:               l.ce,
 		Workload:           workload,
 		SessionControlPort: l.port,
-	}, nil)
+	}, nil, l.pool)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create zipline engine: %w", err)
 	}

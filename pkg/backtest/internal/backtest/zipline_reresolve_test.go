@@ -98,7 +98,7 @@ func TestLazyEngineResolvesAgainAfterUnavailable(t *testing.T) {
 	ce := container.NewMockEngine(t)
 	ce.On("Get", mock.Anything, "127.0.0.1").Return(healthyPod(t, "127.0.0.1"), nil).Twice()
 
-	lazy := NewLazyEngine(ce)
+	lazy := NewLazyEngine(ce, nil)
 	lazy.port = port
 
 	_, err := lazy.Ingest(context.Background(), &pb.Backtest{Name: "demo"}, ingestObject())
@@ -121,7 +121,7 @@ func TestLazyEngineResolvesAgainAfterConnectionRefused(t *testing.T) {
 	ce := container.NewMockEngine(t)
 	ce.On("Get", mock.Anything, "127.0.0.1").Return(healthyPod(t, "127.0.0.1"), nil).Twice()
 
-	lazy := NewLazyEngine(ce)
+	lazy := NewLazyEngine(ce, nil)
 	lazy.port = port
 
 	_, err = lazy.Ingest(context.Background(), &pb.Backtest{Name: "demo"}, ingestObject())
@@ -139,7 +139,7 @@ func TestLazyEngineKeepsEngineWhenZiplineAnswers(t *testing.T) {
 	ce := container.NewMockEngine(t)
 	ce.On("Get", mock.Anything, "127.0.0.1").Return(healthyPod(t, "127.0.0.1"), nil).Once()
 
-	lazy := NewLazyEngine(ce)
+	lazy := NewLazyEngine(ce, nil)
 	lazy.port = port
 
 	_, err := lazy.Ingest(context.Background(), &pb.Backtest{Name: "demo"}, ingestObject())
@@ -162,7 +162,7 @@ func TestZiplineNewSessionFollowsTheCurrentPod(t *testing.T) {
 		Pods:               ce,
 		Workload:           "zipline",
 		SessionControlPort: port,
-	}, nil)
+	}, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { z.Close() }) //nolint: errcheck
 
@@ -190,7 +190,7 @@ func TestZiplineNewSessionRefusesUnreadyPod(t *testing.T) {
 		Pods:               ce,
 		Workload:           "zipline",
 		SessionControlPort: ziplineControlPort,
-	}, nil)
+	}, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { z.Close() }) //nolint: errcheck
 
@@ -221,7 +221,7 @@ func TestZiplineNewSessionRefusesPortOutOfRange(t *testing.T) {
 				Pods:               ce,
 				Workload:           "zipline",
 				SessionControlPort: port,
-			}, nil)
+			}, nil, nil)
 			require.NoError(t, err)
 			t.Cleanup(func() { z.Close() }) //nolint: errcheck
 

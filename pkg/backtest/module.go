@@ -43,8 +43,8 @@ var Module = fx.Options( //nolint: gochecknoglobals
 			}
 			return sub, dc, nil
 		},
-		func(ce container.Engine) engine.Engine {
-			return backtest.NewLazyEngine(ce)
+		func(ce container.Engine, conn *pgxpool.Pool) engine.Engine {
+			return backtest.NewLazyEngine(ce, conn)
 		},
 		func(pgx *pgxpool.Pool, eventStream stream.Stream, st storage.Storage) *api.BacktestServer {
 			var results api.ResultReader
