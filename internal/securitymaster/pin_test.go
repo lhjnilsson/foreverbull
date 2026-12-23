@@ -183,6 +183,19 @@ func TestManualPinAppliesToAnISINHoldingThroughItsListing(t *testing.T) {
 	require.False(t, ok, "without the holding's listing the pin does not apply")
 }
 
+func TestPinInstrumentRefusesABadTickerAndFIGI(t *testing.T) {
+	ctx := context.Background()
+	_, err := PinInstrument(ctx, nil, PinRequest{
+		Symbol: ".", ShareClassFIGI: "BBG001S5N8V8", CompositeFIGI: "BBG000B9XRY4",
+	})
+	require.ErrorIs(t, err, ErrInvalidTicker)
+
+	_, err = PinInstrument(ctx, nil, PinRequest{
+		Symbol: "AAPL", ShareClassFIGI: "BBG00PIN0001", CompositeFIGI: "BBG000B9XRY4",
+	})
+	require.ErrorIs(t, err, ErrShareClassFIGI)
+}
+
 func pinSource(t *testing.T, ctx context.Context, pool *pgxpool.Pool, instrumentID, scheme, value string) string {
 	t.Helper()
 	var source string

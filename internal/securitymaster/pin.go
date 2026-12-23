@@ -17,13 +17,16 @@ import (
 // BRK/B, and BRK B. The class letter is A or B.
 var separatedShareClass = regexp.MustCompile(`^([A-Z]{1,5})[.\-/ ]([AB])$`)
 
-func canonicalTicker(ticker string) string {
+func canonicalTicker(ticker string) (string, error) {
 	upper := strings.ToUpper(strings.TrimSpace(ticker))
 	match := separatedShareClass.FindStringSubmatch(upper)
-	if match == nil {
-		return upper
+	if match != nil {
+		upper = match[1] + "-" + match[2]
 	}
-	return match[1] + "-" + match[2]
+	if err := checkTicker(upper); err != nil {
+		return "", err
+	}
+	return upper, nil
 }
 
 // storedTicker is the folded name a file ticker and a pin are recorded
@@ -97,21 +100,21 @@ type Pinned struct {
 // PinInstrument stores a manual identity. A current row for the same ticker
 // or FIGI is superseded and kept. The new rows use source manual.
 func PinInstrument(ctx context.Context, conn postgres.Query, request PinRequest) (Pinned, error) {
-	symbol := canonicalTicker(request.Symbol)
+	symbol, err := canonicalTicker(request.Symbol)
+	if err != nil {
+		return Pinned{}, fmt.Errorf("pin: %w", err)
+	}
 	share := strings.ToUpper(strings.TrimSpace(request.ShareClassFIGI))
 	composite := strings.ToUpper(strings.TrimSpace(request.CompositeFIGI))
 	name := strings.TrimSpace(request.Name)
-	if symbol == "" {
-		return Pinned{}, errors.New("pin: symbol is empty")
-	}
 	if !ValidFIGI(share) {
-		return Pinned{}, fmt.Errorf("pin %s: share class FIGI is not 12 letters or digits", symbol)
+		return Pinned{}, fmt.Errorf("pin %s: %w", symbol, ErrShareClassFIGI)
 	}
 	if !ValidFIGI(composite) {
-		return Pinned{}, fmt.Errorf("pin %s: composite FIGI is not 12 letters or digits", symbol)
+		return Pinned{}, fmt.Errorf("pin %s: %w", symbol, ErrCompositeFIGI)
 	}
 	if share == composite {
-		return Pinned{}, fmt.Errorf("pin %s: share class and composite FIGI are the same", symbol)
+		return Pinned{}, fmt.Errorf("pin %s: %w", symbol, ErrSameFIGI)
 	}
 	begin, ok := conn.(interface {
 		Begin(context.Context) (pgx.Tx, error)
@@ -120,7 +123,7 @@ func PinInstrument(ctx context.Context, conn postgres.Query, request PinRequest)
 		return pin(ctx, conn, symbol, share, composite, name)
 	}
 	var pinned Pinned
-	err := pgx.BeginFunc(ctx, begin, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, begin, func(tx pgx.Tx) error {
 		var err error
 		pinned, err = pin(ctx, tx, symbol, share, composite, name)
 		return err
@@ -321,12 +324,12 @@ type ManualIdentity struct {
 // ticker has no manual pin. A manual pin that has no current share-class
 // or composite FIGI is an error.
 func LookupManual(ctx context.Context, conn postgres.Query, ticker string) (ManualIdentity, bool, error) {
-	symbol := canonicalTicker(ticker)
-	if symbol == "" {
-		return ManualIdentity{}, false, errors.New("pin: symbol is empty")
+	symbol, err := canonicalTicker(ticker)
+	if err != nil {
+		return ManualIdentity{}, false, fmt.Errorf("pin: %w", err)
 	}
 	var identity ManualIdentity
-	err := conn.QueryRow(ctx, `
+	err = conn.QueryRow(ctx, `
 		SELECT d.instrument_id, d.value, COALESCE(i.name, '')
 		  FROM instrument_identifier d
 		  JOIN instrument i ON i.id = d.instrument_id

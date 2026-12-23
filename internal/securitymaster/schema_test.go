@@ -93,3 +93,76 @@ func TestSchemaSeedsTheUSMarket(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'instrument' AND column_name = 'kind'`).Scan(&n))
 	require.Zero(t, n)
 }
+
+func TestTickerCheckAppliesTwiceAndRefusesALongTicker(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	_, err = pool.Exec(ctx, `
+		CREATE TABLE instrument (
+			id text PRIMARY KEY,
+			isin text UNIQUE,
+			name text
+		)`)
+	require.NoError(t, err)
+	require.NoError(t, applySchema(ctx, pool))
+	require.NoError(t, applySchema(ctx, pool))
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument (id, name, kind, created_at, created_by)
+		VALUES ('ins_long', 'Long', 'equity', now(), 'test')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		VALUES ('ins_long', 'ticker', 'US', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567', CURRENT_DATE, 'test', now())`)
+	require.ErrorContains(t, err, "instrument_identifier_ticker_check")
+}
+
+func TestMigrateKeepsALegacyBadTickerAndRefusesANewOne(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	resetSecurityDB(t, ctx, pool)
+	require.NoError(t, execScript(ctx, pool, legacySchema))
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `ALTER TABLE instrument_identifier DROP CONSTRAINT instrument_identifier_ticker_check`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument (id, name, kind, created_at, created_by)
+		VALUES ('ins_bad', 'Bad', 'equity', now(), 'test'),
+		       ('ins_new', 'New', 'equity', now(), 'test')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		VALUES ('ins_bad', 'ticker', 'US', '.', CURRENT_DATE, 'legacy', now())`)
+	require.NoError(t, err)
+
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+
+	var kept string
+	require.NoError(t, pool.QueryRow(ctx, `
+		SELECT value FROM instrument_identifier
+		 WHERE instrument_id = 'ins_bad' AND scheme = 'ticker'`).Scan(&kept))
+	require.Equal(t, ".", kept)
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		VALUES ('ins_new', 'ticker', 'US', '..', CURRENT_DATE, 'test', now())`)
+	require.ErrorContains(t, err, "instrument_identifier_ticker_check")
+
+	_, err = pool.Exec(ctx, `
+		UPDATE instrument_identifier SET value = '---'
+		 WHERE instrument_id = 'ins_bad' AND scheme = 'ticker'`)
+	require.ErrorContains(t, err, "instrument_identifier_ticker_check")
+}

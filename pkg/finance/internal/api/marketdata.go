@@ -116,14 +116,15 @@ func pinSentence(symbol string, err error) (string, bool) {
 	if errors.As(err, &conflict) {
 		return usercopy.PinConflict(symbol), true
 	}
-	text := err.Error()
 	switch {
-	case strings.Contains(text, "share class and composite FIGI are the same"):
+	case errors.Is(err, securitymaster.ErrSameFIGI):
 		return usercopy.PinFIGISame(symbol), true
-	case strings.Contains(text, "share class FIGI is not 12"):
+	case errors.Is(err, securitymaster.ErrShareClassFIGI):
 		return usercopy.PinShareClassFIGI(symbol), true
-	case strings.Contains(text, "composite FIGI is not 12"):
+	case errors.Is(err, securitymaster.ErrCompositeFIGI):
 		return usercopy.PinCompositeFIGI(symbol), true
+	case errors.Is(err, securitymaster.ErrInvalidTicker), errors.Is(err, securitymaster.ErrEmptySymbol):
+		return usercopy.PinSymbol(), true
 	default:
 		return usercopy.PinStore(), false
 	}
