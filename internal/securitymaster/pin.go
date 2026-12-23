@@ -2,7 +2,6 @@ package securitymaster
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -330,22 +329,36 @@ func LookupManual(ctx context.Context, conn postgres.Query, ticker string) (Manu
 	if err != nil {
 		return ManualIdentity{}, false, fmt.Errorf("pin: %w", err)
 	}
-	var identity ManualIdentity
-	err = conn.QueryRow(ctx, `
+	rows, err := conn.Query(ctx, `
 		SELECT d.instrument_id, d.value, COALESCE(i.name, '')
 		  FROM instrument_identifier d
 		  JOIN instrument i ON i.id = d.instrument_id
 		 WHERE d.scheme = 'ticker' AND d.namespace = 'US' AND d.value = ANY($1)
 		   AND d.source = 'manual' AND d.superseded_at IS NULL
 		   AND d.valid_from <= CURRENT_DATE
-		   AND (d.valid_to IS NULL OR CURRENT_DATE < d.valid_to)`, tickerSpellings(symbol)).Scan(
-		&identity.InstrumentID, &identity.Symbol, &identity.Name)
+		   AND (d.valid_to IS NULL OR CURRENT_DATE < d.valid_to)`, tickerSpellings(symbol))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ManualIdentity{}, false, nil
-		}
 		return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", symbol, err)
 	}
+	defer rows.Close()
+	var matches []ManualIdentity
+	for rows.Next() {
+		var identity ManualIdentity
+		if err = rows.Scan(&identity.InstrumentID, &identity.Symbol, &identity.Name); err != nil {
+			return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", symbol, err)
+		}
+		matches = append(matches, identity)
+	}
+	if err = rows.Err(); err != nil {
+		return ManualIdentity{}, false, fmt.Errorf("pin %s: %w", symbol, err)
+	}
+	if len(matches) == 0 {
+		return ManualIdentity{}, false, nil
+	}
+	if len(matches) > 1 {
+		return ManualIdentity{}, false, fmt.Errorf("pin %s: more than one manual ticker", symbol)
+	}
+	identity := matches[0]
 	// The row is the folded name. Callers show the dash form they asked for.
 	identity.Symbol = symbol
 	err = conn.QueryRow(ctx, `
