@@ -48,6 +48,9 @@ func requirePinAdmin(ctx context.Context) error {
 	if !ok || account.ID == "" {
 		return auth.GRPCStatus(auth.ErrUnauthorized)
 	}
+	if account.Scope == auth.ScopeRead {
+		return status.Error(codes.PermissionDenied, usercopy.PinForbidden())
+	}
 	if account.Role != auth.RoleAdmin {
 		return status.Error(codes.PermissionDenied, usercopy.PinForbidden())
 	}
