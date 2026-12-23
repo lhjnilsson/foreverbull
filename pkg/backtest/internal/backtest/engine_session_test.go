@@ -461,6 +461,23 @@ func TestGetResultSendsTheStoredManifest(t *testing.T) {
 	client.AssertNumberOfCalls(t, "GetResult", 1)
 }
 
+// GetResult and RunBacktest use the injected pool. A missing pool fails
+// the call and does not open a new connection from POSTGRES_URL.
+func TestSessionReadsUseTheInjectedPool(t *testing.T) {
+	t.Parallel()
+
+	client := servicePb.NewMockEngineSessionClient(t)
+	session := &ZipelineSession{client: client}
+	_, err := session.GetResult(context.Background(), "exec-1")
+	require.EqualError(t, err, "execution exec-1: the manifest could not be read: postgres pool is not set")
+	client.AssertNotCalled(t, "GetResult", mock.Anything, mock.Anything)
+
+	pool := worker.NewMockPool(t)
+	_, err = session.RunBacktest(context.Background(), &pb.Execution{Backtest: "demo"}, pool)
+	require.EqualError(t, err, "postgres pool is not set")
+	client.AssertNotCalled(t, "RunBacktest", mock.Anything, mock.Anything)
+}
+
 // Any other Zipline failure keeps its wrapping.
 func TestRunBacktestWrapsOtherZiplineFailures(t *testing.T) {
 	t.Parallel()

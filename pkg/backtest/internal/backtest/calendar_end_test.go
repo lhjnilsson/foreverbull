@@ -35,7 +35,7 @@ func TestZiplineSessionsPastTheCalendarIsACalendarEndError(t *testing.T) {
 	go server.Serve(listener) //nolint: errcheck
 	t.Cleanup(server.Stop)
 
-	zipline, err := NewZiplineEngine(context.Background(), ZiplineTarget{ControlAddress: listener.Addr().String()}, nil)
+	zipline, err := NewZiplineEngine(context.Background(), ZiplineTarget{ControlAddress: listener.Addr().String()}, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { zipline.Close() }) //nolint: errcheck
 

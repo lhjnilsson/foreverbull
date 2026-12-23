@@ -14,7 +14,7 @@ func TestNewLazyEngineDoesNotTouchZipline(t *testing.T) {
 	t.Parallel()
 
 	ce := container.NewMockEngine(t)
-	engine := NewLazyEngine(ce)
+	engine := NewLazyEngine(ce, nil)
 	require.NotNil(t, engine)
 }
 
@@ -24,7 +24,7 @@ func TestLazyEngineInitMissingContainer(t *testing.T) {
 	ce := container.NewMockEngine(t)
 	ce.On("Get", mock.Anything, "zipline").Return(nil, errors.New("not found")).Once()
 
-	err := NewLazyEngine(ce).Init(context.Background())
+	err := NewLazyEngine(ce, nil).Init(context.Background())
 	require.ErrorContains(t, err, "failed to get container for zipline")
 }
 
@@ -36,7 +36,7 @@ func TestLazyEngineInitUnhealthy(t *testing.T) {
 	ce.On("Get", mock.Anything, "zipline").Return(c, nil).Once()
 	c.On("GetHealth").Return("unhealthy", nil).Once()
 
-	err := NewLazyEngine(ce).Init(context.Background())
+	err := NewLazyEngine(ce, nil).Init(context.Background())
 	require.ErrorContains(t, err, "zipline container is unhealthy")
 }
 
@@ -48,7 +48,7 @@ func TestLazyEngineInitHealthError(t *testing.T) {
 	ce.On("Get", mock.Anything, "zipline").Return(c, nil).Once()
 	c.On("GetHealth").Return("", errors.New("no health")).Once()
 
-	err := NewLazyEngine(ce).Init(context.Background())
+	err := NewLazyEngine(ce, nil).Init(context.Background())
 	require.ErrorContains(t, err, "failed to get health for zipline container")
 }
 
@@ -60,7 +60,7 @@ func TestLazyEngineInitCachesSuccess(t *testing.T) {
 	ce.On("Get", mock.Anything, "zipline").Return(c, nil).Once()
 	c.On("GetHealth").Return(container.HealthHealthy, nil).Once()
 
-	engine := NewLazyEngine(ce)
+	engine := NewLazyEngine(ce, nil)
 	require.NoError(t, engine.Init(context.Background()))
 	require.NoError(t, engine.Init(context.Background()))
 }
@@ -74,7 +74,7 @@ func TestLazyEngineInitRetriesAfterFailure(t *testing.T) {
 	ce.On("Get", mock.Anything, "zipline").Return(c, nil).Once()
 	c.On("GetHealth").Return(container.HealthHealthy, nil).Once()
 
-	engine := NewLazyEngine(ce)
+	engine := NewLazyEngine(ce, nil)
 	require.Error(t, engine.Init(context.Background()))
 	require.NoError(t, engine.Init(context.Background()))
 }
@@ -85,7 +85,7 @@ func TestLazyEngineMethodsInitOnUse(t *testing.T) {
 	ce := container.NewMockEngine(t)
 	ce.On("Get", mock.Anything, "zipline").Return(nil, errors.New("missing"))
 
-	engine := NewLazyEngine(ce)
+	engine := NewLazyEngine(ce, nil)
 
 	_, err := engine.Ingest(context.Background(), nil, nil)
 	require.ErrorContains(t, err, "failed to get container for zipline")

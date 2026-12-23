@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,7 +35,7 @@ type BacktestReader interface {
 	Get(ctx context.Context, name string) (*pb.Backtest, error)
 }
 
-func NewZiplineEngineSession(ctx context.Context, connStr string) (engine.EngineSession, error) {
+func NewZiplineEngineSession(ctx context.Context, connStr string, pool *pgxpool.Pool) (engine.EngineSession, error) {
 	conn, err := grpc.NewClient(
 		connStr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -47,19 +46,20 @@ func NewZiplineEngineSession(ctx context.Context, connStr string) (engine.Engine
 
 	client := servicePb.NewEngineSessionClient(conn)
 
-	return &ZipelineSession{client: client}, nil
+	return &ZipelineSession{client: client, pool: pool}, nil
 }
 
 type ZipelineSession struct {
 	client     servicePb.EngineSessionClient
+	pool       *pgxpool.Pool
 	symbolsAt  MemberSymbols
 	backtests  BacktestReader
 	runFailure chan error
 	leftOut    *leftOut
 	drops      *universeDrops
 	events     []repository.SymbolEvent
-	// manifests reads the execution's stored manifest. Nil opens the
-	// broker database. Tests set it so GetResult does not dial Postgres.
+	// manifests reads the execution's stored manifest. Nil reads through
+	// pool. Tests set it so GetResult does not need Postgres.
 	manifests func(ctx context.Context, executionID string) (repository.Manifest, bool, error)
 }
 
@@ -127,20 +127,14 @@ type sessionSymbols struct {
 }
 
 func (z *ZipelineSession) RunBacktest(ctx context.Context, execution *pb.Execution, workers worker.Pool) (chan *servicePb.RunExecutionResponse, error) {
-	members, backtests, pool, err := z.lookups(ctx)
+	members, backtests, err := z.lookups(ctx)
 	if err != nil {
 		return nil, err
-	}
-	closePool := func() {
-		if pool != nil {
-			pool.Close()
-		}
 	}
 
 	left := newLeftOut()
 	stored, symbols, events, err := runPlan(ctx, backtests, members, execution, left)
 	if err != nil {
-		closePool()
 		return nil, err
 	}
 	z.events = events
@@ -154,7 +148,6 @@ func (z *ZipelineSession) RunBacktest(ctx context.Context, execution *pb.Executi
 
 	rsp, err := z.client.RunBacktest(ctx, &req)
 	if err != nil {
-		closePool()
 		if refused, ok := err.(interface{ GRPCStatus() *status.Status }); ok &&
 			refused.GRPCStatus().Code() == codes.FailedPrecondition {
 			// Zipline refused the run with the user's whole sentence (a
@@ -174,7 +167,6 @@ func (z *ZipelineSession) RunBacktest(ctx context.Context, execution *pb.Executi
 	z.drops = newUniverseDrops()
 
 	runner := func() {
-		defer closePool()
 		defer close(ch)
 		var runErr error
 		defer func() { z.runFailure <- runErr }()
@@ -254,25 +246,24 @@ func (z *ZipelineSession) RunBacktest(ctx context.Context, execution *pb.Executi
 	return ch, nil
 }
 
-// lookups returns the membership and backtest readers. The pool is non-nil
-// only when this call opened it, and the caller closes it when the run ends.
-func (z *ZipelineSession) lookups(ctx context.Context) (MemberSymbols, BacktestReader, *pgxpool.Pool, error) {
+// lookups returns the membership and backtest readers. Tests set those
+// readers. Production uses the shared pool injected on the session.
+func (z *ZipelineSession) lookups(_ context.Context) (MemberSymbols, BacktestReader, error) {
 	if z.symbolsAt != nil && z.backtests != nil {
-		return z.symbolsAt, z.backtests, nil, nil
+		return z.symbolsAt, z.backtests, nil
 	}
-	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("error connecting to postgres for membership: %w", err)
+	if z.pool == nil {
+		return nil, nil, errors.New("postgres pool is not set")
 	}
-	var members MemberSymbols = &repository.UniverseMember{Conn: pool}
+	var members MemberSymbols = &repository.UniverseMember{Conn: z.pool}
 	if z.symbolsAt != nil {
 		members = z.symbolsAt
 	}
-	var backtests BacktestReader = &repository.Backtest{Conn: pool}
+	var backtests BacktestReader = &repository.Backtest{Conn: z.pool}
 	if z.backtests != nil {
 		backtests = z.backtests
 	}
-	return members, backtests, pool, nil
+	return members, backtests, nil
 }
 
 // runPlan reads the backtest once before the first bar and picks where Process
@@ -557,15 +548,10 @@ func (z *ZipelineSession) readManifest(ctx context.Context, executionID string) 
 	if z.manifests != nil {
 		return z.manifests(ctx, executionID)
 	}
-	if strings.TrimSpace(environment.GetPostgresURL()) == "" {
-		return repository.Manifest{}, false, errors.New("POSTGRES_URL is not set")
+	if z.pool == nil {
+		return repository.Manifest{}, false, errors.New("postgres pool is not set")
 	}
-	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
-	if err != nil {
-		return repository.Manifest{}, false, err
-	}
-	defer pool.Close()
-	manifest, err := repository.ResultManifest(ctx, pool, executionID)
+	manifest, err := repository.ResultManifest(ctx, z.pool, executionID)
 	if err != nil {
 		return repository.Manifest{}, false, err
 	}

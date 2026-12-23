@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lhjnilsson/foreverbull/internal/container"
 	"github.com/lhjnilsson/foreverbull/internal/storage"
 	"github.com/lhjnilsson/foreverbull/pkg/backtest/engine"
@@ -44,7 +45,7 @@ type ZiplineTarget struct {
 	SessionControlPort int
 }
 
-func NewZiplineEngine(ctx context.Context, target ZiplineTarget, ingestionURL *string) (*Zipline, error) {
+func NewZiplineEngine(ctx context.Context, target ZiplineTarget, ingestionURL *string, pool *pgxpool.Pool) (*Zipline, error) {
 	if target.ControlAddress == "" {
 		return nil, errors.New("zipline control address is empty")
 	}
@@ -66,13 +67,14 @@ func NewZiplineEngine(ctx context.Context, target ZiplineTarget, ingestionURL *s
 		}
 	}
 
-	return &Zipline{conn: conn, client: client, target: target}, nil
+	return &Zipline{conn: conn, client: client, target: target, pool: pool}, nil
 }
 
 type Zipline struct {
 	conn   *grpc.ClientConn
 	client servicePb.EngineClient
 	target ZiplineTarget
+	pool   *pgxpool.Pool
 }
 
 // Close releases the control connection.
@@ -215,7 +217,7 @@ func (z *Zipline) NewSession(ctx context.Context, session *pb.Session) (engine.E
 		return nil, fmt.Errorf("zipline returned session port %d, outside 1-%d", port, maxPort)
 	}
 
-	return NewZiplineEngineSession(ctx, net.JoinHostPort(host, strconv.FormatInt(port, 10)))
+	return NewZiplineEngineSession(ctx, net.JoinHostPort(host, strconv.FormatInt(port, 10)), z.pool)
 }
 
 func (z *Zipline) sessionHost(ctx context.Context) (string, error) {
