@@ -211,6 +211,38 @@ func TestPinIgnoresAnExpiredTickerRow(t *testing.T) {
 	require.NotEqual(t, "ins_old", pinned.InstrumentID)
 }
 
+func TestLookupManualRefusesTwoCurrentSpellings(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	resetSecurityDB(t, ctx, pool)
+	require.NoError(t, execScript(ctx, pool, legacySchema))
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument (id, name, kind, created_at, created_by)
+		VALUES ('ins_dash', 'Dash', 'equity', now(), 'test'),
+		       ('ins_fold', 'Fold', 'equity', now(), 'test')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, source, recorded_at)
+		VALUES
+			('ins_dash', 'ticker', 'US', 'BRK-B', CURRENT_DATE, 'manual', now()),
+			('ins_dash', 'figi_share_class', '', 'BBG001S90346', CURRENT_DATE, 'manual', now()),
+			('ins_dash', 'figi_composite', '', 'BBG000DWG505', CURRENT_DATE, 'manual', now()),
+			('ins_fold', 'ticker', 'US', 'BRKB', CURRENT_DATE, 'manual', now()),
+			('ins_fold', 'figi_share_class', '', 'BBG00PN00016', CURRENT_DATE, 'manual', now()),
+			('ins_fold', 'figi_composite', '', 'BBG00PN00025', CURRENT_DATE, 'manual', now())`)
+	require.NoError(t, err)
+
+	_, _, err = LookupManual(ctx, pool, "BRK-B")
+	require.EqualError(t, err, "pin BRK-B: more than one manual ticker")
+}
+
 func TestPinInstrumentRefusesABadTickerAndFIGI(t *testing.T) {
 	ctx := context.Background()
 	_, err := PinInstrument(ctx, nil, PinRequest{
