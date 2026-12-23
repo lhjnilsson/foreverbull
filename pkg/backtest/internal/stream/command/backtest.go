@@ -124,21 +124,28 @@ func CreateBacktestFromBacktest(ctx context.Context, msg stream.Message) error {
 	})
 	backtests := repository.Backtest{Conn: db}
 	if err = createStoredBacktest(createCtx, backtests, command.OwnerID, &b); err != nil {
-		if errors.Is(err, repository.ErrProviderMissing) {
-			return err
-		}
-		if errors.Is(err, repository.ErrCloseOnUniverseDropFixed) {
-			return plainSentence(err.Error())
-		}
-		if errors.Is(err, repository.ErrBacktestNameTaken) {
-			return err
-		}
-		if strings.Contains(err.Error(), "The backtest wasn't saved.") {
-			return err
-		}
-		return fmt.Errorf("error creating backtest: %w", err)
+		return createStoreError(err)
 	}
 	return nil
+}
+
+// createStoreError returns a create failure the user can read. A typed
+// sentence stays unwrapped. Any other error is wrapped.
+func createStoreError(err error) error {
+	if errors.Is(err, repository.ErrProviderMissing) {
+		return err
+	}
+	if errors.Is(err, repository.ErrCloseOnUniverseDropFixed) {
+		return plainSentence(err.Error())
+	}
+	if errors.Is(err, repository.ErrBacktestNameTaken) {
+		return err
+	}
+	var sentence sentenceError
+	if errors.As(err, &sentence) {
+		return err
+	}
+	return fmt.Errorf("error creating backtest: %w", err)
 }
 
 // missingProvider refuses a create that names no price source.
@@ -339,9 +346,15 @@ func validateETFCreateInput(name, etf, startRaw, endRaw string, now time.Time) (
 	return start, end, nil
 }
 
+// sentenceError is a create or run sentence a person reads. Classification
+// uses this type, so a copy change cannot hide the sentence behind a wrap.
+type sentenceError struct{ text string }
+
+func (e sentenceError) Error() string { return e.text }
+
 // plainSentence is the prompt text. It is not wrapped, so callers see that sentence only.
 func plainSentence(text string) error {
-	return errors.New(text)
+	return sentenceError{text: text}
 }
 
 func etfByName(name string) (dependency.ETFProduct, bool) {
