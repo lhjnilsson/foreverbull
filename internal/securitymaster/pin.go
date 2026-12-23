@@ -286,7 +286,9 @@ func currentInstrument(ctx context.Context, conn postgres.Query, scheme, namespa
 		SELECT DISTINCT instrument_id
 		  FROM instrument_identifier
 		 WHERE scheme = $1 AND namespace = $2 AND value = $3
-		   AND superseded_at IS NULL`, scheme, namespace, value)
+		   AND superseded_at IS NULL
+		   AND valid_from <= CURRENT_DATE
+		   AND (valid_to IS NULL OR CURRENT_DATE < valid_to)`, scheme, namespace, value)
 	if err != nil {
 		return "", fmt.Errorf("pin: %w", err)
 	}
