@@ -322,6 +322,83 @@ func (test *BacktestCommandTest) TestAScreenedFileBacktestGetsARunManifest() {
 	test.Len(manifest.Sids, 3)
 }
 
+// OpenFIGI maps the file ticker FB to META. The saved backtest still lists
+// FB, so the screened identifier has to stay FB. A META window that starts
+// on Yahoo's 2012-05-18 listing date would hide the 2022-06-09 rename.
+func (test *BacktestCommandTest) TestCreateFromTickersRunsARenamedFileTicker() {
+	fbChart := []byte(`{"chart":{"result":[{"meta":{"currency":"USD","symbol":"FB","firstTradeDate":1337347800,"instrumentType":"EQUITY","longName":"Meta Platforms, Inc."}}],"error":null}}`)
+	fbMap := json.RawMessage(`{"data":[{"figi":"BBG000MM2P62","name":"META PLATFORMS INC","ticker":"META","exchCode":"US","compositeFIGI":"BBG000MM2P62","shareClassFIGI":"BBG001SQCQC5","securityType":"Common Stock","securityType2":"Common Stock","marketSector":"Equity"}]}`)
+	test.useRecordedIdentity(map[string][]byte{
+		"FB":  fbChart,
+		"SPY": readFixture("yahoo/spy.json"),
+	}, map[string]json.RawMessage{
+		"FB":  fbMap,
+		"SPY": openFIGIFixture(test.T(), "spy.json"),
+	})
+	test.Require().NoError(test.createFileBacktest("fb-rename", "SPY", "2021-01-04", "2021-03-31", "FB"))
+
+	stored, err := (&repository.Backtest{Conn: test.db}).Get(context.TODO(), "fb-rename")
+	test.Require().NoError(err)
+	var listed []string
+	for _, period := range stored.GetPeriods() {
+		for _, asset := range period.GetAssets() {
+			listed = append(listed, asset.GetSymbol())
+		}
+	}
+	test.Equal([]string{"FB"}, listed)
+
+	ctx := context.Background()
+	session, err := (&repository.Session{Conn: test.db}).Create(ctx, "fb-rename")
+	test.Require().NoError(err)
+	execution, err := (&repository.Execution{Conn: test.db}).Create(ctx, &backtest.Execution{
+		Session:   session.GetId(),
+		StartDate: &pb.Date{Year: 2021, Month: 1, Day: 4},
+		EndDate:   &pb.Date{Year: 2021, Month: 3, Day: 31},
+	}, nil)
+	test.Require().NoError(err)
+	manifest, found, err := repository.LoadManifest(ctx, test.db, execution.GetId())
+	test.Require().NoError(err)
+	test.True(found)
+
+	fbInstruments := map[string]struct{}{}
+	rename := test.date("2022-06-09")
+	for _, sid := range manifest.Sids {
+		for _, window := range sid.Windows {
+			if window.Kind != "ticker" {
+				continue
+			}
+			if window.Symbol == "FB" {
+				fbInstruments[sid.InstrumentID] = struct{}{}
+			}
+			if window.Symbol == "META" {
+				test.False(window.From.Before(rename), "META window starts %s", window.From.Format(time.DateOnly))
+			}
+		}
+	}
+	test.Len(fbInstruments, 1)
+
+	rows, err := test.db.Query(ctx, `
+		SELECT value, valid_from FROM instrument_identifier
+		 WHERE scheme = 'ticker' AND namespace = 'US' AND superseded_at IS NULL
+		   AND value IN ('FB', 'META')`)
+	test.Require().NoError(err)
+	defer rows.Close()
+	var fbIDs int
+	for rows.Next() {
+		var value string
+		var from time.Time
+		test.Require().NoError(rows.Scan(&value, &from))
+		if value == "FB" {
+			fbIDs++
+		}
+		if value == "META" {
+			test.False(from.Before(rename), "META identifier starts %s", from.Format(time.DateOnly))
+		}
+	}
+	test.Require().NoError(rows.Err())
+	test.Equal(1, fbIDs)
+}
+
 func (test *BacktestCommandTest) TestCreateFromETFResolvesTheRecorded2015File() {
 	body, err := os.ReadFile("../dependency/testdata/oef_20151231.json")
 	test.Require().NoError(err)
