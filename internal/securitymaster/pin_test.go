@@ -183,6 +183,34 @@ func TestManualPinAppliesToAnISINHoldingThroughItsListing(t *testing.T) {
 	require.False(t, ok, "without the holding's listing the pin does not apply")
 }
 
+func TestPinIgnoresAnExpiredTickerRow(t *testing.T) {
+	ctx := context.Background()
+	test_helper.SetupEnvironment(t, &test_helper.Containers{Postgres: true})
+	pool, err := pgxpool.New(ctx, environment.GetPostgresURL())
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	resetSecurityDB(t, ctx, pool)
+	require.NoError(t, execScript(ctx, pool, legacySchema))
+	_, err = Migrate(ctx, pool)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument (id, name, kind, created_at, created_by)
+		VALUES ('ins_old', 'Old', 'equity', now(), 'test')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `
+		INSERT INTO instrument_identifier (
+			instrument_id, scheme, namespace, value, valid_from, valid_to, source, recorded_at)
+		VALUES ('ins_old', 'ticker', 'US', 'ZZZX', '2010-01-01', CURRENT_DATE, 'migration', now())`)
+	require.NoError(t, err)
+
+	pinned, err := PinInstrument(ctx, pool, PinRequest{
+		Symbol: "ZZZX", ShareClassFIGI: "BBG00PN00016", CompositeFIGI: "BBG00PN00025", Name: "New",
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, "ins_old", pinned.InstrumentID)
+}
+
 func TestPinInstrumentRefusesABadTickerAndFIGI(t *testing.T) {
 	ctx := context.Background()
 	_, err := PinInstrument(ctx, nil, PinRequest{
