@@ -81,7 +81,15 @@ CREATE TABLE IF NOT EXISTS instrument_identifier (
 	observation_id bigint REFERENCES resolver_observation (id) ON DELETE SET NULL,
 	recorded_at timestamptz NOT NULL,
 	superseded_at timestamptz,
-	CONSTRAINT instrument_identifier_window CHECK (valid_to IS NULL OR valid_from < valid_to)
+	CONSTRAINT instrument_identifier_window CHECK (valid_to IS NULL OR valid_from < valid_to),
+	CONSTRAINT instrument_identifier_ticker_check CHECK (
+		scheme <> 'ticker'
+		OR (
+			char_length(value) BETWEEN 1 AND 32
+			AND value ~ '^[A-Za-z0-9.^=_-]+$'
+			AND value ~ '[A-Za-z0-9]'
+		)
+	)
 );
 `
 
@@ -138,6 +146,9 @@ func applySchema(ctx context.Context, conn postgres.Query) error {
 		return err
 	}
 	if err := identifierIndex(ctx, conn); err != nil {
+		return err
+	}
+	if err := identifierTickerCheck(ctx, conn); err != nil {
 		return err
 	}
 	if _, err := conn.Exec(ctx, `
@@ -350,6 +361,29 @@ func identifierIndex(ctx context.Context, conn postgres.Query) error {
 		WHERE superseded_at IS NULL`)
 	if err != nil {
 		return fmt.Errorf("instrument_identifier index: %w", err)
+	}
+	return nil
+}
+
+func identifierTickerCheck(ctx context.Context, conn postgres.Query) error {
+	exists, err := constraintExists(ctx, conn, "instrument_identifier", "instrument_identifier_ticker_check")
+	if err != nil || exists {
+		return err
+	}
+	// NOT VALID skips existing rows so a legacy bad ticker cannot stop
+	// Migrate. Inserts and updates are still checked.
+	_, err = conn.Exec(ctx, `
+		ALTER TABLE instrument_identifier
+		  ADD CONSTRAINT instrument_identifier_ticker_check CHECK (
+			scheme <> 'ticker'
+			OR (
+				char_length(value) BETWEEN 1 AND 32
+				AND value ~ '^[A-Za-z0-9.^=_-]+$'
+				AND value ~ '[A-Za-z0-9]'
+			)
+		  ) NOT VALID`)
+	if err != nil {
+		return fmt.Errorf("instrument_identifier ticker check: %w", err)
 	}
 	return nil
 }

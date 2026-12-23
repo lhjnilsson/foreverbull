@@ -66,20 +66,20 @@ func RecordScreenedTicker(ctx context.Context, conn postgres.Query, in ScreenedT
 
 func recordScreenedTicker(ctx context.Context, conn postgres.Query, in ScreenedTicker) error {
 	symbol := storedTicker(in.Symbol)
+	if err := checkTicker(symbol); err != nil {
+		return fmt.Errorf("screened ticker: %w", err)
+	}
 	share := strings.ToUpper(strings.TrimSpace(in.ShareClassFIGI))
 	composite := strings.ToUpper(strings.TrimSpace(in.CompositeFIGI))
 	name := strings.TrimSpace(in.Name)
-	if symbol == "" {
-		return errors.New("screened ticker: symbol is empty")
-	}
 	if !ValidFIGI(share) {
-		return fmt.Errorf("screened ticker %s: share class FIGI is not 12 letters or digits", symbol)
+		return fmt.Errorf("screened ticker %s: %w", symbol, ErrShareClassFIGI)
 	}
 	if !ValidFIGI(composite) {
-		return fmt.Errorf("screened ticker %s: composite FIGI is not 12 letters or digits", symbol)
+		return fmt.Errorf("screened ticker %s: %w", symbol, ErrCompositeFIGI)
 	}
 	if share == composite {
-		return fmt.Errorf("screened ticker %s: share class and composite FIGI are the same", symbol)
+		return fmt.Errorf("screened ticker %s: %w", symbol, ErrSameFIGI)
 	}
 	if in.ListedOn.IsZero() {
 		return fmt.Errorf("screened ticker %s: listing date is missing", symbol)
