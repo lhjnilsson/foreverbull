@@ -51,6 +51,9 @@ func executionSymbols(ctx context.Context, conn postgres.Query, info execInfo) (
 }
 
 func insertManifest(ctx context.Context, conn postgres.Query, manifest Manifest) error {
+	if err := checkManifestSize(manifest); err != nil {
+		return err
+	}
 	_, err := conn.Exec(ctx, `
 		INSERT INTO execution_manifest (execution_id, recorded_at, manifest_source)
 		VALUES ($1, $2, $3)`,

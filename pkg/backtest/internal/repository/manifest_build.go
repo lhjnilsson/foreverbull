@@ -42,6 +42,9 @@ func planManifest(ctx context.Context, conn postgres.Query, executionID, source 
 	if err != nil {
 		return Manifest{}, err
 	}
+	if len(symbols) > maxManifestSids {
+		return Manifest{}, &ManifestTooLargeError{Sids: len(symbols)}
+	}
 	sort.Strings(symbols)
 	var missing []string
 	var causes []string
@@ -90,6 +93,9 @@ func planManifest(ctx context.Context, conn postgres.Query, executionID, source 
 			ListingID:    built.listingID,
 			Windows:      windows,
 		})
+	}
+	if err := checkManifestSize(manifest); err != nil {
+		return Manifest{}, err
 	}
 	return manifest, nil
 }
