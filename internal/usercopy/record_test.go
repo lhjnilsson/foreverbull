@@ -20,6 +20,22 @@ func TestNoSecurityRecordNamesTheTickerAndTheRecreateStep(t *testing.T) {
 	require.NotContains(t, NoSecurityRecord("demo", []string{"AAPL", "MSFT"}), "MIC")
 }
 
+func TestNoSecurityRecordClipsALongBacktestName(t *testing.T) {
+	long := strings.Repeat("n", 90)
+	clipped := strings.Repeat("n", 77) + "..."
+	got := NoSecurityRecord(long, []string{"AAPL"})
+	require.Equal(t,
+		"Couldn't start backtest '"+clipped+"': foreverbull has no record of AAPL, so it can't tell which stock the backtest means. The backtest didn't run. Delete it with `fbull backtest delete <name>`, then run `fbull backtest create` again.",
+		got)
+	require.NotContains(t, got, long)
+	require.NotContains(t, got, "fbull backtest delete "+clipped)
+
+	short := strings.Repeat("n", 80)
+	require.Equal(t,
+		"Couldn't start backtest '"+short+"': foreverbull has no record of AAPL, so it can't tell which stock the backtest means. The backtest didn't run. Delete it with `fbull backtest delete "+short+"`, then run `fbull backtest create` again.",
+		NoSecurityRecord(short, []string{"AAPL"}))
+}
+
 func TestNoSecurityRecordCapsTheList(t *testing.T) {
 	symbols := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"}
 	lines := make([]string, 0, 10)
