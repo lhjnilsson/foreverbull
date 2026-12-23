@@ -22,7 +22,7 @@ func TestPinInstrumentRequiresAdminWhenAuthIsOn(t *testing.T) {
 	}
 	server := NewMarketdataServer(nil, nil)
 
-	for _, role := range []string{auth.RoleViewer, auth.RoleEditor} {
+	for _, role := range []string{auth.RoleViewer, auth.RoleEditor, auth.RolePending, auth.RoleNone} {
 		t.Run(role, func(t *testing.T) {
 			ctx := auth.WithAccount(context.Background(), auth.Account{ID: role, Role: role})
 			_, err := server.PinInstrument(ctx, req)
@@ -30,6 +30,20 @@ func TestPinInstrumentRequiresAdminWhenAuthIsOn(t *testing.T) {
 			require.Equal(t, usercopy.PinForbidden(), status.Convert(err).Message())
 		})
 	}
+
+	t.Run("no account", func(t *testing.T) {
+		_, err := server.PinInstrument(context.Background(), req)
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	})
+
+	t.Run("read token", func(t *testing.T) {
+		ctx := auth.WithAccount(context.Background(), auth.Account{
+			ID: "admin", Role: auth.RoleAdmin, Scope: auth.ScopeRead,
+		})
+		_, err := server.PinInstrument(ctx, req)
+		require.Equal(t, codes.PermissionDenied, status.Code(err))
+		require.Equal(t, usercopy.PinForbidden(), status.Convert(err).Message())
+	})
 
 	t.Run("admin passes the role check", func(t *testing.T) {
 		ctx := auth.WithAccount(context.Background(), auth.Account{ID: "admin", Role: auth.RoleAdmin})
