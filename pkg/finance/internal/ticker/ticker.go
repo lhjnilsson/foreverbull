@@ -15,9 +15,19 @@ import (
 // here instead of reaching a user.
 var pattern = regexp.MustCompile(`^[A-Za-z0-9.^=_-]{1,32}$`)
 
-// Valid reports whether symbol has the ticker shape.
+// Valid reports whether symbol has the ticker shape. A string of only
+// punctuation, including "." and "..", is not a ticker.
 func Valid(symbol string) bool {
-	return pattern.MatchString(symbol)
+	if !pattern.MatchString(symbol) {
+		return false
+	}
+	for i := 0; i < len(symbol); i++ {
+		c := symbol[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // InvalidMessage refuses a request whose symbol at the 1-based position is
