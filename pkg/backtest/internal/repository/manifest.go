@@ -21,6 +21,40 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/usercopy"
 )
 
+// maxManifestSids and maxManifestWindows bound one execution's stored
+// manifest. The price-download cap is 10,000 symbols; these sit above a
+// real backtest and stop an unbounded sid or window list.
+const (
+	maxManifestSids    = 20_000
+	maxManifestWindows = 500_000
+)
+
+// ManifestTooLargeError is a manifest over the sid or window cap. Nothing
+// is stored.
+type ManifestTooLargeError struct {
+	Sids    int
+	Windows int
+}
+
+func (e *ManifestTooLargeError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("manifest has %d sids and %d windows, over the limit of %d sids and %d windows",
+		e.Sids, e.Windows, maxManifestSids, maxManifestWindows)
+}
+
+func checkManifestSize(manifest Manifest) error {
+	windows := 0
+	for _, sid := range manifest.Sids {
+		windows += len(sid.Windows)
+	}
+	if len(manifest.Sids) > maxManifestSids || windows > maxManifestWindows {
+		return &ManifestTooLargeError{Sids: len(manifest.Sids), Windows: windows}
+	}
+	return nil
+}
+
 // Manifest is one execution's sid map and the windows it was allowed to see.
 type Manifest struct {
 	ExecutionID string
