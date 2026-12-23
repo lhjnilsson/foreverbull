@@ -13,9 +13,6 @@ import (
 	"github.com/lhjnilsson/foreverbull/internal/postgres"
 )
 
-// figiShape is an OpenFIGI identifier: twelve letters or digits.
-var figiShape = regexp.MustCompile(`^[A-Z0-9]{12}$`)
-
 // separatedShareClass matches the finance mapping rule: BRK.B, BRK-B,
 // BRK/B, and BRK B. The class letter is A or B.
 var separatedShareClass = regexp.MustCompile(`^([A-Z]{1,5})[.\-/ ]([AB])$`)
@@ -107,10 +104,10 @@ func PinInstrument(ctx context.Context, conn postgres.Query, request PinRequest)
 	if symbol == "" {
 		return Pinned{}, errors.New("pin: symbol is empty")
 	}
-	if !figiShape.MatchString(share) {
+	if !ValidFIGI(share) {
 		return Pinned{}, fmt.Errorf("pin %s: share class FIGI is not 12 letters or digits", symbol)
 	}
-	if !figiShape.MatchString(composite) {
+	if !ValidFIGI(composite) {
 		return Pinned{}, fmt.Errorf("pin %s: composite FIGI is not 12 letters or digits", symbol)
 	}
 	if share == composite {
