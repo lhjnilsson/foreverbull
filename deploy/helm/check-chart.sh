@@ -1071,9 +1071,9 @@ broker:
       enabled: true
 EOF
 
-# Non-root policy for the three app Deployments. ${rendered} includes the
+# Non-root policy for app and infra Deployments. ${rendered} includes the
 # default template and the Kind hostPort template, so each Deployment is
-# checked more than once. Postgres, NATS, and MinIO stay on their image users.
+# checked more than once.
 # Documents are split to files: mawk does not pass a NUL record to read -d ''.
 deploy_docs="$(mktemp -d)"
 awk -v dir="${deploy_docs}" '
@@ -1138,8 +1138,34 @@ for doc_path in "${deploy_docs}"/*; do
       esac
       ;;
     postgres|nats|minio)
-      if grep -Eq 'runAsNonRoot:|allowPrivilegeEscalation:|RuntimeDefault' "${doc_path}"; then
-        echo "${name} stays on its image user in this slice" >&2
+      uid=1000
+      fs_group=1000
+      if [[ "${name}" == "postgres" ]]; then
+        uid=70
+        fs_group=70
+      fi
+      for required in \
+        "runAsNonRoot: true" \
+        "runAsUser: ${uid}" \
+        "fsGroup: ${fs_group}" \
+        "allowPrivilegeEscalation: false" \
+        "type: RuntimeDefault"
+      do
+        if ! grep -Fq "${required}" "${doc_path}"; then
+          echo "${name} deployment must set ${required}" >&2
+          exit 1
+        fi
+      done
+      if [[ "${name}" == "postgres" ]] && ! grep -Fq 'runAsGroup: 70' "${doc_path}"; then
+        echo "postgres deployment must set runAsGroup: 70" >&2
+        exit 1
+      fi
+      if ! grep -Eq '^[[:space:]]+- ALL$' "${doc_path}"; then
+        echo "${name} deployment must drop capability ALL" >&2
+        exit 1
+      fi
+      if grep -Eq 'privileged:[[:space:]]*true' "${doc_path}"; then
+        echo "${name} deployment must not be privileged" >&2
         exit 1
       fi
       case "${name}" in

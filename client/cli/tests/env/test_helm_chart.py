@@ -79,41 +79,46 @@ APP_RUN_AS_USER = {
     "zipline": 10001,
     "grafana": 472,
 }
-INFRA_FS_GROUP = {
-    "postgres": 70,
-    "nats": 1000,
-    "minio": 1000,
+INFRA_RUNTIME = {
+    "postgres": {"runAsUser": 70, "runAsGroup": 70, "fsGroup": 70},
+    "nats": {"runAsUser": 1000, "fsGroup": 1000},
+    "minio": {"runAsUser": 1000, "fsGroup": 1000},
 }
+
+
+def _assert_nonroot_context(spec: dict, uid: int, gid: int | None = None) -> None:
+    pod_context = spec["securityContext"]
+    assert pod_context["runAsNonRoot"] is True
+    assert pod_context["runAsUser"] == uid
+    assert pod_context["seccompProfile"] == {"type": "RuntimeDefault"}
+    container = spec["containers"][0]["securityContext"]
+    assert container["runAsNonRoot"] is True
+    assert container["runAsUser"] == uid
+    assert container["allowPrivilegeEscalation"] is False
+    assert container["capabilities"] == {"drop": ["ALL"]}
+    assert container["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert container.get("privileged") is not True
+    assert "hostPID" not in spec
+    assert "hostNetwork" not in spec
+    if gid is None:
+        assert "runAsGroup" not in pod_context
+        assert "runAsGroup" not in container
+        return
+    assert pod_context["runAsGroup"] == gid
+    assert container["runAsGroup"] == gid
 
 
 def _assert_runtime_hardening(docs: list[dict]) -> None:
     deployments = {doc["metadata"]["name"]: doc for doc in _docs_of_kind(docs, "Deployment")}
     for name, uid in APP_RUN_AS_USER.items():
         spec = deployments[name]["spec"]["template"]["spec"]
-        pod_context = spec["securityContext"]
-        assert pod_context["runAsNonRoot"] is True
-        assert pod_context["runAsUser"] == uid
-        assert pod_context["seccompProfile"] == {"type": "RuntimeDefault"}
-        container = spec["containers"][0]["securityContext"]
-        assert container["runAsNonRoot"] is True
-        assert container["runAsUser"] == uid
-        assert container["allowPrivilegeEscalation"] is False
-        assert container["capabilities"] == {"drop": ["ALL"]}
-        assert container["seccompProfile"] == {"type": "RuntimeDefault"}
-        assert container.get("privileged") is not True
-        assert "hostPID" not in spec
-        assert "hostNetwork" not in spec
+        _assert_nonroot_context(spec, uid)
     assert deployments["foreverbull"]["spec"]["template"]["spec"]["automountServiceAccountToken"] is True
     assert deployments["grafana"]["spec"]["template"]["spec"]["securityContext"]["fsGroup"] == 472
-    for name, fs_group in INFRA_FS_GROUP.items():
+    for name, expected in INFRA_RUNTIME.items():
         spec = deployments[name]["spec"]["template"]["spec"]
-        pod_context = spec.get("securityContext") or {}
-        assert pod_context.get("fsGroup") == fs_group
-        assert "runAsNonRoot" not in pod_context
-        assert "runAsUser" not in pod_context
-        container_context = spec["containers"][0].get("securityContext") or {}
-        assert "runAsNonRoot" not in container_context
-        assert "capabilities" not in container_context
+        _assert_nonroot_context(spec, expected["runAsUser"], expected.get("runAsGroup"))
+        assert spec["securityContext"]["fsGroup"] == expected["fsGroup"]
 
 
 def test_helm_lint(chart: Path):
