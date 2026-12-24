@@ -251,10 +251,8 @@ jobs:
           persist-credentials: false
       # Lockfiles, Dockerfiles, the Helm chart, and committed secrets.
       # Vuln and misconfig stay report-only. A local fs scan of this tree
-      # is red on Python/npm lockfile CVEs and on non-root checks for the
-      # Postgres, NATS, and MinIO manifests. Those workloads stay on their
-      # upstream images. Failing the job on that set would be a standing
-      # red baseline.
+      # is red on Python/npm lockfile CVEs. Failing the job on that set
+      # would be a standing red baseline.
       # Secrets are gated below; that scan is clean.
       - name: Scan repository
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

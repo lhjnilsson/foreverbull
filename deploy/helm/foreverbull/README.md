@@ -107,11 +107,12 @@ cache, or service pods and Grafana cannot resolve names.
 ## 🔒️ Workload user
 
 Broker and Zipline run as uid `10001`. Grafana runs as uid `472`, with
-`fsGroup: 472`. Each of those containers sets `runAsNonRoot`,
-`seccompProfile: RuntimeDefault`, `allowPrivilegeEscalation: false`,
-and drops every capability. The policy is part of the template for
-every install, including local Kind (`expose.hostPort=true`). Postgres,
-NATS, and MinIO keep their image users. Details:
+`fsGroup: 472`. Postgres runs as uid and gid `70`, with `fsGroup: 70`.
+NATS and MinIO run as uid `1000`, with `fsGroup: 1000`. Each of those
+containers sets `runAsNonRoot`, `seccompProfile: RuntimeDefault`,
+`allowPrivilegeEscalation: false`, and drops every capability. The
+policy is part of the template for every install, including local Kind
+(`expose.hostPort=true`). Details:
 [Container security](../../README.md#container-security).
 
 Report a vulnerability through [SECURITY.md](../../../SECURITY.md).

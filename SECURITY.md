@@ -20,10 +20,9 @@ maintained release branch.
 
 ## Runtime
 
-The broker, Zipline, and Grafana containers are built and scheduled to
-run as a non-root user, with the runtime's default seccomp profile and
-no Linux capabilities. Postgres, NATS, and the object-store image stay
-on the user those upstream images start as. The chart contract is
+The broker, Zipline, Grafana, Postgres, NATS, and the object-store
+containers are scheduled to run as a non-root user, with the runtime's
+default seccomp profile and no Linux capabilities. The chart contract is
 [Container security](deploy/README.md#container-security).
 
 ## Published images
