@@ -53,10 +53,25 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 70
+        {{- include "foreverbull.infraPodSecurityContext" (dict "runAsUser" 70 "runAsGroup" 70) | nindent 8 }}
       containers:
         - name: postgres
           image: {{ include "foreverbull.image" (list .Values.images.postgres.repository .Values.images.postgres.tag .Values.global.imageTag) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            {{- include "foreverbull.infraContainerSecurityContext" (dict "runAsUser" 70 "runAsGroup" 70) | nindent 12 }}
+          # The alpine entrypoint skips chown when it already runs as uid 70.
+          # A fresh volume is group-writable via fsGroup, and Postgres refuses
+          # group write on the data directory, so a new cluster uses a data
+          # subdirectory. An existing cluster keeps PGDATA at the mount.
+          command:
+            - bash
+            - -ec
+            - |
+              if [ ! -s "${PGDATA}/PG_VERSION" ]; then
+                export PGDATA="${PGDATA}/data"
+              fi
+              exec docker-entrypoint.sh postgres
           ports:
             - name: postgres
               containerPort: {{ .Values.postgres.port }}

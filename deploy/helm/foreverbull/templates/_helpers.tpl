@@ -592,8 +592,7 @@ tag stays repository:tag, including the immutable sha-<shortsha> registry tag.
 {{/*
 App containers (broker, zipline, grafana). Pass runAsUser.
 Kind hostPort publishes only ports above 1024, so local fbenv installs
-use this same policy. Postgres, NATS, and MinIO are not included.
-Postgres still starts as root so it can prepare the data directory.
+use this same policy.
 */}}
 {{- define "foreverbull.appPodSecurityContext" -}}
 runAsNonRoot: true
@@ -605,6 +604,37 @@ seccompProfile:
 {{- define "foreverbull.appContainerSecurityContext" -}}
 runAsNonRoot: true
 runAsUser: {{ .runAsUser }}
+allowPrivilegeEscalation: false
+capabilities:
+  drop:
+    - ALL
+seccompProfile:
+  type: RuntimeDefault
+{{- end }}
+
+{{/*
+Infra containers (postgres, nats, minio). Pass runAsUser.
+Pass runAsGroup when the image account has a matching primary group.
+The pod keeps fsGroup so the data volume is writable by that group.
+Kind hostPort publishes Postgres 5432, NATS 4222, and MinIO 9000, all
+above 1024, so local fbenv installs use this same policy.
+*/}}
+{{- define "foreverbull.infraPodSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: {{ .runAsUser }}
+{{- if hasKey . "runAsGroup" }}
+runAsGroup: {{ .runAsGroup }}
+{{- end }}
+seccompProfile:
+  type: RuntimeDefault
+{{- end }}
+
+{{- define "foreverbull.infraContainerSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: {{ .runAsUser }}
+{{- if hasKey . "runAsGroup" }}
+runAsGroup: {{ .runAsGroup }}
+{{- end }}
 allowPrivilegeEscalation: false
 capabilities:
   drop:

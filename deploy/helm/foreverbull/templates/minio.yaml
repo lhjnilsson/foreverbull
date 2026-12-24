@@ -57,10 +57,13 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 1000
+        {{- include "foreverbull.infraPodSecurityContext" (dict "runAsUser" 1000) | nindent 8 }}
       containers:
         - name: minio
           image: {{ include "foreverbull.image" (list .Values.images.minio.repository .Values.images.minio.tag .Values.global.imageTag) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            {{- include "foreverbull.infraContainerSecurityContext" (dict "runAsUser" 1000) | nindent 12 }}
           args:
             - server
             - --console-address

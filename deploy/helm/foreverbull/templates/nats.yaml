@@ -74,10 +74,13 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         fsGroup: 1000
+        {{- include "foreverbull.infraPodSecurityContext" (dict "runAsUser" 1000) | nindent 8 }}
       containers:
         - name: nats
           image: {{ include "foreverbull.image" (list .Values.images.nats.repository .Values.images.nats.tag .Values.global.imageTag) }}
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            {{- include "foreverbull.infraContainerSecurityContext" (dict "runAsUser" 1000) | nindent 12 }}
           args:
             - -c
             - /etc/nats/nats.conf
